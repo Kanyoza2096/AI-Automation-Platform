@@ -4,6 +4,10 @@ from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 import pytest
 
+from services.director.evidence_verification import (
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
 from services.director.orchestration.state_machine import MissionTransitionRejected
 from services.director.orchestration.swarm_planning import SwarmCandidate, SwarmLimits
 
@@ -23,6 +27,51 @@ from services.director.orchestration import (
     MetaEngineMissionAdapter,
     assess_execution_recovery,
 )
+from tests.verification_support import (
+    attach_trusted_verification,
+    issue_with_authority_key,
+)
+
+
+def independent_verification(
+    store, *, verification_id, verifier_id="independent-reviewer", authority=None
+):
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    evidence_refs = tuple(task_result.get("evidence_refs") or ())
+    record = build_verification_record(
+        verification_id=verification_id,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        verifier_id=verifier_id,
+        producer_id=str(task_result.get("engine_id") or ""),
+        method="independent_review",
+        independent=True,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        result="PASS",
+        reason="independent review of task evidence",
+    )
+    if authority is not None:
+        record = issue_with_authority_key(authority, record)
+    return record
+
+
+def attach_verification_source(runtime, store):
+    refs = tuple(
+        (store.row["state_snapshot"]["task_results"][store.task_id] or {}).get(
+            "evidence_refs"
+        )
+        or ()
+    )
+    authority, _, registry = attach_trusted_verification(
+        runtime,
+        refs,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+    )
+    return authority, registry
 
 
 class MemoryMissionStore:
@@ -916,6 +965,15 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
     assert "source:content_intelligence" in task_evidence
     assert "source:meta_engine" in task_evidence
 
+    verification_authority, verification_registry = attach_verification_source(
+        runtime, store
+    )
+    verification_record = independent_verification(
+        store,
+        verification_id="verification-record-1",
+        authority=verification_authority,
+    )
+    verification_registry.add_verification(verification_record)
     await runtime.verify_task(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -924,17 +982,20 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
         actor_id="operator-runtime-test",
         idempotency_key="verify-1",
         correlation_id="corr-runtime-1",
+        verification=verification_record,
     )
     assert store.task["status"] == "verified"
     verification_event = next(event for event in store.events if event["event_type"] == "task.verified")
     assert verification_event["actor_type"] == "operator"
     assert verification_event["actor_id"] == "operator-runtime-test"
-    assert verification_event["payload"]["verification_provenance"] == "operator_attested"
+    assert verification_event["payload"]["verification_provenance"] == "independent_verifier"
     assert verification_event["payload"]["verification_attested_by"] == "operator-runtime-test"
+    assert verification_event["payload"]["verification_verifier_id"] == "independent-reviewer"
     verified_result = store.row["state_snapshot"]["task_results"][store.task_id]
-    assert verified_result["verification_provenance"] == "operator_attested"
+    assert verified_result["verification_provenance"] == "independent_verifier"
     assert verified_result["verification_ref"] == "director-verification-1"
     assert verified_result["verification_attested_by"] == "operator-runtime-test"
+    assert verified_result["verification_verifier_id"] == "independent-reviewer"
     assert verified_result["summary"] == result.summary
     assert verified_result["evidence_refs"] == task_evidence
     assert [status for _, status in task_state_changes] == ["approved", "executing", "completed", "verified"]
@@ -1406,12 +1467,16 @@ def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_bounde
             return self
 
         def execute(self):
+            assert self.selected == (
+                "mission_id,scope_type,workspace_id,plan_id,workspace_plan_id,task_ids,"
+                "status,phase,version,created_at,updated_at"
+            )
             assert self.filters == [("scope_type", "workspace"), ("workspace_id", "ws-owned")]
             assert self.orders == [("updated_at", True), ("mission_id", True)]
             assert self.limit_range == (0, 1)
             rows = [
-                {"mission_id": "mission-new", "workspace_id": "ws-owned", "scope_type": "workspace"},
-                {"mission_id": "mission-old", "workspace_id": "ws-owned", "scope_type": "workspace"},
+                {"mission_id": "mission-new", "workspace_id": "ws-owned", "scope_type": "workspace", "workspace_plan_id": "wplan-new"},
+                {"mission_id": "mission-old", "workspace_id": "ws-owned", "scope_type": "workspace", "workspace_plan_id": None},
                 {"mission_id": "mission-foreign", "workspace_id": "ws-other", "scope_type": "workspace"},
             ]
             return SimpleNamespace(data=copy.deepcopy(rows[:2]))
@@ -1434,6 +1499,7 @@ def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_bounde
             workspace_id="ws-owned", limit=1, offset=0
         )
         assert [row["mission_id"] for row in result["missions"]] == ["mission-new"]
+        assert result["missions"][0]["workspace_plan_id"] == "wplan-new"
         assert result["has_more"] is True
         assert result["next_offset"] == 1
         with pytest.raises(ValueError, match="workspace_id_required"):
@@ -3701,6 +3767,15 @@ async def _verified_single_task_runtime(store):
         idempotency_prefix="history-execute-1",
         correlation_id="corr-history",
     )
+    verification_authority, verification_registry = attach_verification_source(
+        runtime, store
+    )
+    verification_record = independent_verification(
+        store,
+        verification_id="history-verification-record-1",
+        authority=verification_authority,
+    )
+    verification_registry.add_verification(verification_record)
     await runtime.verify_task(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -3709,6 +3784,7 @@ async def _verified_single_task_runtime(store):
         actor_id="operator-1",
         idempotency_key="history-verify-1",
         correlation_id="corr-history",
+        verification=verification_record,
     )
     return runtime
 
@@ -3954,6 +4030,15 @@ async def _run_task_to_verified(runtime, store, researcher, *, verify_key, auto_
         idempotency_prefix="auto-execute-1",
         correlation_id="corr-auto-complete",
     )
+    verification_authority, verification_registry = attach_verification_source(
+        runtime, store
+    )
+    verification_record = independent_verification(
+        store,
+        verification_id=f"verification-record-{verify_key}",
+        authority=verification_authority,
+    )
+    verification_registry.add_verification(verification_record)
     return await runtime.verify_task(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -3963,6 +4048,7 @@ async def _run_task_to_verified(runtime, store, researcher, *, verify_key, auto_
         idempotency_key=verify_key,
         correlation_id="corr-auto-complete",
         auto_complete=auto_complete,
+        verification=verification_record,
     )
 
 
@@ -4067,6 +4153,9 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
             return self
 
         def execute(self):
+            assert self.selected == (
+                "workspace_id,plan_id,plan_fingerprint,plan_payload,schema_version,objective"
+            )
             assert self.filters == [
                 ("workspace_id", "ws-owned"), ("plan_id", "wplan-owned")
             ]
@@ -4074,7 +4163,13 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
             return SimpleNamespace(data=[{
                 "workspace_id": "ws-owned",
                 "plan_id": "wplan-owned",
-                "plan_payload": {"objective": "Research only"},
+                "schema_version": "kdo.director.workspace-mission-plan.v1",
+                "plan_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "plan_payload": {
+                    "workspace_id": "ws-owned",
+                    "plan_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "objective": "Research only",
+                },
             }])
 
     class Supabase:
@@ -4104,7 +4199,7 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
         ("workspace_id", "ws-owned"), ("plan_id", "wplan-owned")
     ]
 
-    with pytest.raises(ValueError, match="workspace_mission_plan_scope_required"):
+    with pytest.raises(ValueError, match="workspace_mission_plan_identity_required"):
         await store.get_workspace_mission_plan(workspace_id="", plan_id="wplan-owned")
 
 

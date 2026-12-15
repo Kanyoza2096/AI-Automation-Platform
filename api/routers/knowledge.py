@@ -9,6 +9,11 @@ from api.v1_models import *
 from api.v1_helpers import *
 from api.v1_stores import *
 from core.security.deps import require_human_workspace_admin
+from services.director.evidence_verification import (
+    VerificationContractError,
+    enforce_knowledge_evidence_contract,
+)
+from services.lightweight_knowledge_checks import check_knowledge_entry
 
 router = APIRouter()
 _review_sweep_task: asyncio.Task | None = None
@@ -225,6 +230,11 @@ async def create_knowledge_entry(
 
         # add_document is async — await directly.
         metadata = dict(body.metadata) if isinstance(body.metadata, dict) else {}
+        try:
+            metadata = enforce_knowledge_evidence_contract(metadata)
+        except VerificationContractError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        metadata["kdo_lightweight_review"] = check_knowledge_entry(body.content, metadata)
         entry = await kb.add_document(
             content=body.content,
             doc_type=body.doc_type,
@@ -421,6 +431,8 @@ async def bulk_create_knowledge(
                 # add_document is async — await directly, do NOT _async_wrap.
                 item_metadata = item.get("metadata", {})
                 item_metadata = dict(item_metadata) if isinstance(item_metadata, dict) else {}
+                item_metadata = enforce_knowledge_evidence_contract(item_metadata)
+                item_metadata["kdo_lightweight_review"] = check_knowledge_entry(content, item_metadata)
                 entry = await kb.add_document(
                     content=content,
                     doc_type=item.get("doc_type", "text"),
@@ -518,6 +530,10 @@ async def create_knowledge(
         workspace_id = _resolve_workspace_from_request(request)
         if not workspace_id:
             raise HTTPException(status_code=403, detail="Authenticated workspace is required")
+        try:
+            enforce_knowledge_evidence_contract(body.metadata)
+        except VerificationContractError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         from repositories.knowledge_repository import KnowledgeRepository
         from models.knowledge_entry import KnowledgeEntry

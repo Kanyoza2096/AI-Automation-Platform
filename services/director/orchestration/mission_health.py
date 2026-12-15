@@ -9,6 +9,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from ..evidence_verification import (
+    VERIFICATION_PROVENANCE_INDEPENDENT,
+    VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
+    VerificationContractError,
+    VerificationRecord,
+    verification_allows_completion,
+)
 from .recovery import RecoveryAssessment
 from .state_machine import MissionRuntimeSnapshot
 
@@ -275,11 +282,32 @@ def _verified_task_lifecycle_reason(
     verification_actor_id = _text(verification_event.get("actor_id"))
     verification_provenance = _text(verification_payload.get("verification_provenance"))
     verification_attested_by = _text(verification_payload.get("verification_attested_by"))
+    record_payload = verification_payload.get("verification_record")
+    if not isinstance(record_payload, Mapping):
+        return "verified_task_verification_record_missing"
+    try:
+        record = VerificationRecord.from_mapping(record_payload)
+    except VerificationContractError:
+        return "verified_task_verification_record_invalid"
+    producer_id = _text(
+        task_result.get("engine_id") or task_result.get("agent_id")
+    )
+    event_task_id = _text(verification_event.get("task_id"))
+    if (
+        verification_provenance != VERIFICATION_PROVENANCE_INDEPENDENT
+        or not verification_allows_completion(record)
+        or record.task_id != event_task_id
+        or not producer_id
+        or record.producer_id != producer_id
+        or _text(verification_payload.get("verification_verifier_id"))
+        != record.verifier_id
+        or verification_payload.get("verification_independent") is not True
+    ):
+        return "verified_task_verification_provenance_or_evidence_missing"
     actor_valid = (
         verification_actor_type in {"director", "system"}
         or (
             verification_actor_type == "operator"
-            and verification_provenance == "operator_attested"
             and verification_attested_by == verification_actor_id
         )
     )
@@ -541,10 +569,27 @@ def assess_mission_health(
     }
     for task_id in advisory_verified_tasks:
         task_result = _mapping(task_results.get(task_id))
+        record_payload = task_result.get("verification_record")
+        record = None
+        if isinstance(record_payload, Mapping):
+            try:
+                record = VerificationRecord.from_mapping(record_payload)
+            except VerificationContractError:
+                record = None
+        producer_id = _text(
+            task_result.get("engine_id") or task_result.get("agent_id")
+        )
         if (
             task_result.get("advisory") is not True
             or _text(task_result.get("authority")) != "none"
-            or _text(task_result.get("verification_provenance")) != "operator_attested_advisory"
+            or _text(task_result.get("verification_provenance"))
+            != VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY
+            or task_result.get("verification_independent") is not True
+            or record is None
+            or not verification_allows_completion(record)
+            or record.task_id != task_id
+            or not producer_id
+            or record.producer_id != producer_id
         ):
             reasons.append("advisory_verification_missing_authority_boundary")
             return result(UNESTABLISHED)

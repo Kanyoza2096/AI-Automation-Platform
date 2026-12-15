@@ -9,6 +9,7 @@ logger = logging.getLogger("kanyoza.plugins.church_mis")
 
 
 class ChurchMISPlugin(IndustryPlugin):
+    owner = "kdo.sector.church_mis"
     pack_id = "church_mis"
     pack_version = "1.0"
     display_name = "Church Management Information System"

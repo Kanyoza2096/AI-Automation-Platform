@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class GovernmentPlugin(IndustryPlugin):
+    owner = "kdo.sector.government"
     pack_id = "government"
     pack_version = "1.1"
     display_name = "Government & Public Services"

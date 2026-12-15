@@ -22,13 +22,47 @@ import pytest
 from core.organism import OrganismRegistry
 from organism.coordinator import cycle_started_organisms
 from organism.event_bridge import OrganismEventBridge
+from services.director.evidence_verification import (
+    EvidenceRegistry,
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
 from services.director.orchestration import AdapterRegistry, MissionOrchestrationRuntime
 from services.director.orchestration.state_machine import MissionTransitionRejected
+from tests.verification_support import (
+    issue_with_authority_key,
+    register_evidence,
+    trusted_authority,
+)
 from tests.test_director_mission_runtime import FakeNativeAdapter, MemoryMissionStore
 
 
 def _event_types(store):
     return [event["event_type"] for event in store.events]
+
+
+def _independent_verification(
+    store, *, verification_id, verifier_id="independent-reviewer", authority=None
+):
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    evidence_refs = tuple(task_result.get("evidence_refs") or ())
+    record = build_verification_record(
+        verification_id=verification_id,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        verifier_id=verifier_id,
+        producer_id=str(task_result.get("engine_id") or ""),
+        method="independent_review",
+        independent=True,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        result="PASS",
+        reason="independent review of task evidence",
+    )
+    if authority is not None:
+        record = issue_with_authority_key(authority, record)
+    return record
 
 
 @pytest.mark.asyncio
@@ -121,6 +155,18 @@ async def test_phase1_governed_mission_lifecycle_reaches_verified_completion():
     assert "source:content_intelligence" in evidence_refs
     assert "source:meta_engine" in evidence_refs
 
+    authority, _, _ = trusted_authority("independent-reviewer")
+    runtime.verification_authority = authority
+    evidence_registry = EvidenceRegistry(verification_authority=authority)
+    register_evidence(
+        evidence_registry,
+        evidence_refs,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+    )
+    runtime.evidence_registry = evidence_registry
+
     with pytest.raises(MissionTransitionRejected, match="mission_health_not_healthy"):
         await runtime.complete_mission(
             mission_id=store.mission_id,
@@ -130,6 +176,12 @@ async def test_phase1_governed_mission_lifecycle_reaches_verified_completion():
         )
     assert "mission.completed" not in _event_types(store)
 
+    verification_record = _independent_verification(
+        store,
+        verification_id="phase1-verification-record-1",
+        authority=authority,
+    )
+    evidence_registry.add_verification(verification_record)
     await runtime.verify_task(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -138,6 +190,7 @@ async def test_phase1_governed_mission_lifecycle_reaches_verified_completion():
         actor_id="operator-phase1",
         idempotency_key="phase1-verify-1",
         correlation_id="phase1-corr-1",
+        verification=verification_record,
     )
     assert store.task["status"] == "verified"
 

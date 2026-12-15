@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class EnergyPlugin(IndustryPlugin):
+    owner = "kdo.sector.energy"
     pack_id = "energy"
     pack_version = "1.1"
     display_name = "Energy & Utilities"

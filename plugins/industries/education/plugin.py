@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class EducationPlugin(IndustryPlugin):
+    owner = "kdo.sector.education"
     pack_id = "education"
     pack_version = "1.1"
     display_name = "Education & School Operations"

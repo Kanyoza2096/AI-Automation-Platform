@@ -18,6 +18,7 @@ class SectorPackManifest:
     pack_id: str
     version: str
     display_name: str
+    owner: str = ""
     capabilities: tuple[str, ...] = field(default_factory=tuple)
     resources: tuple[str, ...] = field(default_factory=tuple)
     policies: tuple[str, ...] = field(default_factory=tuple)
@@ -40,6 +41,8 @@ class IndustryPlugin(ABC):
     pack_id = ""
     pack_version = "1.0"
     display_name = ""
+    # Explicit ownership metadata. Never infer owner identity from display_name.
+    owner = ""
     capabilities: tuple[str, ...] = ()
     resources: tuple[str, ...] = ()
     policies: tuple[str, ...] = ()
@@ -83,6 +86,7 @@ class IndustryPlugin(ABC):
             pack_id=self.pack_id or self.name.lower(),
             version=self.pack_version,
             display_name=self.display_name or self.name,
+            owner=self.owner,
             capabilities=self.capabilities or inferred_capabilities,
             resources=self.resources,
             policies=self.policies,

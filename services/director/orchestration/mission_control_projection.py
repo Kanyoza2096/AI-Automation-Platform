@@ -125,6 +125,7 @@ def summarize_workspace_objective(
             "execution_authority_granted": False,
         }
     objective = _bounded_text(plan.get("objective"), 2000)
+    expected_outcome = _bounded_text(plan.get("expected_outcome"), 2000)
     tasks = plan.get("tasks") if isinstance(plan.get("tasks"), list) else []
     criteria: list[str] = []
     for task in tasks[:_MAX_TASKS]:
@@ -135,8 +136,10 @@ def summarize_workspace_objective(
     return {
         "status": "available",
         "plan_id": _text(plan_id) or None,
-        "summary": objective,
+        "summary": objective or expected_outcome,
         "description": objective,
+        "expected_outcome": expected_outcome or None,
+        "task_count": len(tasks),
         "success_criteria": criteria,
         "constraints": [],
         "revision_version": 1,

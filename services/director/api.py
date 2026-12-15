@@ -19,6 +19,7 @@ import hmac
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from typing import Dict, Mapping, Optional
@@ -258,6 +259,13 @@ class MissionTaskReconciliationBody(BaseModel):
 
 class MissionTaskVerificationBody(BaseModel):
     verification_ref: str = Field(..., min_length=1, max_length=500)
+    verification: Optional[Dict[str, object]] = Field(
+        default=None,
+        description=(
+            "Independent verification record issued by a trusted verifier. "
+            "Operator self-attestation alone cannot complete a task."
+        ),
+    )
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
     auto_complete: bool = Field(
@@ -283,6 +291,13 @@ class MissionTaskHandoffAcceptanceBody(BaseModel):
 
 class MissionAdvisoryPromotionBody(BaseModel):
     verification_ref: str = Field(..., min_length=1, max_length=500)
+    verification: Optional[Dict[str, object]] = Field(
+        default=None,
+        description=(
+            "Independent verification record issued by a trusted verifier. "
+            "Operator self-attestation alone cannot complete an advisory task."
+        ),
+    )
     agent_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
@@ -298,6 +313,24 @@ class MissionAdvisoryPromotionBody(BaseModel):
 class MissionCompletionBody(BaseModel):
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class OrganisationalMemoryBody(BaseModel):
+    record_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=128)
+    kind: str = Field(..., pattern="^(context|goal|knowledge|outcome)$")
+    content: str = Field(..., min_length=1, max_length=4000)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    supersedes: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+
+class OrganisationalGoalOutcomeBody(BaseModel):
+    goal_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=128)
+    metric: str = Field(..., min_length=1, max_length=200)
+    target: float = Field(...)
+    actual: float = Field(...)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
 
 
 class PersistentSupervisorReconciliationBody(BaseModel):
@@ -960,12 +993,81 @@ def create_app(director: Director, *, redis_client=None):
                 mode = getattr(capability, "governance_mode", None)
                 return str(getattr(mode, "value", mode) or "")
 
+            resource_controller = None
+            resource_cost_estimator = None
+            ledger_path = str(
+                os.environ.get("KDO_DIRECTOR_RESOURCE_LEDGER_PATH") or ""
+            ).strip()
+            if ledger_path:
+                raw_cost_rate = os.environ.get(
+                    "KDO_DIRECTOR_RESOURCE_COST_PER_1K_TOKENS_USD"
+                )
+                try:
+                    cost_rate = float(raw_cost_rate)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise RuntimeError(
+                        "KDO_DIRECTOR_RESOURCE_COST_PER_1K_TOKENS_USD_required"
+                    ) from exc
+                if not math.isfinite(cost_rate) or cost_rate <= 0:
+                    raise RuntimeError(
+                        "KDO_DIRECTOR_RESOURCE_COST_PER_1K_TOKENS_USD_invalid"
+                    )
+
+                from .resource_controller import ResourceController
+                from .resource_governor import ResourceGovernor, SqliteResourceLedger
+
+                resource_controller = ResourceController(
+                    governor=ResourceGovernor(
+                        SqliteResourceLedger(ledger_path), require_durable=True
+                    )
+                )
+
+                def resource_cost_estimator(
+                    engine_id: str, capability: str, estimated_tokens: int
+                ) -> float:
+                    # Operator-configured conservative blended rate. A provider-
+                    # specific estimator can replace this callback when model
+                    # routing exposes trusted per-model pricing metadata.
+                    return cost_rate * max(1, int(estimated_tokens)) / 1000.0
+            from .evidence_verification import (
+                EvidenceRegistry,
+                VerificationAuthority,
+                VerificationContractError,
+            )
+
+            try:
+                verification_authority = VerificationAuthority.from_environment()
+            except VerificationContractError as exc:
+                # Misconfigured verifier keys must not become a permissive
+                # authority. Keep the empty authority so every verification
+                # fails closed and report the configuration error.
+                log.warning(
+                    "Director verification authority configuration invalid: %s", exc
+                )
+                verification_authority = VerificationAuthority()
+            if not verification_authority.has_trusted_verifiers:
+                log.warning(
+                    "Director trusted verifier keys are not configured; "
+                    "independent task verification will fail closed"
+                )
+            # Evidence must be registered by a trusted evidence source before a
+            # verification reference can satisfy completion. An empty registry
+            # is intentional fail-closed state, not a permissive default.
+            evidence_registry = EvidenceRegistry(
+                verification_authority=verification_authority
+            )
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
                 task_state_callback=_sync_task_state,
                 advisory_capability_resolver=_resolve_capability_mode,
+                resource_controller=resource_controller,
+                resource_cost_estimator=resource_cost_estimator,
+                verification_authority=verification_authority,
+                evidence_registry=evidence_registry,
             )
+            app.state.director_verification_authority = verification_authority
+            app.state.director_evidence_registry = evidence_registry
             app.state.director_mission_runtime = runtime
             return runtime
         except Exception as exc:
@@ -999,6 +1101,88 @@ def create_app(director: Director, *, redis_client=None):
         if not isinstance(task_result, Mapping):
             return ""
         return str(task_result.get("verification_attested_by") or "").strip()
+
+    def _persisted_verification_status(state_snapshot, task_id: str) -> dict:
+        """Report only the verification basis actually persisted for this task."""
+        from .evidence_verification import (
+            VERIFICATION_PROVENANCE_INDEPENDENT,
+            VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
+        )
+
+        state = state_snapshot if isinstance(state_snapshot, Mapping) else {}
+        task_results = state.get("task_results")
+        task_result = (
+            (task_results or {}).get(task_id)
+            if isinstance(task_results, Mapping)
+            else None
+        )
+        task_result = task_result if isinstance(task_result, Mapping) else {}
+        provenance = str(task_result.get("verification_provenance") or "").strip()
+        verifier_id = str(task_result.get("verification_verifier_id") or "").strip()
+        producer_id = str(task_result.get("verification_producer_id") or "").strip()
+        record_payload = task_result.get("verification_record")
+        validated = bool(
+            provenance
+            in {
+                VERIFICATION_PROVENANCE_INDEPENDENT,
+                VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
+            }
+            and task_result.get("verification_independent") is True
+            and task_result.get("verification_result") == "PASS"
+            and isinstance(record_payload, Mapping)
+            and verifier_id
+            and producer_id
+            and verifier_id != producer_id
+        )
+        return {
+            "verification_provenance": provenance or "unverified",
+            "verification_status": "validated" if validated else "unverified",
+            "verification_blocked": not validated,
+            "verification_reference_independently_validated": validated,
+            "verification_verifier_id": verifier_id or None,
+            "verification_result": str(task_result.get("verification_result") or "")
+            or None,
+        }
+
+    def _verification_configuration_status(runtime) -> dict:
+        """Truthful trust-boundary status; never exposes key material."""
+        authority = getattr(runtime, "verification_authority", None)
+        registry = getattr(runtime, "evidence_registry", None)
+        trusted_keys = bool(
+            authority is not None
+            and getattr(authority, "has_trusted_verifiers", False)
+        )
+        trusted_evidence_source = bool(
+            getattr(runtime, "trusted_evidence_source_connected", False)
+        )
+        blocked = not (trusted_keys and trusted_evidence_source)
+        return {
+            "verification_blocked": blocked,
+            "verification_status": "blocked" if blocked else "unverified",
+            "verification_ready": not blocked,
+            "trusted_verifier_keys_configured": trusted_keys,
+            "trusted_verifier_ids": list(
+                getattr(authority, "trusted_verifier_ids", ()) or ()
+            ),
+            "trust_boundary": str(
+                getattr(authority, "trust_boundary", "unconfigured_local_only")
+            ),
+            "evidence_registry_attached": registry is not None,
+            "trusted_evidence_source_configured": trusted_evidence_source,
+            "trusted_evidence_source_scope": (
+                "facebook_connector_health_only" if trusted_evidence_source else "none"
+            ),
+            "trusted_evidence_source_producers": (
+                ["kdo-tenant-health-facebook"] if trusted_evidence_source else []
+            ),
+            "blocked_reason": (
+                None if not blocked else "trusted_evidence_source_unavailable"
+            ),
+            "operator_role": "attester",
+            "independent_verification_required": True,
+            "trusted_verifier_keys_env": "KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS",
+            "documentation": "docs/WP04_VERIFICATION_AUTHORITY_CONTRACT.md",
+        }
 
     async def _require_workspace_mission(request):
         workspace_id = _workspace_id(request)
@@ -1067,6 +1251,115 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             log.warning("Director workspace mission index read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission index is temporarily unavailable") from exc
+
+    @app.get("/missions/{mission_id}/plan")
+    async def get_workspace_mission_plan(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Project the exact persisted plan behind a workspace-native mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        try:
+            mission = await runtime.store.get_mission(
+                mission_id=mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+            )
+            if mission is None:
+                raise HTTPException(404, "Mission not found")
+            workspace_plan_id = str(mission.get("workspace_plan_id") or "").strip()
+            if not workspace_plan_id:
+                legacy_plan_id = str(mission.get("plan_id") or "").strip()
+                return {
+                    "workspace_id": workspace_id,
+                    "mission_id": mission_id,
+                    "record_state": (
+                        "legacy_strategic_plan_reference"
+                        if legacy_plan_id else "plan_reference_missing"
+                    ),
+                    "recorded": bool(legacy_plan_id),
+                    "plan_kind": "legacy_strategic_plan" if legacy_plan_id else None,
+                    "plan_id": legacy_plan_id or None,
+                    "workspace_plan_id": None,
+                    "read_only": True,
+                    "execution_authority_granted": False,
+                    "external_action_authority_granted": False,
+                }
+            plan = await runtime.store.get_workspace_mission_plan(
+                workspace_id=workspace_id, plan_id=workspace_plan_id
+            )
+            if not isinstance(plan, Mapping) or not isinstance(plan.get("plan_payload"), Mapping):
+                raise HTTPException(409, "Persisted workspace mission plan is missing or invalid")
+            payload = plan["plan_payload"]
+            if (
+                plan.get("plan_id") != workspace_plan_id
+                or plan.get("schema_version") != "kdo.director.workspace-mission-plan.v1"
+                or payload.get("workspace_id") != workspace_id
+                or payload.get("mission_id") != mission_id
+                or not isinstance(plan.get("plan_fingerprint"), str)
+            ):
+                raise HTTPException(409, "Persisted workspace plan identity is invalid")
+            source_job = payload.get("source_job")
+            if source_job is not None:
+                required_source_fields = {
+                    "source_type", "workspace_id", "brand_id", "automation_job_id",
+                    "scheduler_job_id", "automation_job_idempotency_key", "idempotency_key",
+                    "request_id", "correlation_id", "request_fingerprint",
+                }
+                if (
+                    not isinstance(source_job, Mapping)
+                    or set(source_job) != required_source_fields
+                    or any(not isinstance(source_job.get(key), str) or not source_job[key].strip()
+                           for key in required_source_fields)
+                    or source_job.get("source_type") != "scheduled_automation_job"
+                    or source_job.get("workspace_id") != workspace_id
+                    or source_job.get("brand_id") != payload.get("brand_id")
+                    or source_job.get("request_id") != payload.get("request_id")
+                    or source_job.get("correlation_id") != payload.get("correlation_id")
+                    or source_job.get("idempotency_key") != (
+                        "scheduled-content:" + source_job.get("automation_job_idempotency_key", "")
+                    )
+                    or not re.fullmatch(r"[0-9a-f]{64}", source_job.get("request_fingerprint", ""))
+                ):
+                    raise HTTPException(409, "Persisted source job correlation is invalid")
+            task_ids = payload.get("canonical_task_ids")
+            mission_task_ids = mission.get("task_ids") or []
+            if (
+                not isinstance(task_ids, list)
+                or not isinstance(mission_task_ids, list)
+                or task_ids != mission_task_ids
+            ):
+                raise HTTPException(409, "Persisted workspace plan task list is invalid")
+            return {
+                "workspace_id": workspace_id,
+                "mission_id": mission_id,
+                "record_state": "workspace_plan_recorded",
+                "recorded": True,
+                "plan_kind": "workspace_native",
+                "plan_id": workspace_plan_id,
+                "workspace_plan_id": workspace_plan_id,
+                "schema_version": plan.get("schema_version"),
+                "plan_fingerprint": plan.get("plan_fingerprint"),
+                "objective": payload.get("objective") or plan.get("objective"),
+                "expected_outcome": payload.get("expected_outcome"),
+                "source_job": dict(source_job) if isinstance(source_job, Mapping) else None,
+                "task_ids": [str(item) for item in task_ids],
+                "task_count": len(task_ids),
+                "execution_started": payload.get("execution_started"),
+                "agents_spawned": payload.get("agents_spawned"),
+                "external_actions_authorized": payload.get("external_actions_authorized"),
+                "read_only": True,
+                "execution_authority_granted": False,
+                "external_action_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director workspace mission plan read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Workspace mission plan is temporarily unavailable") from exc
 
     @app.get("/workspace/admission-policy")
     async def get_workspace_admission_policy(
@@ -1230,9 +1523,89 @@ def create_app(director: Director, *, redis_client=None):
             rows = list(getattr(result, "data", None) or [])
             if not rows:
                 raise HTTPException(404, "Scheduled proposal not found")
+            proposal_row = dict(rows[0])
+            proposal_payload = proposal_row.get("payload")
+            if isinstance(proposal_payload, str):
+                try:
+                    proposal_payload = json.loads(proposal_payload)
+                except (TypeError, ValueError):
+                    proposal_payload = {}
+            if not isinstance(proposal_payload, Mapping):
+                proposal_payload = {}
+            mission_id = str(proposal_payload.get("mission_id") or "").strip()
+            mission_plan = None
+            if mission_id:
+                from .orchestration.store import MissionRuntimeStore
+                mission_store = MissionRuntimeStore(store)
+                mission = await mission_store.get_mission(
+                    mission_id=mission_id,
+                    scope_type="workspace",
+                    workspace_id=workspace_id,
+                )
+                if mission is None:
+                    mission_plan = {
+                        "record_state": "mission_reference_missing",
+                        "recorded": False,
+                        "mission_id": mission_id,
+                    }
+                else:
+                    workspace_plan_id = str(mission.get("workspace_plan_id") or "").strip()
+                    if workspace_plan_id:
+                        plan = await mission_store.get_workspace_mission_plan(
+                            workspace_id=workspace_id, plan_id=workspace_plan_id
+                        )
+                        if not isinstance(plan, Mapping) or not isinstance(plan.get("plan_payload"), Mapping):
+                            raise HTTPException(
+                                409, "Persisted workspace mission plan is missing or invalid"
+                            )
+                        plan_payload = plan["plan_payload"]
+                        mission_task_ids = mission.get("task_ids") or []
+                        canonical_task_ids = plan_payload.get("canonical_task_ids")
+                        if (
+                            plan.get("plan_id") != workspace_plan_id
+                            or plan.get("schema_version") != "kdo.director.workspace-mission-plan.v1"
+                            or plan_payload.get("workspace_id") != workspace_id
+                            or plan_payload.get("mission_id") != mission_id
+                            or not isinstance(plan.get("plan_fingerprint"), str)
+                            or not isinstance(canonical_task_ids, list)
+                            or not isinstance(mission_task_ids, list)
+                            or canonical_task_ids != mission_task_ids
+                        ):
+                            raise HTTPException(409, "Persisted workspace mission plan identity is invalid")
+                        mission_plan = {
+                            "record_state": "workspace_plan_recorded",
+                            "recorded": True,
+                            "plan_kind": "workspace_native",
+                            "plan_id": workspace_plan_id,
+                            "workspace_plan_id": workspace_plan_id,
+                            "schema_version": plan.get("schema_version"),
+                            "plan_fingerprint": plan.get("plan_fingerprint"),
+                            "objective": plan_payload.get("objective") or plan.get("objective"),
+                            "task_ids": [str(item) for item in canonical_task_ids],
+                            "task_count": len(canonical_task_ids),
+                            "execution_started": plan_payload.get("execution_started"),
+                            "agents_spawned": plan_payload.get("agents_spawned"),
+                            "external_actions_authorized": plan_payload.get("external_actions_authorized"),
+                        }
+                    elif mission.get("plan_id"):
+                        mission_plan = {
+                            "record_state": "legacy_strategic_plan_reference",
+                            "recorded": True,
+                            "plan_kind": "legacy_strategic_plan",
+                            "plan_id": mission.get("plan_id"),
+                        }
+                    else:
+                        mission_plan = {
+                            "record_state": "plan_reference_missing",
+                            "recorded": False,
+                        }
+                proposal_payload["mission_plan"] = mission_plan
+                proposal_row["payload"] = proposal_payload
+                proposal_row["mission_plan"] = mission_plan
             return {
                 "workspace_id": workspace_id,
-                "proposal": rows[0],
+                "proposal": proposal_row,
+                "mission_plan": mission_plan,
                 "admission_required": True,
                 "external_action_authority_granted": False,
             }
@@ -1408,6 +1781,29 @@ def create_app(director: Director, *, redis_client=None):
                 events, plan_id=plan_id
             )
             workspace_plan_id = admission_projection.get("workspace_plan_id")
+            # The admission event is useful evidence, but the canonical mission
+            # aggregate is the durable owner of its plan reference. Older
+            # admitted missions may have a correct workspace_plan_id on the
+            # aggregate while their event payload lacks plan_id. Resolve that
+            # exact workspace+mission row before declaring the plan missing.
+            if not workspace_plan_id:
+                try:
+                    mission_record = await runtime.store.get_mission(
+                        mission_id=mission_id,
+                        scope_type="workspace",
+                        workspace_id=workspace_id,
+                    )
+                    if isinstance(mission_record, Mapping):
+                        workspace_plan_id = str(
+                            mission_record.get("workspace_plan_id") or ""
+                        ).strip() or None
+                        if not plan_id:
+                            plan_id = str(mission_record.get("plan_id") or "").strip() or None
+                except Exception as exc:
+                    log.warning(
+                        "Mission control canonical mission reference read failed: %s",
+                        type(exc).__name__,
+                    )
             if workspace_plan_id:
                 try:
                     workspace_plan = await runtime.store.get_workspace_mission_plan(
@@ -2736,6 +3132,7 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(403, "A trusted signed operator identity is required for task verification")
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
         try:
             _, task_payload = await _get_workspace_mission_task(
                 runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
@@ -2759,11 +3156,20 @@ def create_app(director: Director, *, redis_client=None):
                     "verification_actor_id": (
                         _persisted_verification_attester(current.state_snapshot, task_id) or None
                     ),
+                    **_persisted_verification_status(current.state_snapshot, task_id),
                     "execution_authority_changed": False,
                     "adapter_invoked": False,
                 }
             if current.status in {"completed", "partial", "failed", "cancelled"}:
                 raise HTTPException(409, "Mission is not accepting task verification")
+            if getattr(director.store, "supabase", None) is not None:
+                await _wp13_hydrate_task_evidence(
+                    runtime,
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    verification=body.verification,
+                )
             snapshot = await runtime.verify_task(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
@@ -2773,6 +3179,7 @@ def create_app(director: Director, *, redis_client=None):
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
                 auto_complete=body.auto_complete,
+                verification=body.verification,
             )
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
             task_status = (state.get("task_status") or {}).get(task_id)
@@ -2790,9 +3197,8 @@ def create_app(director: Director, *, redis_client=None):
                 "mission_status": snapshot.status,
                 "task_status": task_status,
                 "verification_recorded": True,
-                "verification_provenance": "operator_attested",
                 "verification_actor_id": verification_actor,
-                "verification_reference_independently_validated": False,
+                **_persisted_verification_status(snapshot.state_snapshot, task_id),
                 "completion_derived": bool(body.auto_complete and snapshot.status == "completed"),
                 "execution_authority_changed": False,
                 "adapter_invoked": False,
@@ -2801,6 +3207,27 @@ def create_app(director: Director, *, redis_client=None):
             raise
         except MissionRuntimeNotFound as exc:
             raise HTTPException(404, "Mission not found") from exc
+        except MissionTransitionRejected as exc:
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "accepted": False,
+                    "mission_id": mission_id,
+                    "task_id": task_id,
+                    "task_status": "unverified",
+                    "verification_recorded": False,
+                    "verification_provenance": "unverified",
+                    "verification_status": "blocked",
+                    "verification_blocked": True,
+                    "verification_reference_independently_validated": False,
+                    "verification_error": str(exc)[:200],
+                    "verification_configuration": _verification_configuration_status(runtime),
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                },
+            )
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -3025,6 +3452,408 @@ def create_app(director: Director, *, redis_client=None):
             log.warning("Director mission task evidence read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task evidence is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/orchestration/verification-configuration")
+    async def get_mission_verification_configuration(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Report the current trust boundary without exposing key material.
+
+        Independent verification stays blocked until a trusted canonical
+        workspace/mission/task-scoped evidence source is connected. Request
+        supplied evidence is never trusted as that source.
+        """
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            await _wp13_hydrate_mission_evidence(
+                runtime, workspace_id=workspace_id, mission_id=mission_id
+            )
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "mission_version": snapshot.version,
+                **_verification_configuration_status(runtime),
+                "read_only": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except Exception as exc:
+            log.warning(
+                "Director verification configuration read failed: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                503, "Verification configuration is temporarily unavailable"
+            ) from exc
+
+    def _wp13_store(runtime):
+        from .organisational_intelligence_persistence import MissionEventOrganisationalIntelligenceStore
+        return MissionEventOrganisationalIntelligenceStore(
+            runtime.store,
+            evidence_registry=getattr(runtime, "evidence_registry", None),
+        )
+
+    def _wp13_tenant_id(request, workspace_id: str) -> str:
+        context = getattr(request.state, "request_context", None)
+        tenant_id = str(getattr(context, "tenant_id", "") or workspace_id).strip()
+        if not tenant_id:
+            raise HTTPException(403, "A trusted tenant identity is required")
+        return tenant_id
+
+    def _wp13_require_trusted_source(runtime):
+        status = _verification_configuration_status(runtime)
+        if status.get("verification_blocked"):
+            raise HTTPException(
+                503,
+                detail={
+                    "error": "wp13_trusted_evidence_source_unavailable",
+                    "verification_configuration": status,
+                    "execution_authority_granted": False,
+                },
+            )
+
+    async def _wp13_hydrate_task_evidence(
+        runtime, *, workspace_id: str, mission_id: str, task_id: str,
+        verification=None,
+    ):
+        """Load only producer-signed canonical evidence for this exact task."""
+        runtime.trusted_evidence_source_connected = False
+        supabase = getattr(director.store, "supabase", None)
+        if supabase is None:
+            return None
+        try:
+            from core.event_provenance_runtime import build_durable_event_provenance_verifier
+            from .wp13_evidence_source import FacebookMissionTaskEvidenceSource
+            verifier = build_durable_event_provenance_verifier()
+            if verifier is None:
+                return None
+            source = FacebookMissionTaskEvidenceSource(supabase, verifier)
+            result = await source.hydrate(
+                runtime,
+                registry=runtime.evidence_registry,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                verification=verification,
+            )
+            runtime.trusted_evidence_source_connected = result.connected
+            return result
+        except Exception as exc:
+            log.warning("Director WP13 canonical evidence hydration failed: %s", type(exc).__name__)
+            return None
+
+    async def _wp13_hydrate_mission_evidence(runtime, *, workspace_id: str, mission_id: str):
+        snapshot = await runtime.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+        task_results = state.get("task_results")
+        task_ids = set(task_results.keys()) if isinstance(task_results, Mapping) else set()
+        for item in state.get("evidence_refs") or ():
+            if isinstance(item, Mapping) and item.get("task_id"):
+                task_ids.add(str(item["task_id"]))
+        connected = False
+        for task_id in sorted(task_ids):
+            result = await _wp13_hydrate_task_evidence(
+                runtime,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+            )
+            connected = connected or bool(result and result.connected)
+        runtime.trusted_evidence_source_connected = connected
+        return snapshot
+
+    def _wp13_require_content_bound_evidence(
+        runtime, *, evidence_refs, workspace_id: str, mission_id: str,
+        task_id: str, expected_content_hash: str,
+    ):
+        registry = getattr(runtime, "evidence_registry", None)
+        if registry is None:
+            raise HTTPException(503, "Trusted evidence registry is unavailable")
+        try:
+            verified = registry.validate_refs(
+                tuple(evidence_refs),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+            )
+        except Exception as exc:
+            raise HTTPException(409, "Evidence references are not independently verified") from exc
+        expected_refs = set(str(item) for item in evidence_refs)
+        required_hashes = {
+            expected_content_hash,
+            *(item.content_hash for item in verified.evidence),
+        }
+        bound = any(
+            required_hashes.issubset(set(item.checked_evidence_hashes))
+            and expected_refs.issubset(set(item.evidence_refs))
+            for item in verified.verifications
+        )
+        if not bound:
+            raise HTTPException(
+                409,
+                "The independent verifier signature does not bind the exact memory or outcome content",
+            )
+
+    async def _wp13_assert_mission_scope(runtime, *, mission_id: str, workspace_id: str):
+        try:
+            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        except Exception as exc:
+            from .orchestration.runtime import MissionRuntimeNotFound
+            if isinstance(exc, MissionRuntimeNotFound):
+                raise HTTPException(404, "Mission not found") from exc
+            raise HTTPException(503, "Mission scope could not be verified") from exc
+
+    @app.post("/missions/{mission_id}/organisational-memory")
+    async def write_organisational_memory(
+        mission_id: str,
+        body: OrganisationalMemoryBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record advisory memory only after canonical evidence is independently verified."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        hydration = await _wp13_hydrate_task_evidence(
+            runtime, workspace_id=workspace_id, mission_id=mission_id, task_id=body.task_id
+        )
+        if hydration is None or not hydration.connected:
+            raise HTTPException(503, "Trusted canonical task evidence source is unavailable")
+        _wp13_require_trusted_source(runtime)
+        from .organisational_intelligence import build_memory_record
+        try:
+            expected_hash = "sha256:" + hashlib.sha256(body.content.encode("utf-8")).hexdigest()
+            _wp13_require_content_bound_evidence(
+                runtime,
+                evidence_refs=body.evidence_refs,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=body.task_id,
+                expected_content_hash=expected_hash,
+            )
+            record = build_memory_record(
+                record_id=body.record_id,
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=body.task_id,
+                kind=body.kind,
+                content=body.content,
+                evidence_refs=tuple(body.evidence_refs),
+                verified=True,
+                supersedes=body.supersedes,
+            )
+            stored = await _wp13_store(runtime).write_memory(record)
+            return {
+                "accepted": True,
+                "record": stored.to_dict(),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except PermissionError as exc:
+            raise HTTPException(403, "Organisational memory access denied") from exc
+        except (ValueError, LookupError) as exc:
+            raise HTTPException(409, str(exc)[:240]) from exc
+        except Exception as exc:
+            log.warning("Director WP13 memory write failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational memory could not be persisted") from exc
+
+    @app.get("/missions/{mission_id}/organisational-memory")
+    async def list_organisational_memory(
+        mission_id: str,
+        request: Request,
+        kind: Optional[str] = None,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List evidence-backed memory for the authenticated workspace and mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        await _wp13_assert_mission_scope(runtime, mission_id=mission_id, workspace_id=workspace_id)
+        await _wp13_hydrate_mission_evidence(runtime, workspace_id=workspace_id, mission_id=mission_id)
+        _wp13_require_trusted_source(runtime)
+        if kind is not None and kind not in {"context", "goal", "knowledge", "outcome"}:
+            raise HTTPException(422, "Invalid organisational memory kind")
+        try:
+            records = await _wp13_store(runtime).query_memory(
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+                kind=kind,
+            )
+            scoped = tuple(item for item in records if item.mission_id == mission_id)
+            return {
+                "workspace_id": workspace_id,
+                "mission_id": mission_id,
+                "records": [item.to_dict() for item in scoped],
+                "count": len(scoped),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director WP13 memory read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational memory is temporarily unavailable") from exc
+
+    @app.get("/missions/{mission_id}/organisational-memory/{record_id}")
+    async def get_organisational_memory(
+        mission_id: str,
+        record_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        await _wp13_assert_mission_scope(runtime, mission_id=mission_id, workspace_id=workspace_id)
+        await _wp13_hydrate_mission_evidence(runtime, workspace_id=workspace_id, mission_id=mission_id)
+        _wp13_require_trusted_source(runtime)
+        try:
+            record = await _wp13_store(runtime).read_memory(
+                record_id=record_id,
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+            )
+            if record.mission_id != mission_id:
+                raise HTTPException(404, "Organisational memory record not found")
+            return {
+                "record": record.to_dict(),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except LookupError as exc:
+            raise HTTPException(404, "Organisational memory record not found") from exc
+        except PermissionError as exc:
+            raise HTTPException(403, "Organisational memory access denied") from exc
+        except Exception as exc:
+            log.warning("Director WP13 memory detail read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational memory is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/organisational-goals")
+    async def record_organisational_goal(
+        mission_id: str,
+        body: OrganisationalGoalOutcomeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a measured goal outcome only when task-scoped evidence is trusted."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        hydration = await _wp13_hydrate_task_evidence(
+            runtime, workspace_id=workspace_id, mission_id=mission_id, task_id=body.task_id
+        )
+        if hydration is None or not hydration.connected:
+            raise HTTPException(503, "Trusted canonical task evidence source is unavailable")
+        _wp13_require_trusted_source(runtime)
+        from .organisational_intelligence import GoalOutcome
+        try:
+            canonical_outcome = json.dumps(
+                {
+                    "goal_id": body.goal_id,
+                    "workspace_id": workspace_id,
+                    "mission_id": mission_id,
+                    "task_id": body.task_id,
+                    "metric": body.metric,
+                    "target": body.target,
+                    "actual": body.actual,
+                    "achieved": body.actual >= body.target,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+            expected_hash = "sha256:" + hashlib.sha256(
+                canonical_outcome.encode("utf-8")
+            ).hexdigest()
+            _wp13_require_content_bound_evidence(
+                runtime,
+                evidence_refs=body.evidence_refs,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=body.task_id,
+                expected_content_hash=expected_hash,
+            )
+            outcome = GoalOutcome(
+                goal_id=body.goal_id,
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=body.task_id,
+                metric=body.metric,
+                target=body.target,
+                actual=body.actual,
+                evidence_refs=tuple(body.evidence_refs),
+                verified=True,
+            )
+            stored = await _wp13_store(runtime).record_goal(outcome)
+            return {
+                "accepted": True,
+                "outcome": stored.to_dict(),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except PermissionError as exc:
+            raise HTTPException(403, "Organisational goal outcome access denied") from exc
+        except (ValueError, LookupError) as exc:
+            raise HTTPException(409, str(exc)[:240]) from exc
+        except Exception as exc:
+            log.warning("Director WP13 goal write failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational goal outcome could not be persisted") from exc
+
+    @app.get("/missions/{mission_id}/organisational-goals")
+    async def list_organisational_goals(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        await _wp13_assert_mission_scope(runtime, mission_id=mission_id, workspace_id=workspace_id)
+        await _wp13_hydrate_mission_evidence(runtime, workspace_id=workspace_id, mission_id=mission_id)
+        _wp13_require_trusted_source(runtime)
+        try:
+            outcomes = await _wp13_store(runtime).list_goals(
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+            )
+            scoped = tuple(item for item in outcomes if item.mission_id == mission_id)
+            return {
+                "workspace_id": workspace_id,
+                "mission_id": mission_id,
+                "outcomes": [item.to_dict() for item in scoped],
+                "count": len(scoped),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director WP13 goal read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational goal outcomes are temporarily unavailable") from exc
+
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/promote-advisory")
     async def promote_advisory_task_evidence(
         mission_id: str,
@@ -3033,10 +3862,11 @@ def create_app(director: Director, *, redis_client=None):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Verify a read-only task from an operator-attested swarm contribution.
+        """Verify a read-only task from a trusted independent advisory review.
 
         This never invokes an adapter or grants execution authority. It fails
-        closed unless the capability is classified read_only.
+        closed unless the capability is classified read_only and the supplied
+        verification record was issued by a trusted verifier.
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
@@ -3046,13 +3876,53 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(403, "A trusted signed operator identity is required for advisory verification")
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
         try:
-            await _get_workspace_mission_task(
+            _, task_payload = await _get_workspace_mission_task(
                 runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
             )
             current = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            current_task_status = (
+                current.state_snapshot.get("task_status") or {}
+            ).get(task_id)
+            if task_payload.get("status") == "verified" or current_task_status == "verified":
+                task_result = (
+                    (current.state_snapshot.get("task_results") or {}).get(task_id) or {}
+                )
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "task_id": task_id,
+                    "mission_version": current.version,
+                    "mission_status": current.status,
+                    "task_status": "verified",
+                    "verification_recorded": False,
+                    "replayed": True,
+                    "verification_actor_id": (
+                        _persisted_verification_attester(
+                            current.state_snapshot, task_id
+                        )
+                        or None
+                    ),
+                    **_persisted_verification_status(
+                        current.state_snapshot, task_id
+                    ),
+                    "advisory": True,
+                    "authority": "none",
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                    "task_result": task_result,
+                }
             if current.status in {"completed", "partial", "failed", "cancelled"}:
                 raise HTTPException(409, "Mission is not accepting advisory verification")
+            if getattr(director.store, "supabase", None) is not None:
+                await _wp13_hydrate_task_evidence(
+                    runtime,
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    verification=body.verification,
+                )
             snapshot = await runtime.promote_advisory_task(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
@@ -3063,6 +3933,7 @@ def create_app(director: Director, *, redis_client=None):
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
                 auto_complete=body.auto_complete,
+                verification=body.verification,
             )
             task_status = (snapshot.state_snapshot.get("task_status") or {}).get(task_id)
             task_result = (snapshot.state_snapshot.get("task_results") or {}).get(task_id) or {}
@@ -3074,10 +3945,10 @@ def create_app(director: Director, *, redis_client=None):
                 "mission_status": snapshot.status,
                 "task_status": task_status,
                 "verification_recorded": True,
-                "verification_provenance": "operator_attested_advisory",
                 "verification_actor_id": (
                     _persisted_verification_attester(snapshot.state_snapshot, task_id) or actor_id
                 ),
+                **_persisted_verification_status(snapshot.state_snapshot, task_id),
                 "advisory": True,
                 "authority": "none",
                 "completion_derived": bool(body.auto_complete and snapshot.status == "completed"),
@@ -3089,6 +3960,29 @@ def create_app(director: Director, *, redis_client=None):
             raise
         except MissionRuntimeNotFound as exc:
             raise HTTPException(404, "Mission not found") from exc
+        except MissionTransitionRejected as exc:
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "accepted": False,
+                    "mission_id": mission_id,
+                    "task_id": task_id,
+                    "task_status": "unverified",
+                    "verification_recorded": False,
+                    "verification_provenance": "unverified",
+                    "verification_status": "blocked",
+                    "verification_blocked": True,
+                    "verification_reference_independently_validated": False,
+                    "verification_error": str(exc)[:200],
+                    "verification_configuration": _verification_configuration_status(runtime),
+                    "advisory": True,
+                    "authority": "none",
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                },
+            )
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -4581,6 +5475,51 @@ def create_app(director: Director, *, redis_client=None):
                 for name, obs in director.observations.items()
             },
             "total": len(director.observations),
+        }
+
+    @app.get("/catalog")
+    async def get_catalog(
+        request: Request,
+        workspace_id: Optional[str] = None,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read-only capability inventory projected from existing sources.
+
+        Reports what exists, its trust classification, evidence freshness and
+        execution binding. It never executes and never grants authority.
+
+        The inventory is a global, non-sensitive *type* catalog. An optional
+        ``workspace_id`` narrows the access check to that workspace; it never
+        returns tenant connections, credentials or provider state. A caller
+        that is not a platform operator may only name its own workspace.
+        """
+        await _require_auth(request, credentials)
+        context = getattr(request.state, "request_context", None)
+        if workspace_id:
+            # ``workspace_id`` is an access-check scope only. It never selects
+            # or filters inventory: the catalog is always the global, non-tenant
+            # type catalog below.
+            if context is not None:
+                platform_operator = bool(
+                    getattr(context, "species_privileges", False)
+                    or str(getattr(context, "platform_role", "") or "").lower() == "super_admin"
+                )
+                context_workspace = str(getattr(context, "workspace_id", "") or "")
+                if not platform_operator and context_workspace != str(workspace_id):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Workspace access denied for catalog scope",
+                    )
+            # With no request_context the caller authenticated with the legacy
+            # platform master/service credential, which is not workspace bound.
+            # The returned inventory is still global types only.
+        snapshot = director.capability_registry_snapshot()
+        diff = getattr(director, "_capability_registry_diff", None) or {}
+        return {
+            **snapshot,
+            "catalog_scope": "global_type_catalog",
+            "tenant_inventory_included": False,
+            "diff": diff,
         }
 
     # ── Diagnostics ──────────────────────────────────────────────────

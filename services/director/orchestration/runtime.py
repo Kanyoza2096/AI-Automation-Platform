@@ -22,6 +22,17 @@ from .contracts import (
     MissionTaskContext,
 )
 from ..execution_authority import MissionExecutionAuthority
+from ..evidence_verification import (
+    EvidenceContractError,
+    EvidenceRegistry,
+    VERIFICATION_PROVENANCE_INDEPENDENT,
+    VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
+    VerificationAuthority,
+    VerificationContractError,
+    VerificationRecord,
+    verification_allows_completion,
+)
+from ..resource_controller import ResourceController, ResourceControllerError
 from .mission_health import (
     HEALTHY,
     MissionHealthAssessment,
@@ -70,6 +81,10 @@ class MissionOrchestrationRuntime:
         execution_authority: MissionExecutionAuthority | None = None,
         workspace_authorization: WorkspaceAuthorizationGate | None = None,
         authorization_audit: Callable[[WorkspaceAuthorizationDecision], None] | None = None,
+        verification_authority: VerificationAuthority | None = None,
+        evidence_registry: EvidenceRegistry | None = None,
+        resource_controller: ResourceController | None = None,
+        resource_cost_estimator: Callable[[str, str, int], float] | None = None,
     ) -> None:
         if default_timeout_seconds <= 0:
             raise ValueError("default_timeout_seconds_must_be_positive")
@@ -78,10 +93,25 @@ class MissionOrchestrationRuntime:
         attach_capacity_store = getattr(self.adapters, "set_capacity_store", None)
         if callable(attach_capacity_store):
             attach_capacity_store(store)
-        self.state_machine = state_machine or MissionStateMachine()
+        verification_authority_explicit = verification_authority is not None
+        if verification_authority is None:
+            try:
+                verification_authority = VerificationAuthority.from_environment()
+            except VerificationContractError:
+                verification_authority = VerificationAuthority()
+        self._verification_authority = verification_authority
+        self.verification_authority_explicit = verification_authority_explicit
+        self.state_machine = state_machine or MissionStateMachine(
+            verification_authority=self._verification_authority
+        )
+        if getattr(self.state_machine, "verification_authority", None) is None:
+            self.state_machine.verification_authority = self._verification_authority
         self.task_state_callback = task_state_callback
         self.default_timeout_seconds = float(default_timeout_seconds)
         self.advisory_capability_resolver = advisory_capability_resolver
+        self.evidence_registry = evidence_registry
+        self.resource_controller = resource_controller
+        self.resource_cost_estimator = resource_cost_estimator
         self.execution_authority = execution_authority
         if self.execution_authority is None:
             build_authority = getattr(store, "authority_store", None)
@@ -99,6 +129,114 @@ class MissionOrchestrationRuntime:
         set_workspace_guard = getattr(self.adapters, "set_workspace_authorization", None)
         if callable(set_workspace_guard):
             set_workspace_guard(self.workspace_authorization.require_context)
+
+    @property
+    def verification_authority(self) -> VerificationAuthority:
+        return self._verification_authority
+
+    @verification_authority.setter
+    def verification_authority(self, value: VerificationAuthority) -> None:
+        self._verification_authority = value
+        if getattr(self, "state_machine", None) is not None:
+            self.state_machine.verification_authority = value
+
+    def _admit_resource_lease(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: str,
+        task_id: str,
+        estimated_tokens: int,
+        estimated_cost_usd: float,
+    ):
+        if (
+            self.resource_controller is None
+            or not workspace_id
+            or not mission_id
+            or not task_id
+        ):
+            return None
+        try:
+            admission = self.resource_controller.admit(
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                tokens=max(0, int(estimated_tokens)),
+                provider_calls=1,
+                cost_usd=estimated_cost_usd,
+                concurrency=1,
+            )
+        except ResourceControllerError as exc:
+            raise MissionTransitionRejected(str(exc)) from exc
+        if not admission.allowed:
+            raise MissionTransitionRejected(admission.reason)
+        return admission.lease
+
+    def _estimate_resource_cost(
+        self,
+        *,
+        engine_id: str,
+        capability: str,
+        estimated_tokens: int,
+        supplied_estimate: float | None = None,
+    ) -> float:
+        if self.resource_controller is None:
+            return 0.0
+        estimate = (
+            supplied_estimate
+            if supplied_estimate is not None
+            else self.resource_cost_estimator(engine_id, capability, estimated_tokens)
+            if self.resource_cost_estimator is not None
+            else None
+        )
+        if estimate is None:
+            raise MissionTransitionRejected("resource_cost_estimate_required")
+        try:
+            value = float(estimate)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise MissionTransitionRejected("resource_cost_estimate_invalid") from exc
+        if not math.isfinite(value) or value <= 0:
+            raise MissionTransitionRejected("resource_cost_estimate_required")
+        return value
+
+    def _release_resource_lease(self, lease: Any) -> None:
+        if lease is None or self.resource_controller is None:
+            return
+        try:
+            self.resource_controller.release(lease.lease_id)
+        except Exception as exc:
+            logger.warning(
+                "Director resource lease release failed: %s", type(exc).__name__
+            )
+
+    def _validate_evidence_refs(
+        self,
+        refs: Sequence[str],
+        *,
+        workspace_id: str,
+        mission_id: str | None = None,
+        task_id: str | None = None,
+        checked_evidence_hashes: tuple[str, ...] | None = None,
+        required: bool = True,
+    ) -> None:
+        if self.evidence_registry is None:
+            if required:
+                raise MissionTransitionRejected(
+                    "verification_evidence_source_unavailable"
+                )
+            return
+        try:
+            self.evidence_registry.validate_refs(
+                tuple(refs),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                checked_evidence_hashes=checked_evidence_hashes,
+            )
+        except EvidenceContractError as exc:
+            raise MissionTransitionRejected(
+                f"verification_evidence_invalid:{exc}"
+            ) from exc
 
     async def load_snapshot(
         self, *, mission_id: str, workspace_id: str | None = None
@@ -947,6 +1085,19 @@ class MissionOrchestrationRuntime:
         self.state_machine.ensure_budget_available(
             current, estimated_tokens=0, estimated_provider_calls=1
         )
+        agent_estimated_tokens = int(agent.get("estimated_tokens", 0) or 0)
+        agent_estimated_cost = self._estimate_resource_cost(
+            engine_id=engine_id,
+            capability=capability,
+            estimated_tokens=agent_estimated_tokens,
+        )
+        resource_lease = self._admit_resource_lease(
+            workspace_id=workspace_id or "",
+            mission_id=mission_id,
+            task_id=task_id,
+            estimated_tokens=agent_estimated_tokens,
+            estimated_cost_usd=agent_estimated_cost,
+        )
 
         context = MissionTaskContext(
             task_id=task_id,
@@ -964,7 +1115,11 @@ class MissionOrchestrationRuntime:
             ),
         )
         # Reserve shared capacity before the durable agent.running transition.
-        capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
+        try:
+            capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
+        except Exception:
+            self._release_resource_lease(resource_lease)
+            raise
         try:
             current = await self.update_agent_status(
                 mission_id=mission_id,
@@ -978,6 +1133,7 @@ class MissionOrchestrationRuntime:
             )
         except Exception:
             await self.adapters.release_capacity(capacity_lease)
+            self._release_resource_lease(resource_lease)
             raise
         try:
             contribution = await self.adapters.invoke(
@@ -998,6 +1154,8 @@ class MissionOrchestrationRuntime:
                     director_id=director_id,
                 )
             raise
+        finally:
+            self._release_resource_lease(resource_lease)
 
         usage = self._usage_metadata(contribution)
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
@@ -1728,6 +1886,83 @@ class MissionOrchestrationRuntime:
         )
         return replace(contribution, evidence=refs) if refs else contribution
 
+    async def _validate_workspace_plan_binding(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        engine_id: str,
+        capability: str,
+        task_payload: Mapping[str, Any],
+    ) -> None:
+        """Bind a workspace-native admitted task to its immutable persisted plan.
+
+        Legacy strategic-plan missions retain their separate admission contract.
+        A workspace-native admission receipt, however, may never execute without
+        its exact persisted plan and matching canonical task identity.
+        """
+        mission_row = await self.store.get_mission(
+            mission_id=mission_id, scope_type="workspace", workspace_id=workspace_id
+        )
+        if not mission_row:
+            raise MissionRuntimeNotFound("workspace_mission_not_found")
+        plan_id = mission_row.get("workspace_plan_id")
+        admission_key = mission_row.get("workspace_admission_idempotency_key")
+        if not plan_id:
+            if admission_key:
+                raise MissionTaskNotReady("workspace_mission_plan_reference_missing")
+            return
+        reader = getattr(self.store, "get_workspace_mission_plan", None)
+        if not callable(reader):
+            raise MissionTaskNotReady("workspace_mission_plan_store_unavailable")
+        plan_row = await reader(workspace_id=workspace_id, plan_id=str(plan_id))
+        if not isinstance(plan_row, Mapping):
+            raise MissionTaskNotReady("workspace_mission_plan_not_found")
+        plan = plan_row.get("plan_payload")
+        if not isinstance(plan, Mapping):
+            raise MissionTaskNotReady("workspace_mission_plan_payload_invalid")
+        if (
+            plan_row.get("workspace_id") != workspace_id
+            or plan_row.get("plan_id") != plan_id
+            or plan.get("workspace_id") != workspace_id
+            or plan.get("mission_id") != mission_id
+            or plan.get("plan_fingerprint") != plan_row.get("plan_fingerprint")
+            or plan.get("execution_started") is not False
+            or plan.get("agents_spawned") is not False
+            or plan.get("external_actions_authorized") is not False
+        ):
+            raise MissionTaskNotReady("workspace_mission_plan_identity_or_authority_invalid")
+        tasks = plan.get("tasks")
+        canonical_ids = plan.get("canonical_task_ids")
+        if not isinstance(tasks, list) or not isinstance(canonical_ids, list):
+            raise MissionTaskNotReady("workspace_mission_plan_task_contract_invalid")
+        expected_ids: set[str] = set()
+        matching_task = False
+        for item in tasks:
+            if not isinstance(item, Mapping):
+                raise MissionTaskNotReady("workspace_mission_plan_task_contract_invalid")
+            original_id = str(item.get("task_id") or "").strip()
+            if not original_id:
+                raise MissionTaskNotReady("workspace_mission_plan_task_identity_invalid")
+            canonical_id = "task_" + hashlib.md5(
+                f"{workspace_id}|{mission_id}|{original_id}".encode("utf-8")
+            ).hexdigest()
+            expected_ids.add(canonical_id)
+            if canonical_id == task_id:
+                matching_task = (
+                    str(item.get("engine_id") or "") == engine_id
+                    and str(item.get("capability") or "") == capability
+                    and str(task_payload.get("engine_id") or "") == engine_id
+                    and str(task_payload.get("capability") or "") == capability
+                )
+        if (
+            set(str(value) for value in canonical_ids) != expected_ids
+            or task_id not in expected_ids
+            or not matching_task
+        ):
+            raise MissionTaskNotReady("workspace_mission_task_plan_binding_mismatch")
+
     async def execute_approved_task(
         self,
         *,
@@ -1740,6 +1975,7 @@ class MissionOrchestrationRuntime:
         idempotency_prefix: str,
         correlation_id: str,
         estimated_tokens: int = 1800,
+        estimated_cost_usd: float | None = None,
         timeout_seconds: float | None = None,
         operator_id: str = "director",
     ) -> EngineContribution:
@@ -1777,6 +2013,14 @@ class MissionOrchestrationRuntime:
                 mode="advisory",
             )
         task_payload = task_row.get("payload") if isinstance(task_row.get("payload"), Mapping) else {}
+        await self._validate_workspace_plan_binding(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            capability=str(task_payload.get("capability") or ""),
+            task_payload=task_payload,
+        )
         await self.ensure_task_dependencies_ready(
             mission_id=mission_id, workspace_id=workspace_id, task_id=task_id
         )
@@ -1806,6 +2050,19 @@ class MissionOrchestrationRuntime:
             current,
             estimated_tokens=estimated_tokens,
             estimated_provider_calls=1,
+        )
+        task_estimated_cost = self._estimate_resource_cost(
+            engine_id=engine_id,
+            capability=capability,
+            estimated_tokens=estimated_tokens,
+            supplied_estimate=estimated_cost_usd,
+        )
+        resource_lease = self._admit_resource_lease(
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            estimated_tokens=estimated_tokens,
+            estimated_cost_usd=task_estimated_cost,
         )
 
         # Refuse a previously used attempt identity before task state can be reconsidered.
@@ -1852,7 +2109,11 @@ class MissionOrchestrationRuntime:
             timeout_seconds=effective_timeout,
         )
         # Reserve engine-wide capacity before the atomic task.started claim.
-        capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
+        try:
+            capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
+        except Exception:
+            self._release_resource_lease(resource_lease)
+            raise
         try:
             current = await self._commit(
                 current,
@@ -1871,6 +2132,7 @@ class MissionOrchestrationRuntime:
             )
         except Exception:
             await self.adapters.release_capacity(capacity_lease)
+            self._release_resource_lease(resource_lease)
             raise
 
         try:
@@ -1886,6 +2148,8 @@ class MissionOrchestrationRuntime:
             # recovery assessment classifies the attempt as outcome_unknown.
             # Never turn transport/process failure into a retryable task.failed.
             raise
+        finally:
+            self._release_resource_lease(resource_lease)
 
         if contribution.status != "completed":
             latest = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
@@ -2105,17 +2369,88 @@ class MissionOrchestrationRuntime:
         idempotency_key: str,
         correlation_id: str,
         auto_complete: bool = False,
+        verification: Mapping[str, Any] | VerificationRecord | None = None,
     ) -> MissionRuntimeSnapshot:
         actor_id = str(actor_id or "").strip()
         if not actor_id:
             raise MissionTransitionRejected("task_verification_operator_identity_required")
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         state = dict(current.state_snapshot or {})
+        task_results = dict(state.get("task_results") or {})
+        task_result = task_results.get(task_id)
+        task_result = dict(task_result) if isinstance(task_result, Mapping) else {}
         refs = [
             {"ref": str(item.get("ref"))}
             for item in (state.get("evidence_refs") or [])
             if isinstance(item, Mapping) and item.get("ref") and item.get("task_id") == task_id
         ]
+        evidence_refs = tuple(
+            dict.fromkeys(
+                [
+                    *(item["ref"] for item in refs),
+                    *(
+                        str(ref).strip()
+                        for ref in (task_result.get("evidence_refs") or ())
+                        if str(ref).strip()
+                    ),
+                ]
+            )
+        )
+        producer_id = str(
+            task_result.get("engine_id")
+            or task_result.get("agent_id")
+            or ""
+        ).strip()
+        if verification is None:
+            if not evidence_refs:
+                raise MissionTransitionRejected("verification_evidence_insufficient")
+            # Operator self-attestation can never complete a task: it does not
+            # prove that a verifier independent of the producer checked the
+            # evidence. A trusted VerificationRecord is required.
+            raise MissionTransitionRejected("verification_requires_independent_verifier")
+        try:
+            record = (
+                verification
+                if isinstance(verification, VerificationRecord)
+                else VerificationRecord.from_mapping(verification)
+            )
+        except VerificationContractError as exc:
+            raise MissionTransitionRejected(
+                f"verification_record_invalid:{exc}"
+            ) from exc
+        if (
+            record.workspace_id != workspace_id
+            or record.mission_id != mission_id
+            or record.task_id != task_id
+        ):
+            raise MissionTransitionRejected("verification_record_identity_mismatch")
+        if not verification_allows_completion(record):
+            raise MissionTransitionRejected("verification_result_blocks_completion")
+        if self.verification_authority is None:
+            raise MissionTransitionRejected("verification_authority_unavailable")
+        if not self.verification_authority.is_issued(record):
+            raise MissionTransitionRejected("verification_not_independently_issued")
+        if not producer_id:
+            raise MissionTransitionRejected("verification_producer_identity_unavailable")
+        if record.producer_id != producer_id:
+            raise MissionTransitionRejected("verification_producer_mismatch")
+        if actor_id == producer_id:
+            raise MissionTransitionRejected(
+                "verification_producer_cannot_verify_own_output"
+            )
+        record_refs = tuple(dict.fromkeys(record.evidence_refs))
+        if any(ref not in set(evidence_refs) for ref in record_refs):
+            raise MissionTransitionRejected(
+                "verification_evidence_ref_not_task_scoped"
+            )
+        self._validate_evidence_refs(
+            record_refs,
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            checked_evidence_hashes=record.checked_evidence_hashes,
+        )
+        commit_refs = [{"ref": ref} for ref in record_refs]
         snapshot = await self._commit(
             current,
             event_type="task.verified",
@@ -2126,10 +2461,15 @@ class MissionOrchestrationRuntime:
             task_id=task_id,
             payload={
                 "verification_ref": verification_ref,
-                "verification_provenance": "operator_attested",
+                "verification_provenance": VERIFICATION_PROVENANCE_INDEPENDENT,
                 "verification_attested_by": actor_id,
+                "verification_verifier_id": record.verifier_id,
+                "verification_producer_id": record.producer_id,
+                "verification_record": record.to_dict(),
+                "verification_result": record.result,
+                "verification_independent": record.independent,
             },
-            evidence_refs=refs,
+            evidence_refs=commit_refs,
         )
         if auto_complete:
             return await self._derive_completion_after_verification(
@@ -2153,8 +2493,9 @@ class MissionOrchestrationRuntime:
         idempotency_key: str,
         correlation_id: str,
         auto_complete: bool = False,
+        verification: Mapping[str, Any] | VerificationRecord | None = None,
     ) -> MissionRuntimeSnapshot:
-        """Verify a read-only task from an operator-attested swarm contribution.
+        """Verify a read-only task from a trusted independent advisory review.
 
         This never invokes an adapter or grants execution authority. It fails
         closed unless a capability governance resolver confirms the task's
@@ -2171,7 +2512,10 @@ class MissionOrchestrationRuntime:
         if not isinstance(task_result, Mapping):
             task_result = {}
         if task_status.get(task_id) == "verified":
-            if task_result.get("verification_provenance") == "operator_attested_advisory":
+            if (
+                task_result.get("verification_provenance")
+                == VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY
+            ):
                 return current
             raise MissionTransitionRejected("task_already_verified_by_canonical_evidence")
         if task_status.get(task_id) != "approved":
@@ -2208,6 +2552,65 @@ class MissionOrchestrationRuntime:
         ][:12]
         if not evidence_refs:
             raise MissionTransitionRejected("advisory_contribution_evidence_required")
+        evidence_values = tuple(item["ref"] for item in evidence_refs)
+        producer_id = str(
+            contribution.get("engine_id") or contribution.get("agent_id") or ""
+        ).strip()
+        if verification is None:
+            raise MissionTransitionRejected(
+                "advisory_verification_requires_independent_verifier"
+            )
+        try:
+            verification_record = (
+                verification
+                if isinstance(verification, VerificationRecord)
+                else VerificationRecord.from_mapping(verification)
+            )
+        except VerificationContractError as exc:
+            raise MissionTransitionRejected(
+                f"advisory_verification_record_invalid:{exc}"
+            ) from exc
+        if (
+            verification_record.workspace_id != workspace_id
+            or verification_record.mission_id != mission_id
+            or verification_record.task_id != task_id
+        ):
+            raise MissionTransitionRejected("advisory_verification_identity_mismatch")
+        if not verification_allows_completion(verification_record):
+            raise MissionTransitionRejected(
+                "advisory_verification_requires_independent_verifier"
+            )
+        if self.verification_authority is None:
+            raise MissionTransitionRejected(
+                "advisory_verification_authority_unavailable"
+            )
+        if not self.verification_authority.is_issued(verification_record):
+            raise MissionTransitionRejected(
+                "advisory_verification_not_independently_issued"
+            )
+        if not producer_id:
+            raise MissionTransitionRejected(
+                "advisory_verification_producer_identity_unavailable"
+            )
+        if verification_record.producer_id != producer_id:
+            raise MissionTransitionRejected("advisory_verification_producer_mismatch")
+        if actor_id == producer_id:
+            raise MissionTransitionRejected(
+                "advisory_verification_producer_cannot_verify_own_output"
+            )
+        record_refs = tuple(dict.fromkeys(verification_record.evidence_refs))
+        if any(ref not in set(evidence_values) for ref in record_refs):
+            raise MissionTransitionRejected(
+                "advisory_verification_evidence_ref_not_task_scoped"
+            )
+        evidence_refs = [{"ref": ref} for ref in record_refs]
+        self._validate_evidence_refs(
+            record_refs,
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            checked_evidence_hashes=verification_record.checked_evidence_hashes,
+        )
         snapshot = await self._commit(
             current,
             event_type="task.advisory.verified",
@@ -2218,8 +2621,13 @@ class MissionOrchestrationRuntime:
             task_id=task_id,
             payload={
                 "verification_ref": verification_ref,
-                "verification_provenance": "operator_attested_advisory",
+                "verification_provenance": VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
                 "verification_attested_by": actor_id,
+                "verification_verifier_id": verification_record.verifier_id,
+                "verification_producer_id": verification_record.producer_id,
+                "verification_record": verification_record.to_dict(),
+                "verification_result": verification_record.result,
+                "verification_independent": verification_record.independent,
                 "agent_id": str(contribution.get("agent_id") or ""),
                 "engine_id": str(contribution.get("engine_id") or ""),
                 "capability": capability,

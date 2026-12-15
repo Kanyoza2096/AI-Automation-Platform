@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class CybersecurityPlugin(IndustryPlugin):
+    owner = "kdo.sector.cybersecurity"
     pack_id = "cybersecurity"
     pack_version = "1.1"
     display_name = "Cybersecurity Operations"

@@ -655,8 +655,8 @@ class MissionRuntimeStore:
         query = (
             self._store.supabase.table("director_missions")
             .select(
-                "mission_id,scope_type,workspace_id,plan_id,task_ids,status,phase,"
-                "version,created_at,updated_at"
+                "mission_id,scope_type,workspace_id,plan_id,workspace_plan_id,task_ids,"
+                "status,phase,version,created_at,updated_at"
             )
             .eq("scope_type", "workspace")
             .eq("workspace_id", workspace_id)
@@ -682,25 +682,41 @@ class MissionRuntimeStore:
     async def get_workspace_mission_plan(
         self, *, workspace_id: str, plan_id: str
     ) -> dict[str, Any] | None:
-        """Read one workspace-native plan using both tenant and plan identity."""
+        """Read one immutable workspace plan using both ownership keys."""
         if not str(workspace_id or "").strip() or not str(plan_id or "").strip():
-            raise ValueError("workspace_mission_plan_scope_required")
+            raise ValueError("workspace_mission_plan_identity_required")
         query = (
             self._store.supabase.table("director_workspace_mission_plans")
-            .select(
-                "workspace_id,plan_id,proposal_id,request_id,brand_id,"
-                "schema_version,objective,plan_fingerprint,plan_payload,created_at"
-            )
+            .select("workspace_id,plan_id,plan_fingerprint,plan_payload,schema_version,objective")
             .eq("workspace_id", workspace_id)
             .eq("plan_id", plan_id)
-            .limit(1)
         )
         response = await self._execute(
-            "read workspace-native Director mission plan",
-            lambda: query.execute(),
+            "read immutable workspace Director mission plan",
+            lambda: query.limit(1).execute(),
         )
         rows = getattr(response, "data", None) or []
-        return dict(rows[0]) if rows else None
+        if not rows:
+            return None
+        row = dict(rows[0])
+        payload = row.get("plan_payload")
+        if isinstance(payload, str):
+            import json
+            try:
+                payload = json.loads(payload)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(payload, dict):
+            return None
+        if (
+            row.get("workspace_id") != workspace_id
+            or row.get("schema_version") != "kdo.director.workspace-mission-plan.v1"
+            or payload.get("workspace_id") != workspace_id
+            or payload.get("plan_fingerprint") != row.get("plan_fingerprint")
+        ):
+            return None
+        row["plan_payload"] = payload
+        return row
 
     async def get_workspace_task(
         self, *, task_id: str, workspace_id: str, mission_id: str
