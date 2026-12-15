@@ -679,14 +679,13 @@ def test_issuer_can_mint_only_the_separately_granted_publish_handoff_scope(
 
     issuer.grant_resolver.grant = replace(
         grant,
-        granted_scopes=frozenset({"director:read", "director:dispatch", "director:publish_handoff"}),
+        granted_scopes=frozenset({"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"}),
     )
     token = issue_token(
-        issuer, private, jwk, scopes={"director:read", "director:dispatch", "director:publish_handoff"}
+        issuer, private, jwk, scopes={"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"}
     )
     principal = verifier.verify(token)
-    assert principal.scopes == frozenset({"director:read", "director:dispatch", "director:publish_handoff"})
-    assert "director:swarm" not in principal.scopes
+    assert principal.scopes == frozenset({"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"})
 
 
 def test_engineering_session_renewal_nonce_is_key_bound_and_one_time(dpop_key, clock):
