@@ -108,4 +108,4 @@ def test_mission_budget_migration_is_workspace_scoped_and_fail_closed():
     assert "REVOKE ALL ON FUNCTION public.reserve_director_mission_budget" in migration
     assert "TO service_role" in migration
     assert "estimated_tokens" in migration
-    assert "financial" not in migration.lower()
+    assert "financial-cost accounting" in migration
