@@ -47,6 +47,12 @@ _WORKER_AGENT_STATUSES = {
 _WORKER_WAVE_RECOVERY = {
     "outcome_unknown", "partial_not_dispatched", "not_dispatched", "review_required",
 }
+# Mission-agent lifecycle states written by ``agent.status.changed``. ``outcome_unknown``
+# is a durable state, not corrupt data: an unproven adapter outcome must surface as
+# unknown evidence so completion stays blocked.
+_MISSION_AGENT_STATUSES = {
+    "spawned", "running", "completed", "failed", "terminated", "outcome_unknown",
+}
 _GOVERNANCE_UNCERTAIN_STATUSES = {
     "unknown", "uncertain", "expired", "revoked", "outcome_unknown",
     "missing", "absent", "unauthorized", "not_authorized",
@@ -966,11 +972,11 @@ def assess_mission_health(
             not agent_id
             or (agent.get("agent_id") is not None and _text(agent.get("agent_id")) != agent_id)
             or agent_task_id not in canonical_statuses
-            or agent_status not in {"spawned", "running", "completed", "failed", "terminated"}
+            or agent_status not in _MISSION_AGENT_STATUSES
         ):
             reasons.append("canonical_mission_agent_identity_or_status_invalid")
             return result(UNESTABLISHED)
-        if agent_status == "running":
+        if agent_status in {"running", "outcome_unknown"}:
             unknown_evidence = True
             reasons.append("mission_agent_execution_outcome_unknown")
         elif agent_status in {"spawned", "failed", "terminated"}:
