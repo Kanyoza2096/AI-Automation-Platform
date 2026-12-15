@@ -164,6 +164,7 @@ def test_plan_validator_projects_workspace_brand_context_into_text_draft_task():
         "capability": "content.draft_text",
     }]
     assert draft["inputs_preview"] == {
+        "brand_id": "brand-a",
         "topic": "Write one Facebook caption about the approved topic.",
         "brief": "Write one Facebook caption about the approved topic.",
         "brand_name": "Brand A",
