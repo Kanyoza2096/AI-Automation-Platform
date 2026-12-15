@@ -47,8 +47,8 @@ BEGIN
         RETURN jsonb_build_object(
             'status', 'completed',
             'archived_count', 0,
-            'protected_count', 0,
-            'scanned_count', 0,
+            'protected_count', 1,
+            'scanned_count', 1,
             'has_more', false,
             'reason_counts', jsonb_build_object('protected:evidence_surface_unavailable', 1)
         );
