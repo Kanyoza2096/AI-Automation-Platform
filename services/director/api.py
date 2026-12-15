@@ -1406,33 +1406,46 @@ def create_app(director: Director, *, redis_client=None):
             f"{workspace_id}|{mission_id}|{canonical_task_id}".encode("utf-8")
         ).hexdigest()[:32]
         created_at = str(contribution.get("recorded_at") or datetime.now(timezone.utc).isoformat())
-        draft = await draft_store.set(draft_id, {
-            "draft_id": draft_id,
-            "caption": caption.strip(),
-            "topic": topic,
-            "brand_id": brand_id,
-            "workspace_id": workspace_id,
-            "state": "draft",
-            "created_at": created_at,
-            "source": "director_advisory_mission",
-            "source_metadata": {
-                "mission_id": mission_id,
-                "task_id": canonical_task_id,
-                "agent_id": draft_agent_id,
-                "knowledge_task_id": knowledge_sources[0]["task_id"],
-                "knowledge_evidence": knowledge_sources[0]["evidence"],
-                "rationale": rationale,
-                "staged_by": actor_id,
-            },
-            "editorial_review": {
-                "status": "pending",
-                "required": True,
+        # The drafting adapter defaults to Facebook when no channel is supplied.
+        try:
+            draft = await draft_store.set(draft_id, {
+                "draft_id": draft_id,
+                "title": topic,
+                "content": caption.strip(),
+                "text": caption.strip(),
+                "caption": caption.strip(),
+                "topic": topic,
+                "channel": "facebook",
+                "platform": "facebook",
+                "platforms": ["facebook"],
+                "category": "facebook",
+                "brand_id": brand_id,
+                "workspace_id": workspace_id,
+                "state": "draft",
+                "status": "draft",
+                "created_at": created_at,
+                "source": "director_advisory_mission",
+                "source_metadata": {
+                    "mission_id": mission_id,
+                    "task_id": canonical_task_id,
+                    "agent_id": draft_agent_id,
+                    "knowledge_task_id": knowledge_sources[0]["task_id"],
+                    "knowledge_evidence": knowledge_sources[0]["evidence"],
+                    "rationale": rationale,
+                    "staged_by": actor_id,
+                },
+                "editorial_review": {
+                    "status": "pending",
+                    "required": True,
+                    "approval_granted": False,
+                    "publish_authorized": False,
+                },
                 "approval_granted": False,
                 "publish_authorized": False,
-            },
-            "approval_granted": False,
-            "publish_authorized": False,
-        })
+            })
+        except Exception as exc:
+            log.warning("Director editorial draft persistence failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Editorial draft storage is temporarily unavailable") from exc
         return {
             "status": "review_required",
             "draft_id": draft_id,
