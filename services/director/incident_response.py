@@ -446,9 +446,11 @@ async def dispatch_engine_alert_investigation(
             )
         else:
             decision = (
-                "Director completed read-only investigation. No tested, allowlisted executor "
-                "matches this incident class, so no repair was attempted. Findings and the "
-                f"for engine {incident['engine']}. The next safe checks are to inspect that engine's recent logs, verify its direct dependencies, and compare recent deployment/configuration changes against the current Meta Engine health snapshot; do not restart it blindly."
+                f"Director completed read-only investigation of {incident['engine']}. "
+                "No tested, allowlisted executor matches this incident class, so no repair "
+                "was attempted. Next safe checks: inspect the engine's recent logs, verify "
+                "its direct dependencies, and compare recent deployment/configuration changes "
+                "against the current Meta Engine health snapshot. Do not restart it blindly."
             )
         await runtime.finalize_advisory_mission(
             mission_id=incident["mission_id"],
