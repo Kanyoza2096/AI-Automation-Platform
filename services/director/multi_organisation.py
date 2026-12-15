@@ -238,6 +238,7 @@ class MultiOrganisationPlatform:
         identity_authority: IdentityAccessHardening | None = None,
         require_durable: bool = True,
         resource_ledger: Any = None,
+        organisation_store: SQLiteMultiOrganisationStore | None = None,
     ) -> None:
         self._now = now or _now
         if boundary is None:
@@ -249,6 +250,7 @@ class MultiOrganisationPlatform:
             )
         self._boundary = boundary
         self._require_durable = bool(require_durable)
+        self._organisation_store = organisation_store
         if self._require_durable:
             isolation = getattr(self._boundary, "isolation", None)
             if (
@@ -260,12 +262,32 @@ class MultiOrganisationPlatform:
                 raise MultiOrganisationError(
                     "durable_identity_and_isolation_authorities_required"
                 )
+            if self._organisation_store is None:
+                store_path = (os.getenv("KDO_ORGANISATION_STORE_PATH") or "").strip()
+                integrity_key = (os.getenv("KDO_ORGANISATION_STORE_INTEGRITY_KEY") or "").strip()
+                if not store_path or not integrity_key:
+                    raise MultiOrganisationError(
+                        "durable_cross_tenant_grant_store_unavailable"
+                    )
+                self._organisation_store = SQLiteMultiOrganisationStore(
+                    store_path, integrity_key
+                )
+            if (
+                getattr(self._organisation_store, "db_path", ":memory:") == ":memory:"
+                or getattr(self._organisation_store, "integrity_mode", "") != "hmac_sha256"
+            ):
+                raise MultiOrganisationError(
+                    "durable_cross_tenant_grant_store_required"
+                )
         self._governor = governor or ResourceGovernor(
             resource_ledger, require_durable=require_durable
         )
         self._tenants: dict[tuple[str, str], TenantWorkspace] = {}
         self._grants: dict[str, CrossTenantGrant] = {}
         self._audit: list[dict[str, Any]] = []
+        if self._organisation_store is not None:
+            for tenant in self._organisation_store.list_tenants():
+                self._tenants[(tenant.tenant_id, tenant.workspace_id)] = tenant
 
     def register(
         self,
@@ -288,12 +310,14 @@ class MultiOrganisationPlatform:
             for existing in self._tenants.values()
         ):
             raise MultiOrganisationError("workspace_already_bound_to_another_tenant")
+        if self._organisation_store is not None:
+            self._organisation_store.put_tenant(entry)
         self._tenants[key] = entry
         self._governor.configure(
             limits
             or ResourceLimits(workspace_id=entry.workspace_id)
         )
-        self._audit.append(
+        self._record_audit(
             {
                 "event": "organisation.registered",
                 "tenant_id": entry.tenant_id,
@@ -343,7 +367,7 @@ class MultiOrganisationPlatform:
                 context, resource_type=resource_type, resource_id=resource_id
             )
         except TenantBoundaryError as exc:
-            self._audit.append(
+            self._record_audit(
                 {
                     "event": "organisation.access_denied",
                     "tenant_id": tenant_id,
@@ -372,10 +396,6 @@ class MultiOrganisationPlatform:
         grantor_session_id: str,
         ttl_seconds: int = 3600,
     ) -> CrossTenantGrant:
-        if self._require_durable:
-            raise MultiOrganisationError(
-                "durable_cross_tenant_grant_store_unavailable"
-            )
         if isinstance(ttl_seconds, bool) or not 60 <= ttl_seconds <= 7 * 24 * 3600:
             raise MultiOrganisationError("cross_tenant_grant_ttl_invalid")
         if (source_tenant_id, source_workspace_id) == (target_tenant_id, target_workspace_id):
@@ -407,9 +427,7 @@ class MultiOrganisationPlatform:
             raise CrossTenantAccessDenied(str(exc)) from exc
         current = self._now()
         grant = CrossTenantGrant(
-            grant_id="grant:" + hashlib.sha256(
-                f"{source_tenant_id}:{target_tenant_id}:{resource_id}:{current.isoformat()}".encode()
-            ).hexdigest()[:32],
+            grant_id="grant:" + uuid.uuid4().hex,
             source_tenant_id=source_tenant_id,
             source_workspace_id=source_workspace_id,
             target_tenant_id=target_tenant_id,
@@ -420,8 +438,11 @@ class MultiOrganisationPlatform:
             reason=reason,
             expires_at=current + timedelta(seconds=ttl_seconds),
         )
-        self._grants[grant.grant_id] = grant
-        self._audit.append(
+        if self._organisation_store is not None:
+            self._organisation_store.put_grant(grant)
+        else:
+            self._grants[grant.grant_id] = grant
+        self._record_audit(
             {
                 "event": "organisation.cross_tenant_granted",
                 "grant_id": grant.grant_id,
@@ -441,7 +462,11 @@ class MultiOrganisationPlatform:
         principal_id: str,
         session_id: str,
     ) -> CrossTenantGrant:
-        grant = self._grants.get(str(grant_id))
+        grant = (
+            self._organisation_store.get_grant(str(grant_id))
+            if self._organisation_store is not None
+            else self._grants.get(str(grant_id))
+        )
         if grant is None:
             raise CrossTenantAccessDenied("cross_tenant_grant_not_found")
         if not grant.active(self._now()):
@@ -462,7 +487,7 @@ class MultiOrganisationPlatform:
                 resource_id=grant.resource_id,
             )
         except TenantBoundaryError as exc:
-            self._audit.append(
+            self._record_audit(
                 {
                     "event": "organisation.cross_tenant_denied",
                     "grant_id": grant.grant_id,
@@ -528,8 +553,16 @@ class MultiOrganisationPlatform:
             session_id=session_id,
         )
 
+    def _record_audit(self, event: dict[str, Any]) -> None:
+        if self._organisation_store is not None:
+            self._organisation_store.append_audit(event)
+        else:
+            self._audit.append(event)
+
     @property
     def audit(self) -> tuple[dict[str, Any], ...]:
+        if self._organisation_store is not None:
+            return tuple(self._organisation_store.list_audit())
         return tuple(self._audit)
 
 
@@ -538,5 +571,6 @@ __all__ = [
     "CrossTenantGrant",
     "MultiOrganisationError",
     "MultiOrganisationPlatform",
+    "SQLiteMultiOrganisationStore",
     "TenantWorkspace",
 ]
