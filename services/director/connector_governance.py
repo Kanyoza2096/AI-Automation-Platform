@@ -188,6 +188,8 @@ class ConnectorGovernance:
         risk = contract.risk_by_action.get(invocation.action)
         if risk not in {"low", "medium", "high", "critical"}:
             return ConnectorDecision(False, "connector_action_risk_not_declared", invocation.invocation_id), ""
+        if invocation.risk != risk:
+            return ConnectorDecision(False, "connector_risk_mismatch", invocation.invocation_id), risk
         if risk in {"high", "critical"}:
             if not invocation.approval_ids:
                 return ConnectorDecision(
