@@ -1629,3 +1629,51 @@ def test_director_workload_dispatch_never_replays_an_uncertain_agent():
     assert wave_calls[0]["agent_ids"] == ["agent-uncertain"]
     assert assessment_count == 1
     assert result["stop_reason"] == "uncertain_worker_wave_requires_reconciliation"
+
+
+
+def test_director_workload_dispatch_preflights_all_tasks_before_any_wave():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    wave_calls = []
+
+    def fake_authorized_post(path, body):
+        if path.endswith("/swarm/assess"):
+            return {
+                "spawned_agents": ["agent-task-a"],
+                "agents": {
+                    "agent-task-a": {"task_id": "task-a", "status": "spawned"},
+                },
+            }
+        if path.endswith("/worker-wave"):
+            wave_calls.append(body)
+            return {"status": "completed"}
+        raise AssertionError(path)
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-a", "task-b"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-a": [], "task-b": ["task-a"]},
+        candidate_assignments=[{
+            "agent_id": "agent-task-a",
+            "task_id": "task-a",
+            "engine_id": "knowledge_base",
+            "capability": "knowledge.retrieve_brand_material",
+            "role": "Knowledge retriever",
+            "priority": 10,
+            "estimated_tokens": 500,
+        }],
+        complexity_score=0.4,
+    )
+    assert result["status"] == "blocked_no_active_specialist"
+    assert result["blocked_task_ids"] == ["task-b"]
+    assert result["worker_waves"] == []
+    assert wave_calls == []
+    assert result["canonical_task_state_changed"] is False
