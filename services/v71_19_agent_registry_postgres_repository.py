@@ -1065,7 +1065,6 @@ class PostgresAgentRegistryRepository:
                 or identity.identity_fingerprint != identity.fingerprint()
                 or set(identity.declared_capabilities) not in (
                     {"director:read", "director:dispatch", "director:swarm"},
-                    {"director:read", "director:dispatch", "director:publish_handoff"},
                     {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
                 )
                 or len(identity.declared_capabilities) not in (3, 4)
