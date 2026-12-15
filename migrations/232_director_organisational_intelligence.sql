@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS public.director_organisational_memory (
     record_id       TEXT NOT NULL,
     tenant_id       TEXT NOT NULL,
     workspace_id    TEXT NOT NULL,
+    mission_id      TEXT NOT NULL,
+    task_id         TEXT NOT NULL,
     kind            TEXT NOT NULL,
     content_hash    TEXT NOT NULL,
     evidence_refs   JSONB NOT NULL,
@@ -17,6 +19,8 @@ CREATE TABLE IF NOT EXISTS public.director_organisational_memory (
         CHECK (
             length(btrim(tenant_id)) > 0
             AND length(btrim(workspace_id)) > 0
+            AND length(btrim(mission_id)) > 0
+            AND length(btrim(task_id)) > 0
             AND length(btrim(record_id)) > 0
         ),
     CONSTRAINT director_organisational_memory_kind_check
@@ -44,6 +48,8 @@ CREATE TABLE IF NOT EXISTS public.director_organisational_goals (
     goal_id          TEXT NOT NULL,
     tenant_id        TEXT NOT NULL,
     workspace_id     TEXT NOT NULL,
+    mission_id       TEXT NOT NULL,
+    task_id          TEXT NOT NULL,
     metric           TEXT NOT NULL,
     evidence_refs    JSONB NOT NULL,
     verified         BOOLEAN NOT NULL DEFAULT FALSE,
@@ -54,6 +60,8 @@ CREATE TABLE IF NOT EXISTS public.director_organisational_goals (
         CHECK (
             length(btrim(tenant_id)) > 0
             AND length(btrim(workspace_id)) > 0
+            AND length(btrim(mission_id)) > 0
+            AND length(btrim(task_id)) > 0
             AND length(btrim(goal_id)) > 0
         ),
     CONSTRAINT director_organisational_goals_metric_check
