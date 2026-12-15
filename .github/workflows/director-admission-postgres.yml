@@ -75,6 +75,11 @@ jobs:
           python -m pytest -q tests/test_director_mission_graph.py -k "strategic_mission_admission"
           python -m pytest -q tests/test_scheduled_mission_admission_policy.py
           python -m pytest -q tests/test_workspace_admission_policy_store.py tests/test_workspace_mission_admission_store.py tests/test_scheduled_mission_processor.py
+          python -m pytest -q tests/test_director_workload_identity_client.py
+          python -m pytest -q tests/test_scheduled_mission_requests.py
+          python -m pytest -q tests/reliability/test_publish_outbox.py -k "director_outbox"
+          python -m py_compile services/director/api.py services/director/workload_identity_api.py services/director/scheduled_mission_admission.py
+          python -m py_compile services/director_workload_identity_client.py services/director/scheduled_mission_processor.py core/publish_outbox.py domain/publishing/canonical_pipeline.py
   director-admission-postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -107,10 +112,6 @@ jobs:
           python -m pytest -q tests/test_director_admission_postgres.py
           python -m pytest -q tests/test_workspace_admission_policy_postgres.py
           python -m pytest -q tests/test_director_publish_handoff_migrations_postgres.py
-          python -m pytest -q tests/test_scheduled_mission_requests.py
-          python -m pytest -q tests/test_director_workload_identity_client.py
-          python -m pytest -q tests/test_scheduled_mission_processor.py
-          python -m pytest -q tests/reliability/test_publish_outbox.py -k "director_outbox"
 
   workspace-mission-schema-contract:
     runs-on: ubuntu-latest
