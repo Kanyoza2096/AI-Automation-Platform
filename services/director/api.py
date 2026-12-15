@@ -6025,31 +6025,104 @@ def create_app(director: Director, *, redis_client=None):
 
     def _multi_org_identity_scope(request, workspace_id: str):
         context = getattr(request.state, "request_context", None)
-        metadata = getattr(context, "metadata", None)
-        metadata = metadata if isinstance(metadata, Mapping) else {}
-        tenant_id = str(
-            getattr(context, "tenant_id", None)
-            or metadata.get("tenant_id")
-            or ""
+        tenant_id = str(getattr(context, "tenant_id", None) or "").strip()
+        raw_session_id = str(getattr(context, "session_id", None) or "").strip()
+        raw_principal_id = str(getattr(context, "principal_id", "") or "").strip()
+        session_expires_at = str(
+            getattr(context, "session_expires_at", None) or ""
         ).strip()
-        session_id = str(
-            getattr(context, "session_id", None)
-            or metadata.get("session_id")
-            or metadata.get("access_session_id")
-            or ""
-        ).strip()
-        principal_id = str(getattr(context, "principal_id", "") or "").strip()
         if (
             not tenant_id
-            or not session_id
-            or not principal_id
+            or not raw_session_id
+            or not raw_principal_id
+            or not session_expires_at
             or str(getattr(context, "workspace_id", "") or "") != workspace_id
+            or str(getattr(context, "principal_type", "") or "") != "human"
+            or str(getattr(context, "auth_method", "") or "") != "supabase_jwt"
+            or bool(getattr(context, "species_privileges", False))
         ):
             raise HTTPException(
                 403,
-                "A canonical tenant identity and verified session binding are required",
+                "A canonical Supabase tenant identity and verified session binding are required",
             )
-        return tenant_id, principal_id, session_id
+        try:
+            expires_at = datetime.fromisoformat(
+                session_expires_at.replace("Z", "+00:00")
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(403, "Verified Supabase session expiry is invalid") from exc
+        if expires_at.tzinfo is None or expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(403, "Verified Supabase session is expired or invalid")
+
+        # V8.3 keys principals and sessions globally; scope the local mirror
+        # deterministically to tenant/workspace so one Supabase account can
+        # legitimately belong to several organisations without cross-binding.
+        scope = f"{tenant_id}|{workspace_id}"
+        scoped_principal = "supabase:" + hashlib.sha256(
+            f"{raw_principal_id}|{scope}".encode("utf-8")
+        ).hexdigest()[:48]
+        scoped_session = "supabase-session:" + hashlib.sha256(
+            f"{raw_session_id}|{scoped_principal}|{scope}".encode("utf-8")
+        ).hexdigest()[:48]
+
+        platform = _get_multi_organisation_platform()
+        authority = getattr(
+            getattr(platform._boundary, "identity_verifier", None),
+            "authority",
+            None,
+        )
+        if authority is None:
+            raise HTTPException(503, "Durable identity verifier is unavailable")
+        from services.v83_identity_access_hardening import IdentityAccessViolation
+
+        try:
+            authority.validate_session(
+                scoped_session,
+                tenant_id,
+                workspace_id,
+                now=datetime.now(timezone.utc).isoformat(),
+            )
+        except IdentityAccessViolation as exc:
+            # Only an absent record may be enrolled from this already-validated
+            # Supabase JWT. Expired, revoked, tampered or scope-mismatched
+            # sessions are never recreated.
+            if str(exc) != "session_unknown":
+                raise HTTPException(403, "Verified workspace session is not active") from exc
+            try:
+                existing_identity = authority.get_identity(scoped_principal)
+                if existing_identity is None:
+                    authority.register_identity(
+                        scoped_principal,
+                        tenant_id,
+                        workspace_id,
+                        assurance_level="supabase_jwt",
+                    )
+                elif (
+                    existing_identity.tenant_id != tenant_id
+                    or existing_identity.workspace_id != workspace_id
+                ):
+                    raise HTTPException(403, "Verified identity scope mismatch")
+                authority.open_session(
+                    scoped_session,
+                    scoped_principal,
+                    tenant_id,
+                    workspace_id,
+                    expires_at.astimezone(timezone.utc).isoformat(),
+                )
+                authority.validate_session(
+                    scoped_session,
+                    tenant_id,
+                    workspace_id,
+                    now=datetime.now(timezone.utc).isoformat(),
+                )
+            except HTTPException:
+                raise
+            except Exception as enroll_error:
+                raise HTTPException(
+                    503,
+                    "Verified identity could not be persisted",
+                ) from enroll_error
+        return tenant_id, scoped_principal, scoped_session
 
     def _get_multi_organisation_platform():
         cached = getattr(app.state, "director_multi_organisation_platform", None)
