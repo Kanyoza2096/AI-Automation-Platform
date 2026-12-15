@@ -572,7 +572,7 @@ def create_app(director: Director, *, redis_client=None):
             return await call_next(request)
 
         allowed_path = re.fullmatch(
-            r"/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave)",
+            r"/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize)",
             request.url.path,
         )
         if not allowed_path:
@@ -3038,6 +3038,28 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             log.warning("Director bounded worker wave failed: %s", type(exc).__name__)
             raise HTTPException(503, "Bounded worker wave could not be confirmed") from exc
+    @app.post("/missions/{mission_id}/orchestration/advisory/finalize")
+    async def finalize_mission_advisory_work(mission_id: str, request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
+        """Close a completed workspace advisory cycle after all Director follow-up waves."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_or_advisory_swarm_director(request, workspace_id)
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.finalize_advisory_mission(
+                mission_id=mission_id, workspace_id=workspace_id,
+                idempotency_key=f"advisory-finalize:{mission_id}",
+                correlation_id=f"advisory-finalize:{mission_id}",
+                reason="Director completed the bounded advisory specialist cycle. Canonical tasks remain unapproved for separate governed review.",
+            )
+            return {"mission_id": mission_id, "status": snapshot.status, "phase": snapshot.phase, "mission_version": snapshot.version, "task_status": dict((snapshot.state_snapshot or {}).get("task_status") or {}), "authority": "none", "external_actions_permitted": False, "publishing_authority_granted": False}
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director advisory mission finalization failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Advisory mission finalization could not be confirmed") from exc
     @app.post("/missions/{mission_id}/orchestration/agents/{agent_id}/execute")
     async def execute_mission_agent(
         mission_id: str,

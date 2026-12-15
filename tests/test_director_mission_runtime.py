@@ -3158,6 +3158,30 @@ async def test_advisory_recovery_does_not_finalize_while_specialist_is_active():
 
 
 @pytest.mark.asyncio
+async def test_workspace_advisory_mission_finalizes_partial_without_approving_tasks():
+    store = MemoryMissionStore()
+    store.row["status"] = "running"
+    store.row["phase"] = "collaboration"
+    store.row["state_snapshot"]["agents"] = {
+        "kb-agent": {"agent_id": "kb-agent", "task_id": store.task_id, "status": "completed"},
+        "draft-agent": {"agent_id": "draft-agent", "task_id": store.task_id, "status": "completed"},
+    }
+    # Scheduled auto-admitted proposals preserve their planned, unapproved task state.
+    store.row["state_snapshot"]["task_status"][store.task_id] = "planned"
+    store.task["status"] = "planned"
+    runtime = MissionOrchestrationRuntime(store=store, adapters=object())
+    result = await runtime.finalize_advisory_mission(
+        mission_id=store.mission_id, workspace_id=store.workspace_id,
+        idempotency_key="workspace-advisory-finalized-once",
+        correlation_id="workspace-advisory-correlation",
+    )
+    assert result.status == "partial"
+    assert result.phase == "review"
+    assert result.state_snapshot["task_status"][store.task_id] == "planned"
+    assert store.task["status"] == "planned"
+    assert [event["event_type"] for event in store.events] == ["mission.partial"]
+    assert "separate governed human review" in store.events[0]["payload"]["reason"]
+@pytest.mark.asyncio
 async def test_runtime_audited_worker_wave_reconciliation_binds_scope_version_and_operator():
     store = MemoryMissionStore()
     calls = []

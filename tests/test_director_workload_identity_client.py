@@ -576,8 +576,10 @@ def test_director_workload_wave_idempotency_is_stable_per_task_and_agent_batch()
                 "spawned_agents": [agent_id],
                 "agents": {agent_id: {"task_id": "task-a", "status": "spawned"}},
             }
-        wave_prefixes.append(body["idempotency_prefix"])
-        return {"status": "completed"}
+        if path.endswith("/worker-wave"):
+            wave_prefixes.append(body["idempotency_prefix"])
+            return {"status": "completed"}
+        return {"status": "partial"}
 
     client._authorized_post = fake_authorized_post
     args = {
@@ -698,6 +700,8 @@ def test_director_workload_dispatch_acknowledges_all_completed_mission_tasks():
     )
 
     def fake_authorized_post(path, body):
+        if path.endswith("/advisory/finalize"):
+            return {"status": "partial", "phase": "review"}
         assert path.endswith("/swarm/assess")
         return {
             "spawned_agents": [],
@@ -1528,6 +1532,8 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
         calls.append((path, dict(body)))
         if path.endswith("/swarm/assess"):
             return assessments.pop(0)
+        if path.endswith("/advisory/finalize"):
+            return {"status": "partial", "phase": "review"}
         return {"status": "completed", "results": [{"status": "completed"}]}
 
     client._authorized_post = fake_authorized_post
@@ -1570,6 +1576,8 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
     assert result["status"] == "dispatched"
     assert result["canonical_task_state_changed"] is False
     assert result["external_actions_permitted"] is False
+    assert result["mission_finalization"]["status"] == "partial"
+    assert any(path.endswith("/advisory/finalize") for path, _ in calls)
 
 
 def test_director_workload_dispatch_never_replays_an_uncertain_agent():
@@ -1622,3 +1630,4 @@ def test_director_workload_dispatch_never_replays_an_uncertain_agent():
     assert wave_calls[0]["agent_ids"] == ["agent-uncertain"]
     assert assessment_count == 1
     assert result["stop_reason"] == "uncertain_worker_wave_requires_reconciliation"
+    assert not any(path.endswith("/advisory/finalize") for path, _ in calls)
