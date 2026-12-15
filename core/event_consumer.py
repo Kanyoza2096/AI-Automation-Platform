@@ -172,6 +172,18 @@ class EventConsumer:
                 self._release_event_claim(event_id)
                 return
 
+        elif event_name == "engine_alert" and payload.get("status") == "warning":
+            if not self._handle_sustained_warning(
+                payload, event_id=event_id, source=source,
+                created_at=event.get("created_at"),
+            ):
+                logger.warning(
+                    "Director sustained-warning intake retained for retry event_id=%s",
+                    event_id,
+                )
+                self._release_event_claim(event_id)
+                return
+
         elif event_name == "trend_detected":
             self._handle_trend(payload)
 
@@ -716,6 +728,77 @@ class EventConsumer:
             })
             self._failure_counts[key] = 0  # Reset after escalation
 
+    def _handle_sustained_warning(
+        self,
+        payload: Dict[str, Any],
+        *,
+        event_id: Any,
+        source: str,
+        created_at: Any = None,
+    ) -> bool:
+        """Admit only repeated same-engine warnings as a read-only investigation."""
+        engine = payload.get("engine")
+        if not isinstance(engine, str) or not engine.strip() or not self.supabase:
+            return True
+        now = datetime.now(timezone.utc)
+        try:
+            cutoff = (now - timedelta(minutes=30)).isoformat()
+            result = (
+                self.supabase.table("events")
+                .select("id,payload,created_at")
+                .eq("event_type", "engine_alert")
+                .eq("source", source)
+                .gte("created_at", cutoff)
+                .order("created_at", desc=True)
+                .limit(100)
+                .execute()
+            )
+            matching_ids = set()
+            for row in result.data or []:
+                row_payload = row.get("payload")
+                if isinstance(row_payload, str):
+                    try:
+                        row_payload = json.loads(row_payload)
+                    except json.JSONDecodeError:
+                        continue
+                if (
+                    isinstance(row_payload, dict)
+                    and row_payload.get("status") == "warning"
+                    and str(row_payload.get("engine") or "").strip().lower() == engine.strip().lower()
+                    and row.get("id") is not None
+                ):
+                    matching_ids.add(str(row["id"]))
+            if event_id is not None:
+                matching_ids.add(str(event_id))
+        except Exception:
+            logger.exception("Unable to evaluate sustained engine warning window")
+            return False
+
+        if len(matching_ids) < 3:
+            logger.info(
+                "Director sustained-warning threshold not met engine=%s source=%s count=%d required=3 window=30m",
+                engine, source, len(matching_ids),
+            )
+            return True
+
+        try:
+            parsed = datetime.fromisoformat(str(created_at).replace("Z", "+00:00")) if created_at else now
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            parsed = now
+        bucket = int(parsed.timestamp()) // 1800
+        qualified = dict(payload)
+        qualified["incident_id"] = f"sustained-warning:{engine.strip().lower()}:{str(source).strip().lower()}:{bucket}"
+        logger.warning(
+            "Director sustained degradation qualified engine=%s source=%s observations=%d window=30m",
+            engine, source, len(matching_ids),
+        )
+        return self._handle_critical_alert(
+            qualified, event_id=event_id, source=source, created_at=created_at,
+            allow_sustained_warning=True,
+        )
+
     def _handle_critical_alert(
         self,
         payload: Dict[str, Any],
@@ -723,8 +806,9 @@ class EventConsumer:
         event_id: Any = None,
         source: str = "unknown",
         created_at: Any = None,
+        allow_sustained_warning: bool = False,
     ) -> bool:
-        """Hand a critical platform alert to Director's durable incident workflow.
+        """Hand a critical or qualified sustained warning to Director's durable incident workflow.
 
         Cooldown applies only to notifications. It must never suppress mission
         admission or prevent a failed intake from being retried.
@@ -739,6 +823,7 @@ class EventConsumer:
                 event_id=event_id,
                 source=source,
                 created_at=created_at,
+                allow_sustained_warning=allow_sustained_warning,
             )
         except ValueError as exc:
             # Malformed/untrusted event: reject and acknowledge rather than
@@ -756,6 +841,7 @@ class EventConsumer:
                     event_id=event_id,
                     source=source,
                     created_at=created_at,
+                    allow_sustained_warning=allow_sustained_warning,
                 )
             )
         except Exception:
@@ -768,13 +854,19 @@ class EventConsumer:
 
         incident = result.get("incident") or {}
         engine = str(incident.get("engine") or "unknown")
-        logger.critical(
-            "Director incident investigation accepted incident_id=%s mission_id=%s engine=%s specialists=%s",
+        log = logger.warning if allow_sustained_warning else logger.critical
+        log(
+            "Director incident investigation accepted incident_id=%s mission_id=%s engine=%s specialists=%s sustained_warning=%s",
             incident.get("incident_id"),
             result.get("mission_id"),
             engine,
             result.get("specialists_dispatched", 0),
+            allow_sustained_warning,
         )
+
+        # Sustained warnings do not generate a critical-page notification.
+        if allow_sustained_warning:
+            return True
 
         # Notification throttling is deliberately downstream of durable intake.
         now = time.monotonic()
