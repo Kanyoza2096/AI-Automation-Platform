@@ -1169,6 +1169,12 @@ def create_app(director: Director, *, redis_client=None):
             ),
             "evidence_registry_attached": registry is not None,
             "trusted_evidence_source_configured": trusted_evidence_source,
+            "trusted_evidence_source_scope": (
+                "facebook_connector_health_only" if trusted_evidence_source else "none"
+            ),
+            "trusted_evidence_source_producers": (
+                ["kdo-tenant-health-facebook"] if trusted_evidence_source else []
+            ),
             "blocked_reason": (
                 None if not blocked else "trusted_evidence_source_unavailable"
             ),
