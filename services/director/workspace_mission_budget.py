@@ -35,6 +35,7 @@ class WorkspaceMissionBudgetReservations:
         tokens = int(estimated_tokens)
         if not mission or tokens < 1:
             raise ValueError("director_mission_budget_input_invalid")
+        await self.recover_expired(limit=100)
         claim_token = secrets.token_urlsafe(32)
         result = await asyncio.to_thread(lambda: self.db.rpc(
             "reserve_director_mission_budget",
@@ -62,6 +63,13 @@ class WorkspaceMissionBudgetReservations:
             status=status,
             claim_token=str(data.get("claim_token") or ""),
         )
+
+    async def recover_expired(self, *, limit: int = 100) -> int:
+        result = await asyncio.to_thread(lambda: self.db.rpc(
+            "recover_director_mission_budget_reservations",
+            {"p_limit": max(1, int(limit))},
+        ).execute())
+        return int(getattr(result, "data", 0) or 0)
 
     async def finalize(
         self, reservation: MissionBudgetReservation, *, outcome: str
