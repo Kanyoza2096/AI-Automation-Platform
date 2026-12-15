@@ -27,6 +27,7 @@ async def test_drafting_is_held_without_completed_brand_knowledge_material():
         capability="content.draft_text",
         objective="Write a social caption.",
         inputs={
+            "brand_id": "brand-a",
             "topic": "A generic topic",
             "brief": "Write a caption.",
             "source_material": "",
