@@ -422,7 +422,7 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
             return [
                 {
                     "engine_id": "knowledge_base",
-                    "capabilities": ["research.analyze"],
+                    "capabilities": ["knowledge.retrieve_brand_material"],
                     "scope_type": "workspace",
                     "authority": "none",
                 },
