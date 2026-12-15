@@ -642,13 +642,21 @@ class ScheduledMissionProposalProcessor:
                     else None
                 ),
             )
-            if not isinstance(dispatch, Mapping) or not dispatch.get("worker_waves"):
+            worker_waves = dispatch.get("worker_waves") if isinstance(dispatch, Mapping) else None
+            dispatch_status = str(dispatch.get("status") or "unknown") if isinstance(dispatch, Mapping) else "unknown"
+            if (
+                not isinstance(dispatch, Mapping)
+                or not isinstance(worker_waves, list)
+                or (not worker_waves and dispatch_status != "already_completed")
+            ):
                 raise RuntimeError("director_workload_dispatch_receipt_missing_worker_wave")
             log.info(
-                "Director workload dispatch receipt mission_id=%s status=%s waves=%s",
+                "Director workload dispatch receipt mission_id=%s status=%s waves=%s follow_up_rounds=%s stop_reason=%s",
                 mission,
-                str(dispatch.get("status") or "unknown"),
-                len(dispatch.get("worker_waves") or []),
+                dispatch_status,
+                len(worker_waves),
+                int(dispatch.get("follow_up_rounds") or 0),
+                str(dispatch.get("stop_reason") or "none")[:80],
             )
             return True
         except Exception as dispatch_exc:
