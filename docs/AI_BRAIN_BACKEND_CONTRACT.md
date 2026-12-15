@@ -18,14 +18,14 @@ read model. It does not add a second intelligence engine.
 
 | Surface | Canonical source |
 |---|---|
-| Provider/model execution receipts | `director_collaboration_attempt_receipts` (durable Supabase ledger) and `ai_receipts` (Phase 5.7 SQLite journal) |
+| Provider/model execution receipts | `director_collaboration_attempt_receipts` (durable Supabase ledger) and `ai_receipts` (Phase 5.7 append-only journal, now PostgreSQL/Supabase) |
 | Council decision activity | `council_decisions` |
 | Director decision activity | `director_decisions` |
 | Cognition events | `agent_workforce_events` (the existing AI Brain engine evidence table) |
 | Director observations | `director_observations` |
-| Cognition evidence lineage | `intelligence_evidence_nodes` / `intelligence_evidence_edges` (Phase 5 graph) |
-| Decision replay coverage | `intelligence_decision_replays` |
-| Recoverable AI chain coverage | `intelligence_ai_chain_manifests` |
+| Cognition evidence lineage | `intelligence_evidence_nodes` / `intelligence_evidence_edges` (Phase 5 graph, PostgreSQL/Supabase) |
+| Decision replay coverage | `intelligence_decision_replays` (PostgreSQL/Supabase) |
+| Recoverable AI chain coverage | `intelligence_ai_chain_manifests` (PostgreSQL/Supabase) |
 
 ## 2. Endpoints
 
@@ -108,19 +108,49 @@ This makes the deployed frontend meaningful without a frontend change: the
 existing mind explorer, counts, and source ledger now include durable
 intelligence records rather than only bus events.
 
-## 6. Enabling the Phase 5 durable stores
+## 6. Durable Phase 5 storage
 
-The Phase 5 repositories default to `:memory:` and are not instantiated by the
-runtime. This change adds an opt-in resolver:
+The Phase 5 repositories are durable in the existing KDO Supabase project
+through the server-side service-role client in `services.supabase`. They are
+implemented by `services/intelligence_postgres_repositories.py`, which keeps the
+same method contracts as the original SQLite repositories.
 
-```
-KDO_INTELLIGENCE_STORE_PATH=/path/to/durable/intelligence.sqlite
-```
+Backend selection in `services.intelligence_brain_read_model.get_brain_repositories`:
 
-When unset, the evidence graph, AI receipt journal, decision replay, and chain
-recovery sources report `UNAVAILABLE`. No production environment variable was
-changed by this change, no migration was added, and no table was created in a
-production database.
+1. An explicit `KDO_INTELLIGENCE_STORE_PATH` selects the SQLite repositories.
+   This exists only for isolated tests and backward compatibility. Production
+   must not set it: Render's filesystem is ephemeral.
+2. Otherwise, a configured service client selects the PostgreSQL adapters. This
+   is the production default.
+3. With neither backend, the four sources report `UNAVAILABLE`. A configured
+   backend with no matching rows reports `EMPTY`; a configured backend that
+   fails to read reports `UNAVAILABLE`, never fabricated rows.
+
+The schema is `migrations/232_intelligence_brain_durable_stores.sql`:
+
+* `intelligence_evidence_nodes` and `intelligence_evidence_edges` —
+  workspace-partitioned with composite foreign keys, so an edge can never bind
+  a node from another workspace. Nodes and edges are appended through the
+  `intelligence_append_evidence_snapshot` RPC, which validates workspace
+  identity, inserts nodes then edges in one transaction, and is idempotent on
+  `node_id` / `edge_id`.
+* `ai_receipts` — append-only receipt journal. `receipt_json` stores the exact
+  serialized receipt so `receipt_fingerprint` replay is identical to SQLite.
+* `intelligence_decision_replays` — decision snapshots with `decision_fingerprint`
+  unique and JSONB decision/recommendation/interpretation payloads.
+* `intelligence_ai_chain_manifests` — chain manifests with `manifest_fingerprint`
+  unique.
+
+All five tables are append-only: triggers reject `UPDATE` and `DELETE` for every
+role, including `service_role`. RLS is enabled, `anon` and `authenticated` are
+revoked, and only the server `service_role` receives `SELECT` and `INSERT`.
+`created_at` text ordering preserves the existing lexicographic evidence paging,
+and identity `position` columns preserve newest-insert-first ordering for
+receipts, replays and chains.
+
+No production environment variable is required beyond the existing Supabase
+service-role configuration. SQLite remains supported for tests and local
+backward compatibility only.
 
 ## 7. Advisory boundary
 
@@ -141,11 +171,16 @@ production database.
    `organism.cognitive.CognitiveDecisionPlane`. This is the same gap recorded in
    `docs/KDO_DIRECTOR_TARGET_ARCHITECTURE.md` §5 item 5 and is not resolved
    here.
-2. **No runtime producer for the Phase 5 SQLite stores.** The evidence graph,
-   AI receipt journal, decision replay, and chain recovery repositories are
-   canonical but no production worker writes to them. The Brain reports them as
-   `UNAVAILABLE` until a producer and durable path are authorised. Wiring a
-   producer is a separate, governance-sensitive change.
+2. **No runtime producer for the Phase 5 stores.** The storage is now durable in
+   PostgreSQL/Supabase, but the repositories remain canonical without a
+   production writer. No runtime component constructs an evidence graph, appends
+   an AI receipt, captures a decision replay or captures a chain manifest today;
+   the only call sites are tests. The Brain therefore reports these sources as
+   `EMPTY` (reachable, no rows) once the migration is applied, and `UNAVAILABLE`
+   only when the backend cannot be read. Wiring a producer is a separate,
+   governance-sensitive change and is deliberately not included here. This
+   change does not seed synthetic events, does not create decisions, and does not
+   invoke the Director, Action Kernel, admission, governance or mission dispatch.
 3. **Gateway receipts are not persisted for every call.** Only Director
    collaboration attempts persist provider attempts today. General
    `LLMGateway` calls produce an in-memory `IntelligenceResult` receipt and a
@@ -171,7 +206,12 @@ production database.
 ## 9. Test coverage
 
 `tests/test_intelligence_brain_read_model.py`,
-`tests/test_intelligence_brain_routes.py`, and
-`tests/test_organism_mind_intelligence.py` cover workspace isolation, auth,
-provenance/freshness/unknowns, redaction, pagination, provider receipt
-truthfulness, source failure, and the no-dispatch boundary.
+`tests/test_intelligence_brain_routes.py`,
+`tests/test_organism_mind_intelligence.py` and
+`tests/architecture/test_intelligence_postgres_repositories.py` cover workspace
+isolation, auth, provenance/freshness/unknowns, redaction, pagination, provider
+receipt truthfulness, source failure, backend selection, append-only storage,
+idempotent and transactional evidence appends, receipt fingerprint
+compatibility, decision replay verification, chain recovery, and the
+no-dispatch boundary. The original SQLite repository tests remain the
+compatibility baseline.
