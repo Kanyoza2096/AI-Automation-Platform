@@ -1566,8 +1566,7 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
         ["agent-writer"],
     ]
     assert result["follow_up_rounds"] == 2
-    assert assessment_count == 1
-    assert result["stop_reason"] == "uncertain_worker_wave_requires_reconciliation"
+    assert result["stop_reason"] == "no_additional_specialists_recommended"
     assert result["status"] == "dispatched"
     assert result["canonical_task_state_changed"] is False
     assert result["external_actions_permitted"] is False
@@ -1621,4 +1620,5 @@ def test_director_workload_dispatch_never_replays_an_uncertain_agent():
     wave_calls = [body for path, body in calls if path.endswith("/worker-wave")]
     assert len(wave_calls) == 1
     assert wave_calls[0]["agent_ids"] == ["agent-uncertain"]
-    assert result["stop_reason"] == "no_additional_specialists_recommended"
+    assert assessment_count == 1
+    assert result["stop_reason"] == "uncertain_worker_wave_requires_reconciliation"
