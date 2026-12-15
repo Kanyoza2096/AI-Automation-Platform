@@ -18,6 +18,7 @@ from .organisational_intelligence import (
     MemoryRecord,
     OrganisationalIntelligenceError,
 )
+from .evidence_verification import EvidenceContractError, EvidenceRegistry
 
 DIRECTOR_MEMORY_AGENT_ID = "kdo-director-organisational-intelligence"
 DIRECTOR_MEMORY_SOURCE = "director.organisation_intelligence"
@@ -49,10 +50,30 @@ class SupabaseOrganisationalIntelligenceStore:
     mission/task provenance are verified from integrity-protected metadata.
     """
 
-    def __init__(self, db: Any) -> None:
+    def __init__(
+        self, db: Any, *, evidence_registry: EvidenceRegistry | None = None
+    ) -> None:
         if db is None or not callable(getattr(db, "table", None)):
             raise RuntimeError("wp13_durable_database_client_required")
         self.db = db
+        self.evidence_registry = evidence_registry
+
+    def _validate_evidence(
+        self, refs: tuple[str, ...], *, workspace_id: str, mission_id: str,
+        task_id: str, record_kind: str,
+    ) -> None:
+        if self.evidence_registry is None:
+            raise OrganisationalIntelligenceError(
+                f"{record_kind}_verification_authority_unavailable"
+            )
+        try:
+            self.evidence_registry.validate_refs(
+                refs, workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
+            )
+        except EvidenceContractError as exc:
+            raise OrganisationalIntelligenceError(
+                f"{record_kind}_evidence_invalid:{exc}"
+            ) from exc
 
     @staticmethod
     def _agent_memory(
@@ -133,6 +154,10 @@ class SupabaseOrganisationalIntelligenceStore:
     def write_memory(self, record: MemoryRecord) -> MemoryRecord:
         if not isinstance(record, MemoryRecord) or not record.verified:
             raise OrganisationalIntelligenceError("memory_write_requires_verified_evidence")
+        self._validate_evidence(
+            record.evidence_refs, workspace_id=record.workspace_id,
+            mission_id=record.mission_id, task_id=record.task_id, record_kind="memory"
+        )
         row = self._read_row(memory_id=record.record_id, workspace_id=record.workspace_id)
         if row:
             decoded = self._validate_row(row, workspace_id=record.workspace_id)
@@ -249,6 +274,10 @@ class SupabaseOrganisationalIntelligenceStore:
     def record_goal(self, outcome: GoalOutcome) -> GoalOutcome:
         if not isinstance(outcome, GoalOutcome) or not outcome.verified:
             raise OrganisationalIntelligenceError("goal_write_requires_verified_evidence")
+        self._validate_evidence(
+            outcome.evidence_refs, workspace_id=outcome.workspace_id,
+            mission_id=outcome.mission_id, task_id=outcome.task_id, record_kind="goal"
+        )
         memory_id = f"wp13-goal:{outcome.goal_id}"
         row = self._read_row(memory_id=memory_id, workspace_id=outcome.workspace_id)
         if row:
