@@ -49,9 +49,10 @@ If the Supabase service-role client, public provenance keys, receipt schema,
 signed event, or exact task binding is unavailable, verification remains
 blocked. Other evidence producers are not trusted by association and need
 their own producer-specific adapters. The WP13 memory/goal write endpoints also
-require the independent verifier signature to include the exact content hash
-of the memory text or canonical measured-outcome payload; signing only an
-unrelated evidence reference is insufficient.
+require one independent verifier signature to cover every referenced source
+evidence hash and the exact content hash of the memory text or canonical
+measured-outcome payload; signing only an unrelated evidence reference is
+insufficient.
 
 The API routes do not trust request evidence, create evidence records from
 caller claims, or weaken verification to make the endpoints appear live.
