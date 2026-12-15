@@ -496,7 +496,6 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or set(identity.declared_capabilities) not in (
                     {"director:read", "director:dispatch"},
                     {"director:read", "director:dispatch", "director:swarm"},
-                    {"director:read", "director:dispatch", "director:publish_handoff"},
                     {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
                 )
                 or len(identity.declared_capabilities) not in (2, 3, 4)
@@ -812,7 +811,6 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             allowed_scope_sets = (
                 {"director:read", "director:dispatch"},
                 {"director:read", "director:dispatch", "director:swarm"},
-                {"director:read", "director:dispatch", "director:publish_handoff"},
                 {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
             )
             if required_scopes not in allowed_scope_sets:
@@ -1205,7 +1203,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 identity_fingerprint=str(row["identity_fingerprint"]))
             base = {"director:read", "director:dispatch"}
             current_scopes = set(current.declared_capabilities)
-            allowed_previous = (base, base | {"director:swarm"})
+            allowed_previous = (base | {"director:swarm"},)
             target = current_scopes | {"director:publish_handoff"}
             if (current.workspace_id != workspace or current.agent_class != "director"
                 or current.status != AgentStatus.ACTIVE or current.identity_fingerprint != current.fingerprint()
