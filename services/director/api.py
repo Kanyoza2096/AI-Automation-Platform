@@ -503,6 +503,29 @@ def _require_human_or_advisory_swarm_director_context(
     return principal_id[:128]
 
 
+def _require_director_publish_handoff_context(context: Any, identity: Any, workload_principal: Any, workspace_id: str) -> str:
+    """Require the distinct registry-backed publish-handoff grant; swarm scope is insufficient."""
+    from fastapi import HTTPException
+    expected_workspace = str(workspace_id or "").strip()
+    principal_id = str(getattr(workload_principal, "agent_id", "") or "").strip()
+    scopes = frozenset(getattr(workload_principal, "scopes", ()) or ())
+    if (
+        identity is None
+        or not bool(getattr(identity, "valid", False))
+        or str(getattr(context, "principal_type", "") or "").lower() != "agent"
+        or str(getattr(context, "auth_method", "") or "").lower() != "workload_token"
+        or bool(getattr(context, "species_privileges", False))
+        or str(getattr(context, "workspace_id", "") or "").strip() != expected_workspace
+        or str(getattr(context, "principal_id", "") or "").strip() != principal_id
+        or str(getattr(context, "role", "") or "").lower() not in {"operator", "admin", "owner"}
+        or str(getattr(workload_principal, "workspace_id", "") or "").strip() != expected_workspace
+        or str(getattr(workload_principal, "actor_type", "") or "").lower() != "agent"
+        or "director:publish_handoff" not in scopes
+        or not principal_id or not expected_workspace
+    ):
+        raise HTTPException(403, "A verified Director publish-handoff grant is required")
+    return principal_id[:128]
+
 def create_app(director: Director, *, redis_client=None):
     """Create FastAPI app with full authentication."""
     from fastapi import FastAPI, HTTPException
@@ -580,7 +603,7 @@ def create_app(director: Director, *, redis_client=None):
             return await call_next(request)
 
         allowed_path = re.fullmatch(
-            r"/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize)",
+            r"/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize|publish/handoff)",
             request.url.path,
         )
         if not allowed_path:
