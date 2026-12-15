@@ -1728,7 +1728,7 @@ def create_app(director: Director, *, redis_client=None):
         schedule = getattr(brand, "posting_schedule", None)
         if not isinstance(schedule, Mapping) or schedule.get("enabled", True) is False:
             raise HTTPException(409, "Brand posting schedule is disabled or invalid")
-        timezone_name = str(schedule.get("timezone") or "").strip()
+        timezone_name = str(schedule.get("timezone") or getattr(brand, "timezone", "") or "").strip()
         try:
             from zoneinfo import ZoneInfo
             zone = ZoneInfo(timezone_name)
@@ -1748,7 +1748,7 @@ def create_app(director: Director, *, redis_client=None):
                 slot_at = datetime.combine(slot_day, time_type(hour=slot_hour), tzinfo=zone)
             except Exception as exc:
                 raise HTTPException(409, "Scheduled slot is malformed") from exc
-            content_hours = schedule.get("content_hours") or []
+            content_hours = schedule.get("content_hours") or getattr(brand, "content_hours", []) or []
             if (slot_day != now_local.date() or slot_at > now_local or slot_hour not in content_hours):
                 raise HTTPException(409, "Scheduled mission is not due in the brand posting window")
 
@@ -1763,10 +1763,10 @@ def create_app(director: Director, *, redis_client=None):
                 "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
 
 
-        max_posts = schedule.get("max_posts_per_day")
+        max_posts = schedule.get("max_posts_per_day", getattr(brand, "max_posts_per_day", None))
         min_interval = schedule.get("min_interval_minutes")
         if min_interval is None:
-            interval_hours = schedule.get("post_interval_hours")
+            interval_hours = schedule.get("post_interval_hours", getattr(brand, "post_interval_hours", None))
             min_interval = int(interval_hours * 60) if isinstance(interval_hours, (int, float)) and not isinstance(interval_hours, bool) and interval_hours >= 0 else 0
         if (isinstance(max_posts, bool) or not isinstance(max_posts, int) or max_posts < 1
             or isinstance(min_interval, bool) or not isinstance(min_interval, int) or min_interval < 0):
