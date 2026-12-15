@@ -732,6 +732,7 @@ class MissionOrchestrationRuntime:
         bounded["source_material"] = (
             (existing + "\n\n" if existing else "")
             + note
+            + "KDO_ADVISORY_DEPENDENCY_CONTEXT_JSON:"
             + serialized
         )[:6000]
         return bounded
