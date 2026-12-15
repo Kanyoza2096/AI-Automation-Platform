@@ -212,6 +212,8 @@ class DomainShadowCertificationBody(BaseModel):
 
 
 class OrganisationalMemoryWriteBody(BaseModel):
+    mission_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=128)
     kind: str = Field(..., pattern="^(context|goal|knowledge|outcome)$")
     content: str = Field(..., min_length=1, max_length=4000)
     evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
@@ -219,6 +221,8 @@ class OrganisationalMemoryWriteBody(BaseModel):
 
 
 class OrganisationalGoalWriteBody(BaseModel):
+    mission_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=128)
     metric: str = Field(..., min_length=1, max_length=128)
     target: float
     actual: float
@@ -5044,11 +5048,24 @@ def create_app(director: Director, *, redis_client=None):
         workspace_id = await _require_workspace_mission(request)
         _require_human_workspace_operator(request, workspace_id)
         tenant_id = _trusted_tenant_id(request, workspace_id)
+        runtime = _get_mission_runtime()
+        try:
+            task = await runtime.store.get_workspace_task(
+                task_id=body.task_id,
+                workspace_id=workspace_id,
+                mission_id=body.mission_id,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Memory evidence task state is unavailable") from exc
+        if not isinstance(task, Mapping) or str(task.get("status") or "") not in {"completed", "verified"}:
+            raise HTTPException(409, "Organisational memory requires a completed task in this workspace")
         service = _organisational_intelligence_service()
         from .organisational_intelligence import build_memory_record
         canonical = {
             "tenant_id": tenant_id,
             "workspace_id": workspace_id,
+            "mission_id": body.mission_id,
+            "task_id": body.task_id,
             "kind": body.kind,
             "content": body.content,
             "evidence_refs": list(body.evidence_refs),
@@ -5061,6 +5078,8 @@ def create_app(director: Director, *, redis_client=None):
             record_id=record_id,
             tenant_id=tenant_id,
             workspace_id=workspace_id,
+            mission_id=body.mission_id,
+            task_id=body.task_id,
             kind=body.kind,
             content=body.content,
             evidence_refs=tuple(body.evidence_refs),
@@ -5126,11 +5145,24 @@ def create_app(director: Director, *, redis_client=None):
         workspace_id = await _require_workspace_mission(request)
         _trusted_human_actor(request)
         tenant_id = _trusted_tenant_id(request)
+        runtime = _get_mission_runtime()
+        try:
+            task = await runtime.store.get_workspace_task(
+                task_id=body.task_id,
+                workspace_id=workspace_id,
+                mission_id=body.mission_id,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Goal outcome task state is unavailable") from exc
+        if not isinstance(task, Mapping) or str(task.get("status") or "") not in {"completed", "verified"}:
+            raise HTTPException(409, "Goal outcome requires a completed task in this workspace")
         service = _organisational_intelligence_service()
         from .organisational_intelligence import GoalOutcome
         canonical = {
             "tenant_id": tenant_id,
             "workspace_id": workspace_id,
+            "mission_id": body.mission_id,
+            "task_id": body.task_id,
             "metric": body.metric,
             "target": body.target,
             "actual": body.actual,
@@ -5143,6 +5175,8 @@ def create_app(director: Director, *, redis_client=None):
             goal_id=goal_id,
             tenant_id=tenant_id,
             workspace_id=workspace_id,
+            mission_id=body.mission_id,
+            task_id=body.task_id,
             metric=body.metric,
             target=body.target,
             actual=body.actual,
