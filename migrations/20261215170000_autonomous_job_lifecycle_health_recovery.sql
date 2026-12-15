@@ -19,6 +19,7 @@ DECLARE
     v_protected TEXT[] := ARRAY[]::TEXT[];
     v_reasons JSONB := '{}'::JSONB;
     v_has_evidence_surfaces BOOLEAN;
+    v_inserted INTEGER := 0;
     v_has_more BOOLEAN := FALSE;
 BEGIN
     IF COALESCE(auth.jwt() ->> 'role', '') <> 'service_role' THEN
@@ -112,6 +113,7 @@ BEGIN
                 NULL, NULL
             )
             ON CONFLICT (job_id) DO NOTHING;
+            GET DIAGNOSTICS v_inserted = ROW_COUNT;
         EXCEPTION WHEN unique_violation THEN
             v_protected := array_append(v_protected, v_job.job_id);
             v_reasons := jsonb_set(
@@ -121,15 +123,9 @@ BEGIN
             CONTINUE;
         END;
 
-        -- Delete only if the archive row is the exact same logical job.
-        IF NOT EXISTS (
-            SELECT 1
-              FROM public.automation_job_recovery_archive a
-             WHERE a.job_id = v_job.job_id
-               AND a.idempotency_key = v_job.idempotency_key
-               AND a.workspace_id = v_job.workspace_id
-               AND a.brand_id = v_job.brand_id
-        ) THEN
+        -- A pre-existing archive row is not proof that this exact snapshot
+        -- was persisted by this transaction. Never delete on conflict.
+        IF v_inserted <> 1 THEN
             v_protected := array_append(v_protected, v_job.job_id);
             v_reasons := jsonb_set(
                 v_reasons, ARRAY['protected:archive_conflict'],
