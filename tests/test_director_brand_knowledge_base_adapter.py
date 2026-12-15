@@ -1,0 +1,164 @@
+from types import SimpleNamespace
+
+import pytest
+
+from domain.content.topic_selector import TopicSelector, UNCONFIGURED_CATEGORY
+from services.director.orchestration.contracts import MissionTaskContext
+from services.director.orchestration import knowledge_base_adapter as adapter_module
+from services.director.orchestration.knowledge_base_adapter import (
+    BrandKnowledgeBaseMissionAdapter,
+)
+
+
+class _EmptyKnowledgeRepository:
+    def find_by_brand(self, brand_id, workspace_id):
+        assert brand_id == "brand-a"
+        assert workspace_id == "workspace-a"
+        return []
+
+
+def test_knowledge_base_only_topic_selector_never_uses_brand_or_platform_fallbacks():
+    brand = SimpleNamespace(
+        id="brand-a",
+        workspace_id="workspace-a",
+        name="Brand A",
+        custom_topics={"General": ["A topic from custom configuration"]},
+    )
+    selector = TopicSelector(
+        brand=brand,
+        knowledge_repo=_EmptyKnowledgeRepository(),
+        knowledge_base_only=True,
+    )
+
+    topic, category = selector.pick()
+    assert category == UNCONFIGURED_CATEGORY
+    assert "no topic source configured" in topic.lower()
+
+
+class _Query:
+    def __init__(self, rows):
+        self.rows = rows
+        self.filters = {}
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        rows = [
+            row for row in self.rows
+            if all(row.get(key) == value for key, value in self.filters.items())
+        ]
+        return SimpleNamespace(data=rows)
+
+
+class _Supabase:
+    def __init__(self):
+        self.brand_query = _Query([{
+            "id": "brand-a",
+            "workspace_id": "workspace-a",
+            "name": "Brand A",
+            "slug": "brand-a",
+            "style_category": "professional",
+        }])
+
+    def table(self, name):
+        assert name == "brands"
+        return self.brand_query
+
+
+@pytest.mark.asyncio
+async def test_adapter_returns_only_exact_brand_workspace_knowledge_material(monkeypatch):
+    client = _Supabase()
+    entry = SimpleNamespace(
+        id="kb-entry-1",
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        title="Customer onboarding",
+        content="Our onboarding process helps customers complete setup confidently.",
+        metadata={"title": "Customer onboarding"},
+    )
+    calls = {}
+
+    class FakeRepository:
+        def __init__(self, supabase_client):
+            calls["repository_client"] = supabase_client
+
+    class FakeSelector:
+        def __init__(self, **kwargs):
+            calls["selector"] = kwargs
+
+        def pick(self):
+            return "Customer onboarding", "Customer Experience"
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs):
+            calls["knowledge_base"] = kwargs
+
+        async def initialize(self):
+            calls["initialized"] = True
+
+        async def search(self, query, **kwargs):
+            calls["search"] = (query, kwargs)
+            return [(entry, 0.91)]
+
+    monkeypatch.setattr(adapter_module, "KnowledgeRepository", FakeRepository)
+    monkeypatch.setattr(adapter_module, "TopicSelector", FakeSelector)
+    monkeypatch.setattr(adapter_module, "KnowledgeBase", FakeKnowledgeBase)
+
+    context = MissionTaskContext(
+        task_id="task-kb",
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        capability="knowledge.retrieve_brand_material",
+        objective="Retrieve brand knowledge for this content mission.",
+        inputs={"brand_id": "brand-a"},
+        correlation_id="corr-a",
+    )
+    result = await BrandKnowledgeBaseMissionAdapter(client).invoke(context)
+
+    assert result.status == "completed"
+    assert result.authority == "none"
+    assert result.side_effect_class == "read_only"
+    assert result.source_metadata["internet_research_used"] is False
+    assert result.evidence[0]["ref"] == "kdo-kb:kb-entry-1"
+    assert result.summary.startswith("KB_TOPIC: Customer onboarding")
+    assert calls["repository_client"] is client
+    assert calls["selector"]["knowledge_base_only"] is True
+    assert calls["knowledge_base"]["brand_id"] == "brand-a"
+    assert calls["knowledge_base"]["workspace_id"] == "workspace-a"
+    assert calls["search"][0] == "Customer onboarding"
+    assert client.brand_query.filters == {
+        "id": "brand-a",
+        "workspace_id": "workspace-a",
+    }
+
+
+def test_runtime_uses_selected_kb_topic_as_drafting_topic():
+    from services.director.orchestration.runtime import MissionOrchestrationRuntime
+
+    merged = MissionOrchestrationRuntime._merge_advisory_dependency_context(
+        {"topic": "generic planner topic", "brief": "generic brief"},
+        [{
+            "task_id": "task-kb",
+            "status": "advisory_completed",
+            "engine_id": "knowledge_base",
+            "capability": "knowledge.retrieve_brand_material",
+            "summary": (
+                "KB_TOPIC: Customer onboarding\n"
+                "KB_CATEGORY: Customer Experience\n"
+                "KB_SOURCE_MATERIAL:\nSource excerpt"
+            ),
+            "findings": [],
+            "evidence": [],
+        }],
+    )
+    assert merged["topic"] == "Customer onboarding"
+    assert "Customer onboarding" in merged["brief"]
+    assert "KB_SOURCE_MATERIAL" in merged["source_material"]
