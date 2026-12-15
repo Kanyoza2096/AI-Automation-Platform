@@ -404,6 +404,30 @@ def test_created_job_with_action_kernel_intent_is_held():
     assert client.tables["automation_job_recovery_archive"] == []
 
 
+def test_archive_action_outbox_lookup_uses_indexed_tenant_and_job_predicate():
+    client = FakeSupabase(job=BASE_CREATED_JOB)
+    captured = []
+    original_table = client.table
+
+    def capture_table(name):
+        query = original_table(name)
+        if name == "action_outbox":
+            captured.append(query)
+        return query
+
+    client.table = capture_table
+    archived = _archive_unstarted(client)
+
+    assert archived is not None
+    assert len(captured) == 2
+    assert captured[0].selected == "intent_id"
+    assert ("workspace_id", "eq", BASE_CREATED_JOB["workspace_id"]) in captured[0].filters
+    assert ("action_type", "eq", "publish_content") in captured[0].filters
+    assert (
+        "parameters->>automation_job_id", "eq", BASE_CREATED_JOB["job_id"]
+    ) in captured[0].filters
+
+
 def test_created_job_delete_race_holds_even_after_archive_insert():
     client = FakeSupabase(job=BASE_CREATED_JOB)
     client.simulate_delete_cas_miss = True
