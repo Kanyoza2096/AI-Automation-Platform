@@ -472,9 +472,9 @@ def _require_human_or_advisory_swarm_director_context(
 
     A workload principal is accepted only after the workload middleware has
     verified its short-lived token, live registry grant, workspace binding and
-    one-time DPoP proof. This helper is used only by the advisory swarm
-    assessment and bounded worker-wave routes; it grants no task approval,
-    governed execution, publishing, deployment or external-action authority.
+    one-time DPoP proof. This helper is used only by advisory swarm assessment,
+    bounded worker-wave execution, and guarded advisory finalization; it grants
+    no task approval, governed execution, publishing, deployment or external-action authority.
     """
     from fastapi import HTTPException
 
