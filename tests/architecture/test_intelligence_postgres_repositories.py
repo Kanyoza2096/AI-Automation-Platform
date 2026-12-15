@@ -725,6 +725,7 @@ def test_migration_enforces_append_only_and_private_access():
     assert "ENABLE ROW LEVEL SECURITY" in migration
     assert "REVOKE ALL ON TABLE public.intelligence_evidence_nodes" in migration
     assert "GRANT SELECT, INSERT ON TABLE public.ai_receipts TO service_role" in migration
+    assert "PRIMARY KEY (workspace_id, receipt_fingerprint)" in migration
     assert "intelligence_append_evidence_snapshot" in migration
     assert "SECURITY DEFINER" in migration
 
