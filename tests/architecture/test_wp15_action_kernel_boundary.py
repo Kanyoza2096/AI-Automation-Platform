@@ -236,3 +236,44 @@ async def test_durable_outbox_rejects_tampered_requester_snapshot_before_handler
         assert calls == []
     finally:
         clear_request_context()
+
+
+
+@pytest.mark.asyncio
+async def test_worker_with_connector_governance_disabled_rejects_signed_connector_row(monkeypatch):
+    monkeypatch.setenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY", "test-key-material-that-is-at-least-32-bytes")
+    clear_request_context()
+    set_request_context(_context())
+    try:
+        admitted, _executor, _calls = _kernel(authorizer=lambda _invocation: SimpleNamespace(
+            allowed=True, execution_authority_granted=False
+        ))
+        accepted = await admitted.enqueue(
+            workspace_id="workspace-wp15",
+            action_type="wp15_connector_publish",
+            parameters={"caption": "queued"},
+            risk_level="medium",
+            idempotency_key="wp15-worker-config-mismatch",
+        )
+        row = admitted._memory_intents[accepted["intent_id"]]
+
+        unconfigured = ActionKernel(allow_in_memory=True)
+        handler_calls = []
+
+        async def handler(parameters, intent):
+            handler_calls.append(parameters)
+            return {"provider_result": "must-not-run"}
+
+        unconfigured.register(ActionContract(
+            action_type="wp15_connector_publish",
+            risk_level="medium",
+            handler=handler,
+        ))
+        result = await unconfigured.process_outbox_row(row)
+
+        assert result["status"] == "approval_required"
+        assert result["output"]["code"] == "connector_governance_denied"
+        assert "configuration_mismatch" in result["output"]["reason"]
+        assert handler_calls == []
+    finally:
+        clear_request_context()
