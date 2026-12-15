@@ -63,14 +63,17 @@ def test_active_worker_recovery_only_marks_expired_rows_stale():
     assert "status = 'QUEUED'" not in body
 
 
-def test_job_stats_excludes_stale_and_retry_pending_from_active_age():
+def test_job_stats_separates_active_workers_from_stale_and_retry_backlog():
     body = _body(_sql(), "get_job_stats")
     assert "'status_counts'" in body
     assert "'active_jobs'" in body
+    active_today = body.split("'active', COUNT(*) FILTER", 1)[1].split("FROM public.automation_jobs", 1)[0]
+    active_count = body.split("'active_jobs'", 1)[1].split("FROM public.automation_jobs", 1)[0]
     age_query = body.split("'oldest_active_minutes'", 1)[1]
-    assert "'STALE'" not in age_query
-    assert "'RETRY_PENDING'" not in age_query
-    assert "'PUBLISHING'" in age_query
+    for query in (active_today, active_count, age_query):
+        assert "'STALE'" not in query
+        assert "'RETRY_PENDING'" not in query
+        assert "'PUBLISHING'" in query
 
 
 def test_all_recovery_rpcs_are_service_role_only():
