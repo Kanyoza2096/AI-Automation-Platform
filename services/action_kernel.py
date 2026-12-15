@@ -744,7 +744,7 @@ class ActionKernel:
     ) -> tuple[ActionIntent, ActionContract, str]:
         # Strip runtime refs before deepcopy, then reattach them so the handler
         # can access the container during execution.
-        safe_params, container_ref = self._split_params(supplied_parameters)
+        safe_params, container_ref = self._split_params(parameters)
         params = copy.deepcopy(safe_params)
         self._reattach(params, container_ref)
 
