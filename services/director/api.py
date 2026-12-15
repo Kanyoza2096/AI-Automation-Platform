@@ -147,6 +147,28 @@ class DomainOnboardingBody(BaseModel):
     evidence_refs: list[str] = Field(default_factory=list, max_length=20)
 
 
+class MultiOrganisationWorkspaceRegistrationBody(BaseModel):
+    policy_version: str = Field(..., min_length=1, max_length=128)
+
+
+class CrossTenantResourceBindingBody(BaseModel):
+    resource_type: str = Field(..., pattern="^mission$")
+    resource_id: str = Field(..., min_length=1, max_length=128)
+
+
+class CrossTenantGrantCreateBody(BaseModel):
+    target_tenant_id: str = Field(..., min_length=1, max_length=128)
+    target_workspace_id: str = Field(..., min_length=1, max_length=128)
+    resource_type: str = Field(..., pattern="^mission$")
+    resource_id: str = Field(..., min_length=1, max_length=128)
+    reason: str = Field(..., min_length=3, max_length=500)
+    ttl_seconds: int = Field(default=3600, ge=60, le=604800)
+
+
+class CrossTenantGrantRevokeBody(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
 class ControlledAutonomyPolicyBody(BaseModel):
     level: str = Field(..., pattern="^L[0-3]$")
     risk_ceiling: str = Field(..., pattern="^(low|medium|high|critical)$")
