@@ -393,6 +393,13 @@ class ActionKernel:
         approval_ids = intent.parameters.get("connector_approval_ids") or ()
         if not isinstance(approval_ids, (list, tuple)):
             raise PermissionError("connector_approval_references_invalid")
+        trusted_approval_ids = [
+            str(value) for value in approval_ids if str(value).strip()
+        ]
+        # For high-risk actions, the Action Kernel's already-validated and
+        # atomically consumed DecisionGate decision is the canonical approval.
+        if contract.risk_level in {"high", "critical"} and intent.decision_id:
+            trusted_approval_ids.append(intent.decision_id)
         invocation = ConnectorInvocation(
             invocation_id=intent_id,
             workspace_id=intent.workspace_id,
@@ -401,9 +408,10 @@ class ActionKernel:
             requested_by=str(requester["principal_id"]),
             idempotency_key=intent.idempotency_key,
             payload_hash=payload_hash,
-            # Risk is always taken from the registered ActionContract.
+            # Risk and decision action are always contract-owned.
             risk=contract.risk_level,
-            approval_ids=tuple(str(value) for value in approval_ids if str(value).strip()),
+            approval_ids=tuple(dict.fromkeys(trusted_approval_ids)),
+            decision_action=str(contract.decision_action or intent.action_type),
         )
         decision = self.connector_authorizer(invocation)
         allowed = (
