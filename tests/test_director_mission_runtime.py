@@ -4156,10 +4156,10 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
                 "workspace_id": "ws-owned",
                 "plan_id": "wplan-owned",
                 "schema_version": "kdo.director.workspace-mission-plan.v1",
-                "plan_fingerprint": "sha256:plan-fingerprint-1",
+                "plan_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "plan_payload": {
                     "workspace_id": "ws-owned",
-                    "plan_fingerprint": "sha256:plan-fingerprint-1",
+                    "plan_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "objective": "Research only",
                 },
             }])
