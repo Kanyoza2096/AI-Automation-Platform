@@ -116,6 +116,7 @@ async def test_director_can_decide_no_followup_specialists_are_needed():
                     "status": "completed",
                     "summary": "Evidence collection is complete.",
                     "findings": ["The evidence gap is closed."],
+                    "evidence": [{"ref": "source-1", "title": "Official report", "url": "https://example.org/report"}],
                 },
             }
         },
@@ -123,6 +124,7 @@ async def test_director_can_decide_no_followup_specialists_are_needed():
     assert result.spawn_recommended is False
     assert result.candidates == ()
     assert "The evidence gap is closed." in gateway.prompt
+    assert "https://example.org/report" in gateway.prompt
 
 
 @pytest.mark.asyncio
