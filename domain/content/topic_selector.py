@@ -282,7 +282,14 @@ def _build_categories_from_knowledge_base(
 
         kb_categories: dict[str, list[str]] = {}
         for entry in entries:
-            metadata = getattr(entry, 'metadata', None) or {}
+            if (
+                str(getattr(entry, "brand_id", "") or "") != str(brand.id)
+                or str(getattr(entry, "workspace_id", "") or "") != str(workspace_id)
+            ):
+                continue
+            metadata = getattr(entry, "metadata", None) or {}
+            if not isinstance(metadata, dict) or metadata.get("retrieval_excluded") is True:
+                continue
             theme = str(metadata.get('theme') or '').strip()
             meta_title = str(metadata.get('title') or '').strip()
 
