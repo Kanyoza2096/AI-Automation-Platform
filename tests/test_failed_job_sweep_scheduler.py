@@ -14,6 +14,25 @@ def _reset_cursor():
     scheduler._reset_drain_cursor()
 
 
+@pytest.fixture(autouse=True)
+def _patch_lifecycle_rpc_helpers(monkeypatch):
+    async def fake_mark(*, job_service, stale_minutes, batch_size):
+        return {"status": "completed", "marked_stale_count": 0}
+
+    async def fake_unstarted(*, job_service, batch_size, min_age_minutes, max_batches):
+        return {"batches": 0, "scanned": 0, "archived": 0, "protected": 0,
+                "reason_counts": {}, "drained": True}
+
+    monkeypatch.setattr(
+        "services.failed_job_sweep.mark_expired_active_automation_jobs_stale",
+        fake_mark,
+    )
+    monkeypatch.setattr(
+        "services.failed_job_sweep.drain_expired_unstarted_scheduled_jobs",
+        fake_unstarted,
+    )
+
+
 def _patch_service_role(monkeypatch, service_client):
     calls = {}
 
