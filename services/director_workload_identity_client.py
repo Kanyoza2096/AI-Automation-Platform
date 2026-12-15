@@ -698,6 +698,7 @@ class DirectorWorkloadSessionManager:
         self._last_renewed_at: float | None = None
         self._consecutive_failures = 0
         self._last_outcome = "not_started"
+        self.last_failure_context = "none"
 
     @property
     def session_expires_at(self) -> float | None:
@@ -758,12 +759,35 @@ class DirectorWorkloadSessionManager:
                 delay = self._backoff_delay(self._consecutive_failures)
                 self._next_attempt_at = current + delay
                 self._last_outcome = "renewal_failed:" + _safe_outcome(exc)
+                failure_text = str(exc).strip()
+                failure_match = re.search(
+                    r"director_workload_http_rejected:(/director/workload/session-renewal(?:-nonce)?):"
+                    r"([1-5][0-9]{2}):([a-z][a-z0-9_]{1,79})$",
+                    failure_text,
+                )
+                transport_match = re.search(
+                    r"director_workload_endpoint_unavailable:(/director/workload/session-renewal(?:-nonce)?):"
+                    r"([A-Za-z][A-Za-z0-9_]*)$",
+                    failure_text,
+                )
+                if failure_match:
+                    self.last_failure_context = (
+                        f"path={failure_match.group(1)} status={failure_match.group(2)} "
+                        f"code={failure_match.group(3)}"
+                    )
+                elif transport_match:
+                    self.last_failure_context = (
+                        f"path={transport_match.group(1)} transport_error={transport_match.group(2)}"
+                    )
+                else:
+                    self.last_failure_context = "unclassified"
                 self.log.warning(
                     "director_workload_session_renewal_failed outcome=%s "
-                    "consecutive_failures=%s retry_in_seconds=%s",
+                    "consecutive_failures=%s retry_in_seconds=%s failure_context=%s",
                     _safe_outcome(exc),
                     self._consecutive_failures,
                     int(delay),
+                    self.last_failure_context,
                 )
                 return False
             self._consecutive_failures = 0
