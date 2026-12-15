@@ -1410,7 +1410,7 @@ def create_app(director: Director, *, redis_client=None):
         try:
             draft = await draft_store.set(draft_id, {
                 "draft_id": draft_id,
-                "title": topic,
+                "title": caption.strip(),
                 "content": caption.strip(),
                 "text": caption.strip(),
                 "caption": caption.strip(),
