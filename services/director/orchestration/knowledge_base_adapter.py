@@ -18,6 +18,16 @@ from services.knowledge_base import KnowledgeBase
 from .contracts import EngineContribution, MissionTaskContext
 
 
+def _is_new_nature_brand(brand: Any) -> bool:
+    try:
+        from services.new_nature_scripture_context import (
+            is_new_nature_bible_teaching_brand,
+        )
+        return bool(is_new_nature_bible_teaching_brand(brand))
+    except Exception:
+        return False
+
+
 class BrandKnowledgeBaseMissionAdapter:
     engine_id = "knowledge_base"
     scope_type = "workspace"
@@ -102,12 +112,59 @@ class BrandKnowledgeBaseMissionAdapter:
             repository=repository,
         )
         try:
-            await knowledge_base.initialize()
-            matches = await knowledge_base.search(
-                topic,
-                top_k=4,
-                exclude_retrieval_excluded=True,
-            )
+            if _is_new_nature_brand(brand):
+                # New Nature's 31k+ verse corpus has an exact-reference lookup;
+                # use it instead of hydrating the entire corpus into TF-IDF.
+                from services.new_nature_scripture_context import (
+                    is_lightweight_web_scripture_passage,
+                )
+                from services.scripture_passage_evidence import (
+                    normalize_scripture_reference,
+                    scripture_reference_from_topic,
+                    scripture_verse_references,
+                )
+                passage_reference = scripture_reference_from_topic(topic)
+                verse_references = scripture_verse_references(passage_reference or "")
+                if not passage_reference or not verse_references:
+                    raise ValueError("new_nature_kb_topic_reference_invalid")
+                entries = await knowledge_base.find_scripture_entries_by_references(
+                    [passage_reference, *verse_references]
+                )
+                expected = {
+                    normalize_scripture_reference(reference)
+                    for reference in verse_references
+                }
+                eligible_entries = [
+                    entry for entry in entries
+                    if is_lightweight_web_scripture_passage(
+                        entry,
+                        workspace_id=workspace_id,
+                        brand_id=brand_id,
+                    )
+                ]
+                available = {
+                    normalize_scripture_reference(
+                        (getattr(entry, "metadata", None) or {}).get("scripture_reference")
+                    )
+                    for entry in eligible_entries
+                }
+                if not expected.issubset(available):
+                    eligible_entries = []
+                eligible = [(entry, 1.0) for entry in eligible_entries]
+            else:
+                await knowledge_base.initialize()
+                matches = await knowledge_base.search(
+                    topic,
+                    top_k=4,
+                    exclude_retrieval_excluded=True,
+                )
+                eligible = [
+                    (entry, score)
+                    for entry, score in matches
+                    if str(getattr(entry, "brand_id", "") or "") == brand_id
+                    and str(getattr(entry, "workspace_id", "") or "") == workspace_id
+                    and str(getattr(entry, "content", "") or "").strip()
+                ]
         except Exception:
             return EngineContribution(
                 engine_id=self.engine_id,
@@ -130,14 +187,7 @@ class BrandKnowledgeBaseMissionAdapter:
                 authority="none",
                 side_effect_class="read_only",
             )
-        eligible = [
-            (entry, score)
-            for entry, score in matches
-            if str(getattr(entry, "brand_id", "") or "") == brand_id
-            and str(getattr(entry, "workspace_id", "") or "") == workspace_id
-            and str(getattr(entry, "content", "") or "").strip()
-        ]
-        if not eligible:
+        if not eligible and not _is_new_nature_brand(brand):
             # TopicSelector derives candidates from KB titles/themes. If a
             # legacy entry's title is not repeated in its body, resolve that
             # exact selected title back to its own scoped KB record rather than
