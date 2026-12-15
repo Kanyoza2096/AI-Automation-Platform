@@ -359,11 +359,15 @@ class DecisionGateConnectorApprovalAuthority:
         ):
             return None
         binding = metadata.get("decision_binding")
-        approved_by = str(
-            (binding.get("approved_by") if isinstance(binding, Mapping) else "")
-            or metadata.get("approved_by")
-            or ""
-        ).strip()
+        if (
+            not isinstance(binding, Mapping)
+            or binding.get("kind") != "director_handoff"
+            or binding.get("action_name") != self._invocation.decision_action
+            or binding.get("workspace_id") != self._invocation.workspace_id
+            or not str(binding.get("director_approval_id") or "").strip()
+        ):
+            return None
+        approved_by = str(binding.get("approved_by") or "").strip()
         if not approved_by:
             return None
         expires_at = metadata.get("expires_at")
