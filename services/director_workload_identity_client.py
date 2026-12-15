@@ -427,6 +427,26 @@ class DirectorWorkloadClient:
         with self._lock:
             self._renew_session()
 
+    def verify_dispatch_authority(self) -> dict[str, Any]:
+        """Prove the registered identity still holds a live director:swarm grant.
+
+        A fresh DPoP token is requested so the registry re-checks the active
+        session, key binding and grant at dispatch time. Only a sanitized
+        receipt is returned; token, proof and key material never leave here.
+        """
+        with self._lock:
+            self._token = None
+            self._token_expires_at = 0
+        self._access_token()
+        return {
+            "identity_verified": True,
+            "workspace_id": self.workspace_id,
+            "agent_id": self.agent_id,
+            "verified_scope": "director:swarm",
+            "token_type": "DPoP",
+            "session_expires_at": _iso_utc(self.session_expires_at),
+        }
+
     def _access_token(self) -> str:
         with self._lock:
             if self._token and self._token_expires_at > int(self.clock()) + 15:
