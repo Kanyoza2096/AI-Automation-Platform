@@ -1,8 +1,10 @@
 # Failed automation-job sweep policy
 
-The autonomous failed-job sweeper removes stale `FAILED` rows from
-`public.automation_jobs`. It is **archive-only** unless a durable workflow
-checkpoint proves the job can continue at the exact failed step.
+The autonomous Job Lifecycle Health Recovery loop continuously evaluates unhealthy
+job states in `public.automation_jobs`. It marks expired active workers stale,
+archives only provably unstarted expired scheduled work, and delegates terminal
+`FAILED` rows to the checkpoint-safe sweep. Ambiguous publishing outcomes remain
+held for reconciliation.
 
 ## Why this exists
 
@@ -16,15 +18,18 @@ checkpoint proves the job can continue at the exact failed step.
 | `status_counts["RETRY_PENDING"]` | `< 5` | `>= 5` | `>= 20` |
 | `oldest_active_minutes` | `< 360` | `>= 360` | `>= 1440` |
 
-`oldest_active_minutes` only considers `CREATED`/`QUEUED` work, so a `FAILED`
-row affects the verdict **exclusively through its status count**. At `>= 9`
-failed rows the service also emits an advisory
+`oldest_active_minutes` measures actual active states (`CREATED`, `QUEUED`,
+`RUNNING`, `GENERATING`, `VALIDATING`, `RENDERING`, `READY`, `PUBLISHING`).
+It excludes `STALE` and `RETRY_PENDING`, which have separate count thresholds.
+A `FAILED` row affects the verdict through its status count. At `>= 9` failed
+rows the service also emits an advisory
 `director.automation_job_recovery.requested` event
 (`HEALTH_RECOVERY_DISPATCH_FAILED`).
 
-Removing stale `FAILED` rows therefore fixes the `FAILED` component only. A
-`STALE` or `RETRY_PENDING` backlog, or an aged active job, keeps the service
-degraded. Those signals are outside this sweep and are not touched by it.
+Removing failed rows alone is not sufficient. The lifecycle loop also detects
+expired workers and cleans up expired, never-started scheduled rows. It does not
+blindly clear `STALE` or `RETRY_PENDING` records; these remain subject to their
+own recovery and reconciliation rules.
 
 ## Rules enforced by the RPC
 
@@ -41,8 +46,39 @@ runs as `service_role` and is the only authority for eligibility.
    `public.automation_job_recovery_archive` and deleted in the same
    transaction.
 
-Untouched statuses: `CREATED`, `QUEUED`, `STALE`, `RETRY_PENDING`,
-`PUBLISHED`, `CHECKPOINT_HOLD`, and anything else that is not `FAILED`.
+The FAILED-only RPC leaves all non-FAILED statuses untouched. The broader
+lifecycle loop handles only the additional cases described below.
+
+
+## Full lifecycle health recovery
+
+The scheduler runs these bounded operations on every recovery cycle:
+
+1. `mark_expired_active_automation_jobs_stale(15, 25)` marks only old
+   `RUNNING`, `GENERATING`, `RENDERING`, and `PUBLISHING` workers as
+   `STALE`. It never retries or deletes them. The status change means the
+   worker heartbeat expired; it does not claim that an external publish did
+   not happen.
+2. `sweep_failed_automation_jobs(...)` applies the checkpoint-safe FAILED
+   policy below.
+3. `sweep_expired_unstarted_scheduled_jobs(25, 360)` archives old
+   `CREATED`/`QUEUED` scheduled content jobs only when they have zero
+   attempts, no start/completion/decision/result/provider ID, no workflow
+   checkpoint, and no publish outbox, action outbox, or external ledger entry.
+   It retains the complete job snapshot and the original idempotency key.
+4. `STALE` and `RETRY_PENDING` jobs are not removed merely to make health
+   green. They remain visible for their specific recovery/reconciliation
+   workflows. A stale publishing checkpoint is never blindly replayed.
+
+The unstarted-job archival RPC fails closed if any required evidence surface is
+missing. A query failure aborts the transaction; absence is never inferred from
+an unavailable evidence table. Both lifecycle RPCs are service-role-only,
+bounded, and use `FOR UPDATE SKIP LOCKED` where rows are mutated.
+
+The stats RPC counts `STALE` and `RETRY_PENDING` independently and excludes
+them from `oldest_active_minutes`. This prevents a quarantined job from being
+misreported as a live worker while preserving the explicit stale/retry backlog
+thresholds.
 
 ## Exact-step resume proof
 
@@ -149,11 +185,11 @@ Logs are stable and payload-free:
 
 ## Rollout (staging)
 
-1. Apply `migrations/20261215130000_checkpoint_safe_failed_job_sweep.sql`.
-   It adds three archive audit columns, one partial index, and replaces the
-   sweep RPC (the previous single-argument definition is dropped, so no
-   ambiguous overload remains).
-2. Deploy the service. The startup drain runs immediately.
+1. Apply the checkpoint-safe sweep migration and
+   `migrations/20261215170000_autonomous_job_lifecycle_health_recovery.sql`.
+   The latter adds the unstarted-job archive and expired-worker RPCs and
+   corrects the active-age metric.
+2. Deploy the service. The first lifecycle recovery cycle runs immediately.
 3. Verify:
    - `select count(*) from public.automation_jobs where status='FAILED';`
      drops below 10 (degraded threshold) and, if the historical backlog was
@@ -188,7 +224,9 @@ Logs are stable and payload-free:
 - `tests/test_failed_job_sweep_scheduler.py` - service-role client, immediate
   first drain, cursor carry-over, interval bounds, idempotent start/stop.
 - `tests/test_failed_job_sweep_migration.py` - static policy contract of the
-  SQL.
+  checkpoint-safe FAILED sweep.
+- `tests/test_job_lifecycle_health_recovery_migration.py` - fail-closed
+  lifecycle cleanup, stale marking, and active-age metrics.
 - `tests/test_failed_job_sweep_checkpoint_postgres.py` - disposable
   PostgreSQL behaviour: archive/remove, exact-step resume, protected
   ambiguity, identity/corruption, archive conflict, concurrency, pagination,
