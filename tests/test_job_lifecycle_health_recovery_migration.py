@@ -55,7 +55,7 @@ def test_missing_evidence_surfaces_fail_closed():
 
 def test_active_worker_recovery_only_marks_expired_rows_stale():
     body = _body(_sql(), "mark_expired_active_automation_jobs_stale")
-    assert "status IN ('RUNNING', 'GENERATING', 'RENDERING', 'PUBLISHING')" in body
+    assert "status IN ('RUNNING', 'GENERATING', 'VALIDATING', 'RENDERING', 'PUBLISHING')" in body
     assert "updated_at < now() - make_interval(mins => v_age)" in body
     assert "SET status = 'STALE'" in body
     assert "last_error_code = 'STALE_JOB'" in body
