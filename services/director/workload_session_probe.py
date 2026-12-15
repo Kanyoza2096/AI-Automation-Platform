@@ -91,6 +91,28 @@ def _safe_code(exc: BaseException) -> str:
     return candidate if _SAFE_CODE_PATTERN.fullmatch(candidate) else "unclassified_probe_error"
 
 
+def _safe_failure_context(exc: BaseException | None) -> str:
+    """Expose only the exact renewal route, HTTP status, and allowlisted code."""
+    if exc is None:
+        return "none"
+    text = str(exc).strip()
+    match = re.search(
+        r"director_workload_http_rejected:(/director/workload/session-renewal(?:-nonce)?):"
+        r"([1-5][0-9]{2}):([a-z][a-z0-9_]{1,79})$",
+        text,
+    )
+    if match:
+        return f"path={match.group(1)} status={match.group(2)} code={match.group(3)}"
+    match = re.search(
+        r"director_workload_endpoint_unavailable:(/director/workload/session-renewal(?:-nonce)?):"
+        r"([A-Za-z][A-Za-z0-9_]*)$",
+        text,
+    )
+    if match:
+        return f"path={match.group(1)} transport_error={match.group(2)}"
+    return "unclassified"
+
+
 def _iso_utc(value: float | None) -> str | None:
     if value is None:
         return None
@@ -161,10 +183,12 @@ def run_director_workload_session_renewal_probe(
         # client carries no expiry information to lose in this branch.
         manager.client.session_expires_at = 0.0
     renewal_error: str | None = None
+    failure_context = "none"
     try:
         manager.ensure_session()
     except Exception as exc:  # the manager normally fails closed internally
         renewal_error = "renewal_failed:" + _safe_code(exc)
+        failure_context = _safe_failure_context(exc)
     status_after = manager.status()
     new_expiry = manager.session_expires_at
     duration_ms = int((time.monotonic() - started) * 1000)
@@ -227,7 +251,7 @@ def run_director_workload_session_renewal_probe(
     log(
         "director_workload_session_renewal_probe outcome=%s reason=%s workspace_id=%s "
         "agent_id=%s attempted=%s succeeded=%s session_fingerprint=%s "
-        "previous_expires_at=%s new_expires_at=%s duration_ms=%s",
+        "previous_expires_at=%s new_expires_at=%s duration_ms=%s failure_context=%s",
         result["status"],
         reason,
         workspace,
@@ -238,6 +262,7 @@ def run_director_workload_session_renewal_probe(
         result["previous_expires_at"],
         result["new_expires_at"],
         duration_ms,
+        failure_context,
     )
     return result
 
