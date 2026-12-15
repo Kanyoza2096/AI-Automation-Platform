@@ -542,7 +542,17 @@ def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(mo
                 "workspace_plan_id": "wplan-owned",
                 "plan_id": None,
                 "task_ids": ["task-canonical"],
+                "status": "executing",
+                "phase": "task_execution",
+                "version": 4,
+                "updated_at": "2026-12-15T10:00:00Z",
             }
+
+        async def get_workspace_task(self, *, task_id, workspace_id, mission_id):
+            assert (task_id, workspace_id, mission_id) == (
+                "task-canonical", "ws-a", "mission-owned"
+            )
+            return {"id": task_id, "workspace_id": workspace_id, "status": "completed"}
 
         async def get_workspace_mission_plan(self, *, workspace_id, plan_id):
             assert workspace_id == "ws-a"
@@ -594,6 +604,13 @@ def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(mo
     assert body["expected_outcome"] == "Verified research brief"
     assert body["source_job"]["automation_job_id"] == "automation-job-a"
     assert body["source_job"]["idempotency_key"] == "scheduled-content:brand-a-slot-a"
+    assert body["mission_state"]["status"] == "executing"
+    assert body["mission_state"]["phase"] == "task_execution"
+    assert body["task_execution"]["state"] == "tasks_completed"
+    assert body["task_execution"]["tasks"] == [
+        {"task_id": "task-canonical", "status": "completed"}
+    ]
+    assert "not proof" in body["task_execution"]["note"]
     assert body["task_ids"] == ["task-canonical"]
     assert body["execution_authority_granted"] is False
     assert body["external_action_authority_granted"] is False
