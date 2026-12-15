@@ -37,6 +37,7 @@ class RequestContext:
     # Tenant and session are copied only from the server-validated auth identity.
     tenant_id: Optional[str] = None
     session_id: Optional[str] = None
+    session_expires_at: Optional[str] = None
 
     def has_permission(self, permission: str) -> bool:
         # Platform permissions are separate from workspace RBAC and human-only.
@@ -176,6 +177,7 @@ def bind_from_auth_identity(identity: Any, *, correlation_id: str = "", brand_id
         user_email=getattr(identity, "user_email", None),
         tenant_id=getattr(identity, "tenant_id", None),
         session_id=getattr(identity, "session_id", None),
+        session_expires_at=getattr(identity, "session_expires_at", None),
     )
     set_request_context(ctx)
     return ctx
