@@ -91,11 +91,15 @@ def test_bind_from_auth_identity():
         user_id="uid-9",
         method="workspace_token",
         user_email="a@b.c",
+        tenant_id="tenant-9",
+        session_id="session-9",
     )
     ctx = bind_from_auth_identity(identity, correlation_id="corr-1")
     assert get_request_context() is ctx
     assert ctx.workspace_id == "ws-9"
     assert ctx.correlation_id == "corr-1"
+    assert ctx.tenant_id == "tenant-9"
+    assert ctx.session_id == "session-9"
     clear_request_context()
 
 
