@@ -689,6 +689,8 @@ async def run_canonical_publish(
                 risk_level=risk_level,
                 payload={
                     **content,
+                    **({"director_handoff": dict(kwargs["director_handoff"])}
+                       if isinstance(kwargs.get("director_handoff"), Mapping) else {}),
                     **({"media_url": image_url} if image_url else {}),
                     **(
                         {"image_bytes_b64": base64.b64encode(image_bytes).decode("ascii")}
