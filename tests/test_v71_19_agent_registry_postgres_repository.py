@@ -477,6 +477,162 @@ def test_v71_19_migration_on_disposable_postgres():
         assert privileges == (True, False, True, True, True, False, False)
 
 
+def test_director_session_expiry_extension_migration_on_disposable_postgres():
+    import os
+    from pathlib import Path
+
+    dsn = os.getenv("KDO_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("disposable PostgreSQL DSN not configured")
+
+    import psycopg
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("DROP TABLE IF EXISTS public.agent_workload_sessions CASCADE")
+        conn.execute("DROP TABLE IF EXISTS public.agent_workload_key_bindings CASCADE")
+        conn.execute("DROP TABLE IF EXISTS public.agent_identities CASCADE")
+        for role in ("anon", "authenticated", "service_role", "kdo_agent_registry_writer"):
+            conn.execute(
+                f"DO $$ BEGIN CREATE ROLE {role} NOLOGIN; "
+                "EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+            )
+        conn.execute(
+            """CREATE TABLE public.agent_identities (
+                   workspace_id text NOT NULL,
+                   agent_id text NOT NULL,
+                   PRIMARY KEY (workspace_id, agent_id)
+               )"""
+        )
+        for path in (
+            "migrations/213_v71_20_director_workload_key_sessions.sql",
+            "migrations/222_v71_21_persistent_director_workload_keys.sql",
+            "migrations/229_director_workload_session_expiry_extension.sql",
+        ):
+            sql = Path(path).read_text()
+            with conn.cursor() as cursor:
+                cursor.execute(sql, prepare=False)
+        # Migration 229 must be safe to re-run.
+        with conn.cursor() as cursor:
+            cursor.execute(
+                Path(
+                    "migrations/229_director_workload_session_expiry_extension.sql"
+                ).read_text(),
+                prepare=False,
+            )
+
+        assert conn.execute(
+            """SELECT has_column_privilege(
+                       'kdo_agent_registry_writer',
+                       'public.agent_workload_sessions', 'expires_at', 'UPDATE'),
+                      has_column_privilege(
+                       'kdo_agent_registry_writer',
+                       'public.agent_workload_sessions', 'session_id', 'UPDATE')"""
+        ).fetchone() == (True, False)
+
+        conn.execute(
+            "INSERT INTO public.agent_identities (workspace_id, agent_id) "
+            "VALUES ('ws-test', 'agent-test')"
+        )
+        conn.execute(
+            """INSERT INTO public.agent_workload_key_bindings
+                   (workspace_id, agent_id, key_id, key_thumbprint, public_jwk,
+                    expires_at, created_by, creation_reason, valid_from)
+               VALUES ('ws-test', 'agent-test', 'key-1', 'thumb-1', '{}'::jsonb,
+                       NULL, 'test', 'test', now() - interval '1 hour')"""
+        )
+        conn.execute(
+            """INSERT INTO public.agent_workload_sessions
+                   (workspace_id, agent_id, session_id, key_thumbprint,
+                    environment, expires_at, created_by, creation_reason, valid_from)
+               VALUES ('ws-test', 'agent-test', 'sess-1', 'thumb-1',
+                       'production', now() + interval '1 hour',
+                       'test', 'test', now() - interval '1 hour')"""
+        )
+
+        with conn.transaction():
+            conn.execute(
+                "SELECT set_config('app.actor_id', 'machine:agent-test', true), "
+                "set_config('app.session_renewal_reason', 'test extension', true)"
+            )
+            conn.execute(
+                "UPDATE public.agent_workload_sessions "
+                "SET expires_at = now() + interval '8 hours' "
+                "WHERE session_id = 'sess-1'"
+            )
+        assert conn.execute(
+            "SELECT expires_at > now() + interval '7 hours' "
+            "FROM public.agent_workload_sessions WHERE session_id = 'sess-1'"
+        ).fetchone()[0] is True
+
+        for statement in (
+            "UPDATE public.agent_workload_sessions "
+            "SET expires_at = now() + interval '13 hours' WHERE session_id = 'sess-1'",
+            "UPDATE public.agent_workload_sessions "
+            "SET expires_at = now() + interval '9 hours', environment = 'staging' "
+            "WHERE session_id = 'sess-1'",
+        ):
+            with pytest.raises(psycopg.errors.RaiseException, match="immutable"):
+                with conn.transaction():
+                    conn.execute(
+                        "SELECT set_config('app.actor_id', 'machine:agent-test', true), "
+                        "set_config('app.session_renewal_reason', 'test extension', true)"
+                    )
+                    conn.execute(statement)
+
+        with pytest.raises(psycopg.errors.RaiseException, match="immutable"):
+            with conn.transaction():
+                conn.execute(
+                    "SELECT set_config('app.actor_id', 'machine:agent-test', true), "
+                    "set_config('app.session_renewal_reason', '', true)"
+                )
+                conn.execute(
+                    "UPDATE public.agent_workload_sessions "
+                    "SET expires_at = now() + interval '10 hours' "
+                    "WHERE session_id = 'sess-1'"
+                )
+
+        with conn.transaction():
+            conn.execute(
+                "SELECT set_config('app.actor_id', 'machine:agent-test', true), "
+                "set_config('app.revocation_reason', 'test revoke', true)"
+            )
+            conn.execute(
+                "UPDATE public.agent_workload_sessions SET revoked_at = now() "
+                "WHERE session_id = 'sess-1'"
+            )
+        assert conn.execute(
+            "SELECT status, revoked_by FROM public.agent_workload_sessions "
+            "WHERE session_id = 'sess-1'"
+        ).fetchone() == ("revoked", "machine:agent-test")
+
+        conn.execute(
+            """INSERT INTO public.agent_workload_key_bindings
+                   (workspace_id, agent_id, key_id, key_thumbprint, public_jwk,
+                    expires_at, created_by, creation_reason, valid_from)
+               VALUES ('ws-test', 'agent-test', 'key-2', 'thumb-2', '{}'::jsonb,
+                       now() + interval '1 day', 'test', 'test',
+                       now() - interval '1 hour')"""
+        )
+        with conn.transaction():
+            conn.execute(
+                "SELECT set_config('app.actor_id', 'machine:agent-test', true), "
+                "set_config('app.key_lifetime_extension_reason', 'test promotion', true)"
+            )
+            conn.execute(
+                "UPDATE public.agent_workload_key_bindings SET expires_at = NULL "
+                "WHERE key_id = 'key-2'"
+            )
+        assert conn.execute(
+            "SELECT expires_at FROM public.agent_workload_key_bindings "
+            "WHERE key_id = 'key-2'"
+        ).fetchone()[0] is None
+
+        conn.execute("DROP TABLE IF EXISTS public.agent_workload_sessions CASCADE")
+        conn.execute("DROP TABLE IF EXISTS public.agent_workload_key_bindings CASCADE")
+        conn.execute("DROP TABLE IF EXISTS public.agent_identities CASCADE")
+
+
+
 
 @pytest.mark.parametrize(
     "role_state",
