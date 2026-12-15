@@ -1646,6 +1646,9 @@ def create_app(director: Director, *, redis_client=None):
                 raise HTTPException(409, "A canonical mission task is missing")
             task_rows[str(canonical_task_id)] = row
             payload = row["payload"]
+            if (payload.get("engine_id") == "content_intelligence"
+                or str(payload.get("capability") or "").startswith("research.")):
+                raise HTTPException(409, "Internet research tasks are not permitted in the autonomous publishing path")
             if payload.get("engine_id") == "content_drafting" and payload.get("capability") == "content.draft_text":
                 draft_tasks.append((str(canonical_task_id), row, payload))
         if len(draft_tasks) != 1:
@@ -1687,7 +1690,7 @@ def create_app(director: Director, *, redis_client=None):
                 or dependency_payload.get("workspace_id") != workspace_id
                 or dependency_payload.get("mission_id") != mission_id
                 or dependency_payload.get("brand_id") != plan.get("brand_id")):
-                continue
+                raise HTTPException(409, "Content draft must depend only on the brand-scoped Knowledge Base")
             kb_agents = [agent for agent in agents.values() if isinstance(agent, Mapping)
                 and agent.get("task_id") == str(dependency_id) and agent.get("engine_id") == "knowledge_base"
                 and agent.get("capability") == "knowledge.retrieve_brand_material"
