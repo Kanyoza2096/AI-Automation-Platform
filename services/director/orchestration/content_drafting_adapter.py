@@ -71,6 +71,31 @@ class TextOnlyContentDraftingMissionAdapter:
         voice = str(context.inputs.get("voice") or "").strip()[:500]
         platform = str(context.inputs.get("platform") or "facebook").strip().lower()[:40]
         source_material = str(context.inputs.get("source_material") or "").strip()[:6000]
+        # Scheduled brand-content drafting is only valid after the Director
+        # has received a completed, brand-scoped Knowledge Base contribution.
+        # This adapter-level gate prevents generic drafting if task wiring is
+        # incomplete or a dependency was omitted.
+        if (
+            '"engine_id":"knowledge_base"' not in source_material
+            or "KB_TOPIC: " not in source_material
+            or "KB_SOURCE_MATERIAL:" not in source_material
+        ):
+            return EngineContribution(
+                engine_id=self.engine_id,
+                capability=context.capability,
+                task_id=context.task_id,
+                mission_id=context.mission_id,
+                workspace_id=context.workspace_id,
+                status="unavailable",
+                summary="Drafting held because completed brand Knowledge Base material was not supplied.",
+                limitations=["A completed brand-scoped Knowledge Base retrieval is required before drafting."],
+                source_metadata={"draft_only": True, "knowledge_base_required": True},
+                correlation_id=context.correlation_id,
+                started_at=started,
+                finished_at=datetime.now(timezone.utc),
+                authority="none",
+                side_effect_class="read_only",
+            )
 
         prompt_data = {
             "topic": topic,
