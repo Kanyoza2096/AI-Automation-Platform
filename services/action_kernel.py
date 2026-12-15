@@ -322,13 +322,23 @@ class ActionKernel:
         context_workspace = str(ctx.workspace_id or "").strip()
         if not principal_id or context_workspace != str(workspace_id or "").strip():
             raise PermissionError("connector_requester_workspace_binding_invalid")
-        return {
+        identity = {
             "principal_id": principal_id,
             "workspace_id": context_workspace,
             "principal_type": str(ctx.principal_type or ""),
             "auth_method": str(ctx.auth_method or ""),
             "role": str(ctx.role or ""),
         }
+        import os
+        import hmac
+        signing_key = str(os.getenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY") or "")
+        if len(signing_key.encode()) < 32:
+            raise PermissionError("connector_requester_context_signing_key_unavailable")
+        canonical = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        identity["signature"] = hmac.new(
+            signing_key.encode(), canonical, hashlib.sha256
+        ).hexdigest()
+        return identity
 
     def _authorize_connector_boundary(
         self, *, contract: ActionContract, intent: ActionIntent, intent_id: str
@@ -353,6 +363,24 @@ class ActionKernel:
             or not str(requester.get("auth_method") or "").strip()
         ):
             raise PermissionError("connector_admission_identity_invalid")
+        import os
+        import hmac
+        signing_key = str(os.getenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY") or "")
+        supplied_signature = str(requester.get("signature") or "")
+        identity = {
+            key: str(requester.get(key) or "")
+            for key in ("principal_id", "workspace_id", "principal_type", "auth_method", "role")
+        }
+        canonical_identity = json.dumps(
+            identity, sort_keys=True, separators=(",", ":")
+        ).encode()
+        expected_signature = hmac.new(
+            signing_key.encode(), canonical_identity, hashlib.sha256
+        ).hexdigest() if len(signing_key.encode()) >= 32 else ""
+        if not supplied_signature or not hmac.compare_digest(
+            supplied_signature, expected_signature
+        ):
+            raise PermissionError("connector_admission_identity_signature_invalid")
 
         canonical = {
             str(key): value for key, value in intent.parameters.items()
