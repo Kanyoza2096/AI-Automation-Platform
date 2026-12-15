@@ -55,7 +55,7 @@ lifecycle loop handles only the additional cases described below.
 The scheduler runs these bounded operations on every recovery cycle:
 
 1. `mark_expired_active_automation_jobs_stale(15, 25)` marks only old
-   `RUNNING`, `GENERATING`, `RENDERING`, and `PUBLISHING` workers as
+   `RUNNING`, `GENERATING`, `VALIDATING`, `RENDERING`, and `PUBLISHING` workers as
    `STALE`. It never retries or deletes them. The status change means the
    worker heartbeat expired; it does not claim that an external publish did
    not happen.
