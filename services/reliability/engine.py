@@ -37,6 +37,9 @@ logger = logging.getLogger("kanyoza.reliability")
 
 _engine: Optional["ReliabilityEngine"] = None
 
+# Hard kill switch: this subsystem is retired and must not be mounted.
+RELIABILITY_ENGINE_ENABLED = False
+
 
 class ReliabilityEngine:
     """
@@ -66,6 +69,9 @@ class ReliabilityEngine:
     # ── Lifecycle ─────────────────────────────────────────────────
 
     async def start(self) -> None:
+        if not RELIABILITY_ENGINE_ENABLED:
+            self._running = False
+            raise RuntimeError("Reliability Engine is disabled and cannot be mounted")
         self._running = True
         logger.info(
             "🧠 Reliability Engine v%s started (autonomy=%s)",
@@ -377,6 +383,9 @@ def get_reliability_engine() -> Optional[ReliabilityEngine]:
 
 
 async def init_reliability_engine(container=None) -> ReliabilityEngine:
+    """Fail closed: the retired Reliability Engine cannot be initialized."""
+    if not RELIABILITY_ENGINE_ENABLED:
+        raise RuntimeError("Reliability Engine is disabled and cannot be initialized")
     global _engine
     _engine = ReliabilityEngine(container=container)
     await _engine.start()
