@@ -315,6 +315,24 @@ class MissionCompletionBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class OrganisationalMemoryBody(BaseModel):
+    record_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=128)
+    kind: str = Field(..., pattern="^(context|goal|knowledge|outcome)$")
+    content: str = Field(..., min_length=1, max_length=4000)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    supersedes: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+
+class OrganisationalGoalOutcomeBody(BaseModel):
+    goal_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=128)
+    metric: str = Field(..., min_length=1, max_length=200)
+    target: float = Field(...)
+    actual: float = Field(...)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+
+
 class PersistentSupervisorReconciliationBody(BaseModel):
     expected_version: int = Field(..., ge=0)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
@@ -3414,6 +3432,213 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(
                 503, "Verification configuration is temporarily unavailable"
             ) from exc
+
+    def _wp13_store(runtime):
+        from .organisational_intelligence_persistence import MissionEventOrganisationalIntelligenceStore
+        return MissionEventOrganisationalIntelligenceStore(
+            runtime.store,
+            evidence_registry=getattr(runtime, "evidence_registry", None),
+        )
+
+    def _wp13_tenant_id(request, workspace_id: str) -> str:
+        context = getattr(request.state, "request_context", None)
+        tenant_id = str(getattr(context, "tenant_id", "") or workspace_id).strip()
+        if not tenant_id:
+            raise HTTPException(403, "A trusted tenant identity is required")
+        return tenant_id
+
+    def _wp13_require_trusted_source(runtime):
+        status = _verification_configuration_status(runtime)
+        if status.get("verification_blocked"):
+            raise HTTPException(
+                503,
+                detail={
+                    "error": "wp13_trusted_evidence_source_unavailable",
+                    "verification_configuration": status,
+                    "execution_authority_granted": False,
+                },
+            )
+
+    @app.post("/missions/{mission_id}/organisational-memory")
+    async def write_organisational_memory(
+        mission_id: str,
+        body: OrganisationalMemoryBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record advisory memory only after canonical evidence is independently verified."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        _wp13_require_trusted_source(runtime)
+        from .organisational_intelligence import build_memory_record
+        try:
+            record = build_memory_record(
+                record_id=body.record_id,
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=body.task_id,
+                kind=body.kind,
+                content=body.content,
+                evidence_refs=tuple(body.evidence_refs),
+                verified=True,
+                supersedes=body.supersedes,
+            )
+            stored = await _wp13_store(runtime).write_memory(record)
+            return {
+                "accepted": True,
+                "record": stored.to_dict(),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:240]) from exc
+        except Exception as exc:
+            log.warning("Director WP13 memory write failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational memory could not be persisted") from exc
+
+    @app.get("/missions/{mission_id}/organisational-memory")
+    async def list_organisational_memory(
+        mission_id: str,
+        request: Request,
+        kind: Optional[str] = None,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List evidence-backed memory for the authenticated workspace and mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        _wp13_require_trusted_source(runtime)
+        if kind is not None and kind not in {"context", "goal", "knowledge", "outcome"}:
+            raise HTTPException(422, "Invalid organisational memory kind")
+        try:
+            records = await _wp13_store(runtime).query_memory(
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+                kind=kind,
+            )
+            scoped = tuple(item for item in records if item.mission_id == mission_id)
+            return {
+                "workspace_id": workspace_id,
+                "mission_id": mission_id,
+                "records": [item.to_dict() for item in scoped],
+                "count": len(scoped),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director WP13 memory read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational memory is temporarily unavailable") from exc
+
+    @app.get("/missions/{mission_id}/organisational-memory/{record_id}")
+    async def get_organisational_memory(
+        mission_id: str,
+        record_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        _wp13_require_trusted_source(runtime)
+        try:
+            record = await _wp13_store(runtime).read_memory(
+                record_id=record_id,
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+            )
+            if record.mission_id != mission_id:
+                raise HTTPException(404, "Organisational memory record not found")
+            return {
+                "record": record.to_dict(),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except LookupError as exc:
+            raise HTTPException(404, "Organisational memory record not found") from exc
+        except Exception as exc:
+            log.warning("Director WP13 memory detail read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational memory is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/organisational-goals")
+    async def record_organisational_goal(
+        mission_id: str,
+        body: OrganisationalGoalOutcomeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a measured goal outcome only when task-scoped evidence is trusted."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        _wp13_require_trusted_source(runtime)
+        from .organisational_intelligence import GoalOutcome
+        try:
+            outcome = GoalOutcome(
+                goal_id=body.goal_id,
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=body.task_id,
+                metric=body.metric,
+                target=body.target,
+                actual=body.actual,
+                evidence_refs=tuple(body.evidence_refs),
+                verified=True,
+            )
+            stored = await _wp13_store(runtime).record_goal(outcome)
+            return {
+                "accepted": True,
+                "outcome": stored.to_dict(),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:240]) from exc
+        except Exception as exc:
+            log.warning("Director WP13 goal write failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational goal outcome could not be persisted") from exc
+
+    @app.get("/missions/{mission_id}/organisational-goals")
+    async def list_organisational_goals(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        _wp13_require_trusted_source(runtime)
+        try:
+            outcomes = await _wp13_store(runtime).list_goals(
+                tenant_id=_wp13_tenant_id(request, workspace_id),
+                workspace_id=workspace_id,
+            )
+            scoped = tuple(item for item in outcomes if item.mission_id == mission_id)
+            return {
+                "workspace_id": workspace_id,
+                "mission_id": mission_id,
+                "outcomes": [item.to_dict() for item in scoped],
+                "count": len(scoped),
+                "advisory": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director WP13 goal read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Organisational goal outcomes are temporarily unavailable") from exc
 
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/promote-advisory")
     async def promote_advisory_task_evidence(
