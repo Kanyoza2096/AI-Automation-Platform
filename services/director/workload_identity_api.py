@@ -1210,8 +1210,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or current_scopes not in allowed_previous):
                 raise HTTPException(409, "Director identity is not at an eligible least-privilege revision")
             if "director:publish_handoff" in current_scopes:
-                return {"agent_id": agent_id, "workspace_id": workspace, "status": "already_enabled",
-                    "granted_scopes": sorted(current_scopes), "authority_added": False}
+                raise HTTPException(409, "Publish-handoff scope is already declared; verify its live permission grant before retrying")
             updated_metadata = dict(current.metadata)
             updated_metadata["publish_handoff_authority"] = "single_mission_bound_action_kernel_handoff_only"
             updated = AgentIdentity(agent_id=current.agent_id, workspace_id=current.workspace_id,
