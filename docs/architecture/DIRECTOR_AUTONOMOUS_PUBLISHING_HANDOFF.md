@@ -1,0 +1,73 @@
+# Director Autonomous Publishing Handoff
+
+Status: implementation contract; not enabled in production.
+
+## Product contract
+
+Manual initiation and scheduled initiation are trigger modes, not approval modes. Both enter one Director-owned mission lifecycle:
+
+`trigger -> Director admission -> dynamic swarm -> Knowledge Base retrieval -> drafting -> validation -> bounded publish authorization -> Action Kernel/outbox -> provider -> outcome/OODA`
+
+No routine per-post human approval is required on either path. A manual trigger means a human requested the mission; it does not mean a human must approve the resulting post. A scheduled trigger means the scheduler submitted a due mission. Neither trigger label is itself authorization evidence.
+
+## Authority boundaries
+
+- Scheduler: may submit a due, workspace/brand-bound mission. It cannot draft, approve, issue publish decisions, or call a social provider.
+- Manual trigger: may submit an authenticated workspace request. It cannot grant itself publish authority.
+- Director: admits and orchestrates the mission, selects specialists dynamically, and validates mission evidence. Its ordinary advisory swarm identity remains unable to publish.
+- Specialists: retrieve Knowledge Base material, draft, review, and return evidence. They receive no publishing credentials or external-action scope.
+- Trusted backend handoff: the only component allowed to convert a validated, completed mission into a bounded DecisionGate decision and canonical Action Kernel/outbox intent.
+- Publish worker: consumes only a persisted decision bound to the exact workspace, brand, platform, content digest, and idempotency key. A trigger/source string is never sufficient.
+- Guardian, workspace policy, brand publication enablement, schedule limits, and Action Kernel authorization remain enforced. A failed or unavailable critical gate stops publication.
+- Provider outcomes that cannot be confirmed remain `uncertain`; they must not be blindly retried.
+
+## Trigger parity
+
+The same validator and handoff implementation must serve both triggers. The only difference is the trusted trigger receipt:
+- `manual`: authenticated request identity, workspace, brand, mission, and request id.
+- `scheduled`: durable scheduler admission record with workspace, brand, due slot, schedule timezone, source job, request id, idempotency key, and fingerprint.
+
+Do not infer either receipt from caller-controlled job fields or mission metadata alone. The receipt must be read from its authoritative durable store and match the canonical mission and task records.
+
+## Mission evidence contract
+
+Before creating a publish decision, the backend must verify all of the following from canonical persisted records:
+1. Mission, workspace, and brand match exactly; mission is in the expected terminal-ready state.
+2. Task manifest is complete and bounded. Exactly one accepted drafting contribution exists for the selected publish item.
+3. A completed Knowledge Base retrieval task belongs to the same mission, workspace, and brand, and is a declared dependency of the drafting task.
+4. KB contribution includes trusted `kdo-kb:` evidence references and source material. Internet research is not an acceptable substitute for the brand Knowledge Base.
+5. Draft content is non-empty, within platform/brand limits, and passes the configured content validators. No question-ended Facebook captions.
+6. Brand is active and publication-enabled. Scheduled triggers additionally pass the brand timezone, due-slot, daily-cap, and minimum-interval checks. Manual triggers still pass publication enablement and all applicable brand limits.
+7. The exact publish parameters are digested and bound into the authorization decision and durable outbox intent.
+
+A failed check creates no publish decision and no external side effect. It produces a durable reason/evidence record for recovery or operator attention, not an approval task.
+
+## Durable handoff and idempotency
+
+The backend handoff must atomically (or via a durable transactional/outbox protocol) persist:
+- mission and trigger receipt identifiers;
+- workspace, brand, platform, and canonical task/evidence references;
+- content digest and exact action parameters;
+- bounded DecisionGate decision id;
+- deterministic idempotency key;
+- outbox state and audit correlation.
+
+A replay with the same mission/item/idempotency key returns the existing handoff. A conflicting payload under the same key is rejected. The worker never mints a missing decision. The provider is invoked only through the canonical Action Kernel/outbox path. Unknown provider outcome transitions to reconciliation/uncertain, not a second publish attempt.
+
+## Required implementation sequence
+
+1. Add a narrowly scoped Director publish-handoff capability distinct from `director:swarm`; update token allowlists, route mapping, live registry grant validation, renewal contract, and tests. Do not widen the existing advisory swarm grant.
+2. Add a mission-specific handoff endpoint that verifies the trusted trigger receipt and mission evidence contract. The endpoint must be idempotent and workspace-bound.
+3. Add the durable decision/outbox adapter that binds the DecisionGate decision to the exact action digest and canonical idempotency key.
+4. Route both manual and scheduled mission completions through the same backend handoff. Remove the editorial-draft review checkpoint from this autonomous path; retain it only as an explicitly separate legacy/manual editorial workflow if still needed.
+5. Add end-to-end tests for both trigger modes, forged/missing receipts, cross-workspace/brand mismatches, incomplete KB evidence, duplicate handoff, changed-content replay, brand limits, worker decision absence, and uncertain provider outcomes.
+6. Deploy only after CI and staging dry-run evidence pass. Do not use a real social post as a test.
+
+## Explicit non-goals
+
+- No global change to `content_publish: single` as a shortcut.
+- No direct provider credentials for agents.
+- No source-label-based auto-authorization.
+- No human approval for routine manual-triggered or scheduled posts.
+- No production permission expansion or live publishing as part of tests.
+- No internet research engine; content topics and source material come from the KDO Knowledge Base.
