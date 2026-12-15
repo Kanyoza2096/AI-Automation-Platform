@@ -1270,10 +1270,21 @@ def create_app(director: Director, *, redis_client=None):
             if not isinstance(plan, Mapping) or not isinstance(plan.get("plan_payload"), Mapping):
                 raise HTTPException(409, "Persisted workspace mission plan is missing or invalid")
             payload = plan["plan_payload"]
+            if (
+                plan.get("plan_id") != workspace_plan_id
+                or plan.get("schema_version") != "kdo.director.workspace-mission-plan.v1"
+                or payload.get("workspace_id") != workspace_id
+                or payload.get("mission_id") != mission_id
+                or not isinstance(plan.get("plan_fingerprint"), str)
+            ):
+                raise HTTPException(409, "Persisted workspace plan identity is invalid")
             task_ids = payload.get("canonical_task_ids")
-            if not isinstance(task_ids, list):
-                task_ids = mission.get("task_ids") or []
-            if not isinstance(task_ids, list):
+            mission_task_ids = mission.get("task_ids") or []
+            if (
+                not isinstance(task_ids, list)
+                or not isinstance(mission_task_ids, list)
+                or task_ids != mission_task_ids
+            ):
                 raise HTTPException(409, "Persisted workspace plan task list is invalid")
             return {
                 "workspace_id": workspace_id,
