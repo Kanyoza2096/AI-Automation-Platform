@@ -678,7 +678,7 @@ class ScheduledMissionProposalProcessor:
                 request_id=str(proposal.get("request_id") or ""),
                 task_dependencies=task_dependencies,
                 candidate_assignments=candidate_assignments,
-                publish_handoff=publish_handoff,
+                **({"publish_handoff": True} if publish_handoff else {}),
                 complexity_score=(
                     float(preview.get("complexity_score"))
                     if isinstance(preview, Mapping)
