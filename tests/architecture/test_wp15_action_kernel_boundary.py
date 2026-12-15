@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import inspect
 
 import pytest
 
@@ -16,6 +17,8 @@ class RecordingExecutor:
     async def execute(self, **kwargs):
         self.calls += 1
         result = kwargs["operation"]()
+        if inspect.isawaitable(result):
+            result = await result
         return {
             "status": "succeeded",
             "execution_id": "execution-wp15",
