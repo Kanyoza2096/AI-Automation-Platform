@@ -144,14 +144,17 @@ def plan_swarm(
     # Cover the mission's earliest dependency-ordered tasks before spending
     # capacity on additional specialists for tasks already covered. Task IDs
     # are opaque identifiers and must never determine execution priority.
-    validated.sort(
+    # Equal-priority candidates keep their caller-provided order so a replay
+    # produces the same roster.
+    validated_with_order = list(enumerate(validated))
+    validated_with_order.sort(
         key=lambda item: (
-            task_order.get(item.task_id, len(task_order)),
-            -item.priority,
-            item.engine_id,
-            item.agent_id,
+            task_order.get(item[1].task_id, len(task_order)),
+            -item[1].priority,
+            item[0],
         )
     )
+    validated = [candidate for _, candidate in validated_with_order]
     coverage_candidates: list[SwarmCandidate] = []
     additional_candidates: list[SwarmCandidate] = []
     covered_tasks: set[str] = set()
@@ -185,12 +188,12 @@ def plan_swarm(
         task_count = per_task.get(candidate.task_id, 0)
         if len(selected) >= target:
             reason = "target_reached"
-        elif len(selected) >= limits.max_parallel_agents:
-            reason = "parallel_cap"
         elif task_count >= limits.max_agents_per_task:
             reason = "per_task_cap"
         elif tokens + candidate.estimated_tokens > limits.max_total_estimated_tokens:
             reason = "token_cap"
+        elif len(selected) >= limits.max_parallel_agents:
+            reason = "parallel_cap"
         else:
             reason = ""
         if reason:
