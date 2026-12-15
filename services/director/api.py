@@ -1371,6 +1371,51 @@ def create_app(director: Director, *, redis_client=None):
                     "read_only": True,
                     "note": "Task state is not proof of a verified business outcome or external publication.",
                 }
+            source_job_state = None
+            source_job_reconciliation = "not_applicable"
+            if isinstance(source_job, Mapping):
+                source_record = await runtime.store.get_source_automation_job(
+                    automation_job_id=source_job["automation_job_id"],
+                    workspace_id=workspace_id,
+                    brand_id=source_job["brand_id"],
+                    idempotency_key=source_job["idempotency_key"],
+                )
+                if not isinstance(source_record, Mapping):
+                    source_job_state = {"status": "unknown", "record_found": False}
+                    source_job_reconciliation = "source_job_record_unknown"
+                else:
+                    job_status = source_record.get("status")
+                    result = source_record.get("result")
+                    result = result if isinstance(result, Mapping) else {}
+                    delegation = result.get("director_delegation")
+                    delegation = delegation if isinstance(delegation, Mapping) else None
+                    post_id = source_record.get("platform_post_id")
+                    source_job_state = {
+                        "status": job_status if isinstance(job_status, str) and job_status else "unknown",
+                        "job_id": source_record.get("job_id"),
+                        "platform_post_id_present": isinstance(post_id, str) and bool(post_id.strip()),
+                        "director_delegation": dict(delegation) if delegation else None,
+                        "updated_at": source_record.get("updated_at"),
+                    }
+                    if job_status == "DELEGATED":
+                        if task_execution and task_execution.get("state") == "tasks_completed":
+                            source_job_reconciliation = "mission_tasks_completed_job_still_delegated"
+                        else:
+                            source_job_reconciliation = "delegated_waiting_for_mission"
+                    elif job_status == "PUBLISHED":
+                        source_job_reconciliation = (
+                            "published_with_post_reference"
+                            if isinstance(post_id, str) and post_id.strip()
+                            else "published_without_post_reference"
+                        )
+                    elif job_status == "FAILED":
+                        source_job_reconciliation = "source_job_failed"
+                    elif job_status == "CANCELLED":
+                        source_job_reconciliation = "source_job_cancelled"
+                    elif isinstance(job_status, str) and job_status:
+                        source_job_reconciliation = "source_job_status_" + job_status.lower()
+                    else:
+                        source_job_reconciliation = "source_job_status_unknown"
             return {
                 "workspace_id": workspace_id,
                 "mission_id": mission_id,
@@ -1381,6 +1426,8 @@ def create_app(director: Director, *, redis_client=None):
                     "updated_at": mission.get("updated_at"),
                 },
                 "task_execution": task_execution,
+                "source_job_state": source_job_state,
+                "source_job_reconciliation": source_job_reconciliation,
                 "record_state": "workspace_plan_recorded",
                 "recorded": True,
                 "plan_kind": "workspace_native",

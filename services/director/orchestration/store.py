@@ -718,6 +718,56 @@ class MissionRuntimeStore:
         row["plan_payload"] = payload
         return row
 
+    async def get_source_automation_job(
+        self,
+        *,
+        automation_job_id: str,
+        workspace_id: str,
+        brand_id: str,
+        idempotency_key: str,
+    ) -> dict[str, Any] | None:
+        """Read one scheduled source job by its complete tenant/slot identity."""
+        identity = {
+            "id": automation_job_id,
+            "workspace_id": workspace_id,
+            "brand_id": brand_id,
+            "idempotency_key": idempotency_key,
+        }
+        if any(not isinstance(value, str) or not value.strip() for value in identity.values()):
+            raise ValueError("source_automation_job_identity_required")
+        query = self._store.supabase.table("automation_jobs").select(
+            "id,job_id,workspace_id,brand_id,idempotency_key,status,platform_post_id,result,updated_at"
+        )
+        for field, value in identity.items():
+            query = query.eq(field, value)
+        response = await self._execute(
+            "read exact scheduled source automation job",
+            lambda: query.limit(1).execute(),
+        )
+        rows = getattr(response, "data", None) or []
+        if not rows:
+            return None
+        row = dict(rows[0])
+        if any(row.get(field) != value for field, value in identity.items()):
+            return None
+        result = row.get("result")
+        if isinstance(result, str):
+            import json
+            try:
+                result = json.loads(result)
+            except (TypeError, ValueError):
+                result = None
+        if not isinstance(result, dict):
+            result = None
+        return {
+            "id": row.get("id"),
+            "job_id": row.get("job_id"),
+            "status": row.get("status"),
+            "platform_post_id": row.get("platform_post_id"),
+            "result": result,
+            "updated_at": row.get("updated_at"),
+        }
+
     async def get_workspace_task(
         self, *, task_id: str, workspace_id: str, mission_id: str
     ) -> dict[str, Any] | None:

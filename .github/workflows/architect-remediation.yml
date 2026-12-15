@@ -63,7 +63,8 @@ jobs:
           python -m pytest -q \
             tests/architecture/test_wp09_command_center_truth.py \
             tests/architecture/test_wp09_observability.py \
-            tests/architecture/test_wp09_scheduled_missions.py
+            tests/architecture/test_wp09_scheduled_missions.py \
+            tests/architecture/test_wp09_source_job_state_projection.py
       - name: Validate scheduled job to Director mission correlation
         run: |
           python -m pytest -q \
