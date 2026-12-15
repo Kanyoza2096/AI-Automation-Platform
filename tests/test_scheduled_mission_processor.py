@@ -41,10 +41,10 @@ def _brand():
 
 def _adapters():
     return [{
-        "engine_id": "content_intelligence",
+        "engine_id": "knowledge_base",
         "scope_type": "workspace",
         "authority": "none",
-        "capabilities": ["research.analyze"],
+        "capabilities": ["knowledge.retrieve_brand_material"],
     }]
 
 
@@ -58,8 +58,8 @@ def _plan(**overrides):
                 "step_id": "research",
                 "title": "Gather supporting evidence",
                 "objective": "Collect evidence relevant to the scheduled objective.",
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
                 "sector": "research",
                 "depends_on": [],
                 "acceptance_criteria": ["Sources are relevant", "Limitations are recorded"],
@@ -70,8 +70,8 @@ def _plan(**overrides):
                 "step_id": "synthesis",
                 "title": "Review the findings",
                 "objective": "Summarise findings and identify gaps.",
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
                 "sector": "research",
                 "depends_on": ["research"],
                 "acceptance_criteria": ["Findings are compared", "Evidence gaps are identified"],
@@ -122,8 +122,8 @@ def test_plan_validator_creates_deterministic_workspace_scoped_proposal_tasks():
     assert tasks[0]["brand_id"] == "brand-a"
     assert tasks[0]["scope_type"] == "workspace"
     assert tasks[0]["allowed_specialists"] == [{
-        "engine_id": "content_intelligence",
-        "capability": "research.analyze",
+        "engine_id": "knowledge_base",
+        "capability": "knowledge.retrieve_brand_material",
     }]
     assert tasks[1]["depends_on"] == [tasks[0]["task_id"]]
     assert summary["task_count"] == 2
@@ -356,8 +356,8 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
                 "step_id": "research",
                 "title": "Gather relevant evidence",
                 "objective": "Gather evidence relevant to the scheduled objective.",
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
                 "sector": "research",
                 "depends_on": [],
                 "acceptance_criteria": ["Sources are relevant"],
