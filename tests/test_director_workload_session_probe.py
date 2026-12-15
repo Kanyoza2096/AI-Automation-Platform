@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import hmac
 import json
 import threading
 import time
@@ -18,8 +19,10 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
     PublicFormat,
 )
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from starlette.datastructures import Headers
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from services.director import workload_identity_api as api_module
 from services.director import workload_session_probe as probe_module
@@ -340,6 +343,275 @@ def test_probe_route_rejects_unregistered_director_identity(monkeypatch, probe_e
     _install_operator(monkeypatch)
     response = TestClient(app).post(PROBE_PATH)
     assert response.status_code == 403
+    assert repository.renewals == []
+
+
+# ── KCPG signed gateway envelope ────────────────────────────────────────────
+
+KCPG_CONTEXT_SECRET = "test-kcpg-context-secret-that-is-long-enough"
+
+
+def _gateway_machine_context(
+    *,
+    workspace="workspace-a",
+    principal_type="machine",
+    auth_method="python_service",
+    species=True,
+):
+    from core.request_context import RequestContext
+
+    return RequestContext(
+        principal_id="kcpg-gateway",
+        workspace_id=workspace,
+        role="species" if species else "viewer",
+        permissions=("read", "write", "admin", "owner", "species") if species else (),
+        species_privileges=species,
+        principal_type=principal_type,
+        auth_method=auth_method,
+    )
+
+
+def _kcpg_envelope(
+    *,
+    workspace="workspace-a",
+    actor="owner-1",
+    role="owner",
+    platform_role="",
+    timestamp_ms=None,
+    request_id="req-probe-1",
+    selected_workspace=None,
+    include_platform_role=True,
+):
+    timestamp = str(int(time.time() * 1000) if timestamp_ms is None else timestamp_ms)
+    parts = [timestamp, request_id, workspace, actor, role]
+    if include_platform_role:
+        parts.append(platform_role)
+    headers = {
+        "authorization": "Bearer kcpg-python-service-token",
+        "X-Workspace-ID": workspace if selected_workspace is None else selected_workspace,
+        "x-kcpg-context-timestamp": timestamp,
+        "x-kcpg-context-request-id": request_id,
+        "x-kcpg-context-workspace-id": workspace,
+        "x-kcpg-context-actor-id": actor,
+        "x-kcpg-context-actor-role": role,
+        "x-kcpg-context-signature": hmac.new(
+            KCPG_CONTEXT_SECRET.encode(), "|".join(parts).encode(), hashlib.sha256
+        ).hexdigest(),
+    }
+    if include_platform_role:
+        headers["x-kcpg-context-platform-role"] = platform_role
+    return headers
+
+
+def _gateway_request(headers, *, context=None):
+    return SimpleNamespace(
+        headers=Headers(headers),
+        state=SimpleNamespace(
+            request_context=context or _gateway_machine_context(),
+            auth_identity=SimpleNamespace(valid=True),
+        ),
+    )
+
+
+async def _resolve_gateway_authority(monkeypatch, headers, *, context=None):
+    monkeypatch.setenv("KCPG_CONTEXT_SIGNING_SECRET", KCPG_CONTEXT_SECRET)
+    from core.security.deps import require_auth_context
+
+    request = _gateway_request(headers, context=context)
+    await require_auth_context(request)
+    return api_module._human_workspace_operator(request)
+
+
+@pytest.mark.parametrize(
+    ("role", "actor", "platform_role"),
+    [
+        ("owner", "owner-1", ""),
+        ("admin", "admin-1", ""),
+        ("viewer", "platform-admin-1", "super_admin"),
+    ],
+)
+async def test_probe_accepts_verified_gateway_owner_admin_or_platform_super_admin(
+    monkeypatch, role, actor, platform_role
+):
+    result = await _resolve_gateway_authority(
+        monkeypatch,
+        _kcpg_envelope(actor=actor, role=role, platform_role=platform_role),
+    )
+    assert result == ("workspace-a", actor)
+
+
+@pytest.mark.parametrize("role", ["owner", "admin"])
+async def test_probe_accepts_legacy_gateway_envelope_without_platform_role_header(
+    monkeypatch, role
+):
+    # KCPG omits the platform-role header for ordinary human workspace actors.
+    result = await _resolve_gateway_authority(
+        monkeypatch,
+        _kcpg_envelope(
+            actor=f"{role}-1", role=role, include_platform_role=False
+        ),
+    )
+    assert result == ("workspace-a", f"{role}-1")
+
+
+@pytest.mark.parametrize("role", ["operator", "viewer"])
+async def test_probe_rejects_verified_gateway_operator_or_member(monkeypatch, role):
+    with pytest.raises(HTTPException) as exc:
+        await _resolve_gateway_authority(
+            monkeypatch, _kcpg_envelope(actor="human-1", role=role)
+        )
+    assert exc.value.status_code == 403
+    assert "owner, admin" in exc.value.detail
+
+
+async def test_probe_rejects_unsigned_gateway_machine_principal(monkeypatch):
+    with pytest.raises(HTTPException) as exc:
+        await _resolve_gateway_authority(
+            monkeypatch,
+            {
+                "authorization": "Bearer kcpg-python-service-token",
+                "X-Workspace-ID": "workspace-a",
+            },
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "A verified human workspace operator is required"
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"principal_type": "agent", "auth_method": "workload_token", "species": False},
+        {"principal_type": "machine", "auth_method": "workspace_token", "species": False},
+    ],
+)
+async def test_probe_rejects_workload_or_machine_principal_even_with_envelope(
+    monkeypatch, context
+):
+    with pytest.raises(HTTPException) as exc:
+        await _resolve_gateway_authority(
+            monkeypatch,
+            _kcpg_envelope(),
+            context=_gateway_machine_context(**context),
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "A verified human workspace operator is required"
+
+
+@pytest.mark.parametrize(
+    ("mutate", "detail"),
+    [
+        (lambda headers: headers.pop("x-kcpg-context-signature"), "incomplete_kcpg_context"),
+        (lambda headers: headers.update({"x-kcpg-context-signature": "0" * 64}), "invalid_kcpg_context_signature"),
+        (lambda headers: headers.update({"x-kcpg-context-actor-role": "owner"}), "invalid_kcpg_context_signature"),
+        (
+            lambda headers: headers.update(
+                {"x-kcpg-context-timestamp": str(int(time.time() * 1000) - 400000)}
+            ),
+            "expired_kcpg_context",
+        ),
+        (lambda headers: headers.update({"x-kcpg-context-actor-role": "root"}), "invalid_kcpg_context_role"),
+    ],
+)
+async def test_probe_rejects_missing_invalid_or_tampered_human_context(
+    monkeypatch, mutate, detail
+):
+    headers = _kcpg_envelope(role="operator")
+    mutate(headers)
+    with pytest.raises(HTTPException) as exc:
+        await _resolve_gateway_authority(monkeypatch, headers)
+    assert exc.value.status_code == 403
+    assert exc.value.detail == detail
+
+
+async def test_probe_workspace_binding_cannot_be_spoofed(monkeypatch):
+    with pytest.raises(HTTPException) as exc:
+        await _resolve_gateway_authority(
+            monkeypatch,
+            _kcpg_envelope(workspace="workspace-a", selected_workspace="workspace-b"),
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "kcpg_context_workspace_mismatch"
+
+
+class _GatewayContextMiddleware(BaseHTTPMiddleware):
+    """Stand in for RequestContextMiddleware's KCPG service binding."""
+
+    async def dispatch(self, request, call_next):
+        request.state.request_context = _gateway_machine_context()
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+
+def _build_gateway_probe_app(monkeypatch, repository, *, calls):
+    monkeypatch.setenv("KCPG_CONTEXT_SIGNING_SECRET", KCPG_CONTEXT_SECRET)
+    app = FastAPI()
+    app.add_middleware(_GatewayContextMiddleware)
+    monkeypatch.setattr(api_module, "_runtime_for_request", lambda _request: {
+        "replay_store": _MemoryReplayStore(),
+        "environment": "production",
+        "public_origin": "https://kdo.example",
+    })
+    monkeypatch.setattr(api_module, "_registry_for_request", lambda _request: repository)
+
+    def _probe(*, workspace_id):
+        calls.append(workspace_id)
+        return {
+            "status": "not_due",
+            "probe": "director_workload_session_renewal",
+            "renewal_attempted": False,
+            "renewal_succeeded": False,
+            "reason": None,
+            "previous_expires_at": None,
+            "new_expires_at": None,
+            "session_reused": False,
+            "session_id_fingerprint": None,
+            "audit": {"confirmed": False},
+            "authority_added": False,
+            "dispatch_triggered": False,
+        }
+
+    monkeypatch.setattr(
+        probe_module, "run_director_workload_session_renewal_probe", _probe
+    )
+    api_module.install_director_workload_identity(app, redis_client=object())
+    return app
+
+
+def test_probe_route_accepts_gateway_envelope_and_never_dispatches(monkeypatch, probe_env):
+    calls: list[str] = []
+
+    def _forbidden(*_args, **_kwargs):
+        raise AssertionError("dispatch must never run from the probe")
+
+    monkeypatch.setattr(
+        DirectorWorkloadClient, "dispatch_mission", _forbidden, raising=True
+    )
+    repository = _Repository(_records(jwk=probe_env["jwk"]))
+    app = _build_gateway_probe_app(monkeypatch, repository, calls=calls)
+
+    response = TestClient(app).post(PROBE_PATH, headers=_kcpg_envelope())
+
+    assert response.status_code == 200, response.text
+    assert response.json()["dispatch_triggered"] is False
+    assert response.json()["authority_added"] is False
+    assert calls == ["workspace-a"]
+    assert repository.renewals == []
+
+
+def test_probe_route_rejects_gateway_operator_envelope_without_running(monkeypatch, probe_env):
+    calls: list[str] = []
+    repository = _Repository(_records(jwk=probe_env["jwk"]))
+    app = _build_gateway_probe_app(monkeypatch, repository, calls=calls)
+
+    response = TestClient(app).post(
+        PROBE_PATH, headers=_kcpg_envelope(actor="operator-1", role="operator")
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "Workspace owner, admin, or verified platform super-admin authority is required"
+    )
+    assert calls == []
     assert repository.renewals == []
 
 
