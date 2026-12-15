@@ -262,11 +262,17 @@ async def dispatch_engine_alert_investigation(
     # The mission identity is derived from the incident fingerprint; the
     # request fingerprint includes the trusted specialist roster.
     request_fingerprint = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-    admitted = await runtime_store.admit_platform_recovery_mission(
+    admitted = await runtime_store.admit_platform_incident_mission(
         idempotency_key=incident["idempotency_key"],
         mission_id=incident["mission_id"],
         request_fingerprint=request_fingerprint,
         correlation_id=incident["correlation_id"],
+        incident={
+            "incident_id": incident["incident_id"],
+            "engine": incident["engine"],
+            "source": incident["source"],
+            "message": incident["message"],
+        },
         tasks=tasks,
     )
     if not isinstance(admitted, dict) or admitted.get("error"):
