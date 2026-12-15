@@ -687,7 +687,7 @@ class MissionRuntimeStore:
             raise ValueError("workspace_mission_plan_identity_required")
         query = (
             self._store.supabase.table("director_workspace_mission_plans")
-            .select("workspace_id,plan_id,plan_fingerprint,plan_payload,schema_version")
+            .select("workspace_id,plan_id,plan_fingerprint,plan_payload,schema_version,objective")
             .eq("workspace_id", workspace_id)
             .eq("plan_id", plan_id)
         )
