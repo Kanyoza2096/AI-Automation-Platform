@@ -115,7 +115,7 @@ def _is_director_session_renewal_transport(request: Request) -> bool:
 
 
 def _is_director_dpop_workload_request(request: Request) -> bool:
-    """Let only exact DPoP swarm routes reach the Director's workload verifier.
+    """Let only exact DPoP advisory lifecycle routes reach the Director verifier.
 
     This bypasses the outer human-token middleware only. The mounted Director
     sub-app still verifies the short-lived token, live workspace grant, scope,
@@ -127,7 +127,7 @@ def _is_director_dpop_workload_request(request: Request) -> bool:
         return False
     path = str(getattr(getattr(request, "url", None), "path", "") or "")
     if not re.fullmatch(
-        r"/director/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave)",
+        r"/director/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize)",
         path,
     ):
         return False

@@ -22,6 +22,7 @@ def _request(*, method="POST", path="/director/missions/mission-a/orchestration/
         "/director/missions/mission-a/orchestration/swarm/assess",
         "/director/missions/mission-a/orchestration/worker-wave",
         "/director/missions/mission_123456789/orchestration/swarm/assess",
+        "/director/missions/mission-a/orchestration/advisory/finalize",
     ],
 )
 def test_exact_director_dpop_swarm_routes_bypass_outer_human_auth(path):
@@ -35,6 +36,8 @@ def test_exact_director_dpop_swarm_routes_bypass_outer_human_auth(path):
         _request(path="/director/missions/mission-a/orchestration/tasks/task-a/execute"),
         _request(path="/director/missions/mission-a/orchestration/worker-waves"),
         _request(path="/director/missions/mission-a/orchestration/swarm/assess/extra"),
+        _request(path="/director/missions/mission-a/orchestration/advisory/finalize/extra"),
+        _request(path="/director/missions/mission-a/orchestration/advisory/finalize/approve"),
         _request(path="/director/missions/a/b/orchestration/swarm/assess"),
         _request(authorization="Bearer header.payload.signature"),
         _request(authorization="DPoP not-a-compact-token"),
