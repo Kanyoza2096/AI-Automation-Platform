@@ -68,7 +68,7 @@ class FakeMissionRuntime:
         return self.health
 
 
-def _build_app(monkeypatch):
+def _build_app(monkeypatch, *, platform_role=None):
     monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
     monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
     monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
@@ -83,6 +83,7 @@ def _build_app(monkeypatch):
             principal_id="trusted-user-123",
             role="owner",
             species_privileges=False,
+            platform_role=platform_role,
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -235,3 +236,107 @@ def test_mission_control_returns_503_when_snapshot_unavailable(monkeypatch):
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Mission control is temporarily unavailable"
+
+
+def test_platform_incident_index_requires_platform_authority_and_uses_admission_ledger(monkeypatch):
+    app, runtime = _build_app(monkeypatch)
+    class Store:
+        async def list_platform_incident_missions(self, *, limit, offset):
+            assert (limit, offset) == (2, 0)
+            return {
+                "incidents": [{"mission_id": "incident-mission-a", "incident_id": "incident-a"}],
+                "limit": limit, "offset": offset, "has_more": False, "next_offset": None,
+                "read_only": True, "execution_authority_granted": False,
+            }
+    runtime.store = Store()
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer valid-user-session"}
+
+    denied = client.get("/platform/incidents?limit=2", headers=headers)
+    assert denied.status_code == 403
+
+    app, runtime = _build_app(monkeypatch, platform_role="super_admin")
+    runtime.store = Store()
+    allowed = TestClient(app).get("/platform/incidents?limit=2", headers=headers)
+    assert allowed.status_code == 200
+    assert allowed.json()["incidents"][0]["mission_id"] == "incident-mission-a"
+    assert allowed.json()["execution_authority_granted"] is False
+
+
+def test_platform_incident_control_projects_only_platform_incident_and_is_read_only(monkeypatch):
+    app, runtime = _build_app(monkeypatch, platform_role="super_admin")
+    runtime.snapshot.state_snapshot.update({
+        "mission_type": "platform_incident_investigation",
+        "incident": {
+            "incident_id": "incident-a",
+            "engine": "synthetic_probe",
+            "source": "kdo_controlled_test",
+            "message": "Controlled test only.",
+        },
+        "task_ids": ["task-incident-a"],
+        "investigation": {"execution_authority": "none", "automatic_remediation_allowed": False},
+        "agents": {
+            "agent-a": {
+                "engine_id": "meta_engine",
+                "role": "platform-health-investigator",
+                "status": "completed",
+                "contribution": {
+                    "status": "completed",
+                    "summary": "Platform snapshot is degraded.",
+                    "findings": ["One engine is degraded."],
+                    "recommendations": ["Inspect the job service."],
+                    "limitations": ["Snapshot only; no independent probe."],
+                    "confidence": 0.6,
+                    "evidence": ["meta_engine:snapshot:one"],
+                    "recorded_at": "2026-12-15T14:49:18Z",
+                },
+            }
+        },
+    })
+    runtime.events = [{
+        "event_id": "event-a",
+        "event_type": "mission.partial",
+        "actor_type": "director",
+        "sequence_number": 8,
+        "created_at": "2026-12-15T14:49:42Z",
+        "payload": {"reason": "Platform is degraded; inspect job service."},
+    }]
+
+    class Store:
+        async def list_events(self, *, mission_id, scope_type, workspace_id, limit):
+            assert (mission_id, scope_type, workspace_id, limit) == (
+                "mission-1", "platform", None, 100
+            )
+            return runtime.events
+
+    runtime.store = Store()
+    response = TestClient(app).get(
+        "/platform/incidents/mission-1/control",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["scope_type"] == "platform"
+    assert payload["mission_type"] == "platform_incident_investigation"
+    assert payload["incident"]["incident_id"] == "incident-a"
+    assert payload["specialists"][0]["summary"] == "Platform snapshot is degraded."
+    assert payload["specialists"][0]["confidence"] == 0.6
+    assert payload["specialists"][0]["limitations"] == ["Snapshot only; no independent probe."]
+    assert payload["specialists"][0]["evidence"] == ["meta_engine:snapshot:one"]
+    assert payload["final_advisory_decision"] == "Platform is degraded; inspect job service."
+    assert payload["investigation"]["execution_authority"] == "none"
+    assert payload["investigation"]["automatic_remediation_allowed"] is False
+    assert payload["execution_authority_granted"] is False
+    assert payload["automatic_retry_permitted"] is False
+
+
+def test_platform_incident_control_hides_non_incident_platform_missions(monkeypatch):
+    app, runtime = _build_app(monkeypatch, platform_role="super_admin")
+    runtime.snapshot.state_snapshot["mission_type"] = "ordinary_platform_mission"
+    runtime.store = SimpleNamespace(list_events=None)
+    response = TestClient(app).get(
+        "/platform/incidents/mission-1/control",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 404
+
