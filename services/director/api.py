@@ -3421,6 +3421,9 @@ def create_app(director: Director, *, redis_client=None):
             snapshot = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
+            await _wp13_hydrate_mission_evidence(
+                runtime, workspace_id=workspace_id, mission_id=mission_id
+            )
             return {
                 "mission_id": mission_id,
                 "workspace_id": workspace_id,
