@@ -4,6 +4,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class CommercePlugin(IndustryPlugin):
+    owner = "kdo.sector.commerce"
     pack_id = "commerce"
     pack_version = "1.1"
     display_name = "Commerce & E-commerce"

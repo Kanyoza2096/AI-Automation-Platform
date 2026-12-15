@@ -594,10 +594,17 @@ class ScheduledMissionProposalProcessor:
                 "estimated_tokens": int(item["estimated_tokens"]),
             })
         try:
-            from services.director_workload_identity_client import DirectorWorkloadClient
-            client = DirectorWorkloadClient.from_environment(workspace_id=workspace_id)
+            from services.director_workload_identity_client import (
+                get_director_workload_session_manager,
+            )
+            manager = get_director_workload_session_manager(workspace_id=workspace_id)
+            # Proactively renew inside the bounded renewal window before the
+            # session expires. The manager also serializes concurrent renewals;
+            # an already-expired session still recovers through the client's
+            # bounded one-time renewal path.
+            await asyncio.to_thread(manager.ensure_session)
             dispatch = await asyncio.to_thread(
-                client.dispatch_mission,
+                manager.client.dispatch_mission,
                 mission_id=mission,
                 task_ids=tasks,
                 correlation_id=str(proposal.get("correlation_id") or ""),
@@ -818,9 +825,24 @@ class ScheduledMissionProposalProcessor:
             "schema_version": PROPOSAL_SCHEMA,
             "proposal_id": proposal_id,
             "request_id": request["request_id"],
+            "request_fingerprint": request["request_fingerprint"],
             "workspace_id": request["workspace_id"],
             "brand_id": request["brand_id"],
             "correlation_id": request["correlation_id"],
+            **({
+                "source_job": {
+                    "source_type": "scheduled_automation_job",
+                    "workspace_id": request["workspace_id"],
+                    "brand_id": request["brand_id"],
+                    "automation_job_id": request["automation_job_id"],
+                    "scheduler_job_id": request["job_id"],
+                    "automation_job_idempotency_key": request["automation_job_idempotency_key"],
+                    "idempotency_key": request["idempotency_key"],
+                    "request_id": request["request_id"],
+                    "correlation_id": request["correlation_id"],
+                    "request_fingerprint": request["request_fingerprint"],
+                }
+            } if request.get("trigger_source") == "scheduled" else {}),
             "trigger_source": str(request.get("trigger_source") or "scheduled"),
             **({"scheduled_slot": dict(request["scheduled_slot"])} if isinstance(request.get("scheduled_slot"), Mapping) else {}),
             "platform": request["platform"],

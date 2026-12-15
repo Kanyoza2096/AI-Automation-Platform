@@ -23,6 +23,7 @@ from services.director.orchestration import (
     EngineContribution,
     MissionOrchestrationRuntime,
     MissionRuntimeStore,
+    WorkspaceAuthorizationGate,
 )
 
 DSN = (os.getenv("KDO_ENGINEERING_TEST_POSTGRES_DSN") or "").strip()
@@ -330,6 +331,9 @@ class _RecordingRegistry:
     def set_execution_guard(self, guard) -> None:
         self.guard = guard
 
+    def set_workspace_authorization(self, guard) -> None:
+        self.workspace_guard = guard
+
     def get(self, engine_id: str):
         if engine_id != self.adapter.engine_id:
             raise LookupError("adapter_not_registered")
@@ -346,15 +350,49 @@ class _RecordingRegistry:
             raise LookupError("adapter_not_registered")
         if self.guard is not None:
             await self.guard(context)
+        if getattr(self, "workspace_guard", None) is not None:
+            await self.workspace_guard(engine_id, context)
         return await self.adapter.invoke(context)
+
+
+class _StaticWorkspacePolicyProvider:
+    async def get_workspace_admission_policy_record(self, workspace_id: str):
+        return {
+            "workspace_id": workspace_id,
+            "policy": {
+                "schema_version": "kdo.director.mission-admission-policy.v1",
+                "enabled": True,
+                "auto_admit_actions": [],
+                "approval_modes": {},
+                "max_estimated_tokens": 12000,
+                "max_tasks": 6,
+                "allowed_specialists": [
+                    {
+                        "engine_id": "wp5-postgres-adapter",
+                        "capability": "research.analyze",
+                    },
+                    {
+                        "engine_id": "wp5-interrupted-adapter",
+                        "capability": "research.analyze",
+                    },
+                ],
+            },
+            "revision": 1,
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
 
 
 def _runtime(adapter: _RecordingReadOnlyAdapter) -> MissionOrchestrationRuntime:
     store = MissionRuntimeStore(_PostgresDirectorStore())
+    registry = _RecordingRegistry(adapter)
     return MissionOrchestrationRuntime(
         store=store,
-        adapters=_RecordingRegistry(adapter),
+        adapters=registry,
         task_state_callback=lambda *_args: None,
+        workspace_authorization=WorkspaceAuthorizationGate(
+            policy_provider=_StaticWorkspacePolicyProvider(),
+            adapters=registry,
+        ),
     )
 
 

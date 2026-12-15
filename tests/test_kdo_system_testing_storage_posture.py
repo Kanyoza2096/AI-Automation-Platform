@@ -36,6 +36,7 @@ def test_environment_factory_marks_default_temp_store_ephemeral(monkeypatch, tmp
             "durable": False,
             "queue_execution_enabled": False,
             "certification_enabled": False,
+            "adapter": "sqlite_local",
             "mode": "ephemeral_read_only",
         }
         diagnostics = engine.run_diagnostics(_operator())

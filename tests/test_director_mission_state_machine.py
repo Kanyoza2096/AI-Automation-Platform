@@ -1,5 +1,9 @@
 import pytest
 
+from services.director.evidence_verification import (
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
 from services.director.orchestration.state_machine import (
     MissionEventCommand,
     MissionRuntimeSnapshot,
@@ -7,6 +11,7 @@ from services.director.orchestration.state_machine import (
     MissionStateMachine,
     MissionTransitionRejected,
 )
+from tests.verification_support import issue_with_authority_key, trusted_authority
 
 
 def _snapshot(*, status="admitted", version=0, state=None):
@@ -246,19 +251,51 @@ def test_mission_requires_operator_approval_and_verification_before_completion()
             },
         ))
 
+    evidence_refs = ("evidence-a",)
+    record = build_verification_record(
+        verification_id="verification-record-1",
+        workspace_id="workspace-state-test",
+        mission_id="mission-state-test",
+        task_id="task-a",
+        verifier_id="independent-reviewer",
+        producer_id="content_intelligence",
+        method="independent_review",
+        independent=True,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        result="PASS",
+        reason="Independent review passed.",
+    )
+    authority, _, _ = trusted_authority("independent-reviewer")
+    record = issue_with_authority_key(authority, record)
+    verification_payload = {
+        "verification_ref": "verification-1",
+        "verification_provenance": "independent_verifier",
+        "verification_attested_by": "operator-1",
+        "verification_verifier_id": record.verifier_id,
+        "verification_producer_id": record.producer_id,
+        "verification_independent": True,
+        "verification_record": record.to_dict(),
+    }
+    with pytest.raises(
+        MissionTransitionRejected, match="task_verification_authority_unavailable"
+    ):
+        machine.prepare(current, _command(
+            "task.verified", actor_type="operator", actor_id="operator-1",
+            task_id="task-a", payload=verification_payload,
+        ))
+
+    machine.verification_authority = authority
     current = _advance(machine, current, _command(
         "task.verified", actor_type="operator", actor_id="operator-1", task_id="task-a",
-        payload={
-            "verification_ref": "verification-1",
-            "verification_provenance": "operator_attested",
-            "verification_attested_by": "operator-1",
-        },
+        payload=verification_payload,
     ))
     assert current.state_snapshot["task_status"]["task-a"] == "verified"
     verified_result = current.state_snapshot["task_results"]["task-a"]
-    assert verified_result["verification_provenance"] == "operator_attested"
+    assert verified_result["verification_provenance"] == "independent_verifier"
     assert verified_result["verification_ref"] == "verification-1"
     assert verified_result["verification_attested_by"] == "operator-1"
+    assert verified_result["verification_verifier_id"] == "independent-reviewer"
     assert verified_result["summary"] == "Research completed"
 
     current = _advance(machine, current, _command("mission.completed"))

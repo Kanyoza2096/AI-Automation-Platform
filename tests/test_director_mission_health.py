@@ -2,6 +2,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from services.director.evidence_verification import (
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
 from services.director.orchestration.mission_health import (
     DEGRADED,
     FAILED,
@@ -155,11 +159,34 @@ def verified_events(snap):
                 )
             )
         if status == "verified":
+            evidence_refs = (f"evidence-{task_id}",)
+            record = build_verification_record(
+                verification_id=f"verification-record-{task_id}",
+                workspace_id=snap.workspace_id or "platform",
+                mission_id=snap.mission_id,
+                task_id=task_id,
+                verifier_id="independent-reviewer",
+                producer_id="engine-a",
+                method="independent_review",
+                independent=True,
+                evidence_refs=evidence_refs,
+                checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+                result="PASS",
+                reason="Independent review passed.",
+            )
             lifecycle.append(
                 event(
                     "task.verified",
                     "verified",
-                    payload={"verification_ref": f"director-verification-{task_id}"},
+                    payload={
+                        "verification_ref": f"director-verification-{task_id}",
+                        "verification_provenance": "independent_verifier",
+                        "verification_attested_by": "director",
+                        "verification_verifier_id": record.verifier_id,
+                        "verification_producer_id": record.producer_id,
+                        "verification_independent": True,
+                        "verification_record": record.to_dict(),
+                    },
                 )
             )
         elif status == "failed":

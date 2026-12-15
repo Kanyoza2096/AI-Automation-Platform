@@ -1449,11 +1449,13 @@ class BrandScheduler:
                         job_id=f"dlq_check_{entry.get('id')}",
                         source="dead_letter_retry",
                     )
-                    if slot_signal == "SLOT_TERMINAL":
+                    if slot_signal in {"SLOT_TERMINAL", "SLOT_DELEGATED"}:
                         self._dead_letter_queue.ack(entry)
                         logger.info(
-                            "[%s] Dead letter entry %s resolved by terminal slot; acked",
-                            self.brand.name, entry.get("id"),
+                            "[%s] Dead letter entry %s resolved by %s slot; acked",
+                            self.brand.name,
+                            entry.get("id"),
+                            "Director handoff" if slot_signal == "SLOT_DELEGATED" else "terminal",
                         )
                         continue
                     if slot_signal == "STALE_HELD":
@@ -1493,11 +1495,14 @@ class BrandScheduler:
                 self._dead_letter_queue.reschedule(entry, str(e))
 
     def _process_queued_automation_jobs(self, limit: int = 50) -> int:
-        """Drain due, brand-scoped scheduled jobs returned to QUEUED.
+        """Archive abandoned QUEUED scheduled jobs; never replay a workflow.
 
-        The database retry cascade only changes lifecycle state; it does not
-        execute jobs. This consumer re-enters the existing idempotent workflow
-        path so a queued slot is resumed rather than abandoned after its hour.
+        A QUEUED scheduled job that never started has no persisted step
+        checkpoint, so executing it would replay the pipeline from scratch.
+        This consumer therefore applies only the established recovery-archive
+        policy: archive and remove a zero-attempt, never-started, aged job when
+        no durable dispatch evidence exists, and hold otherwise. Returns the
+        number of rows archived.
         """
         if not self._job_service:
             return 0
@@ -1538,7 +1543,7 @@ class BrandScheduler:
             return value.astimezone(timezone.utc)
 
         candidates = sorted(queued_jobs or [], key=_queue_order)
-        accepted = 0
+        archived_count = 0
 
         for job in candidates:
             try:
@@ -1589,25 +1594,35 @@ class BrandScheduler:
                     continue
 
                 logger.info(
-                    "[%s] Resuming overdue queued job %s for slot %s %02d:00 UTC",
+                    "[%s] Checking overdue queued job %s for slot %s %02d:00 UTC",
                     self.brand.name,
                     getattr(job, "job_id", "?"),
                     slot_date.isoformat(),
                     slot_hour,
                 )
-                if self._trigger_workflow(
-                    source="queued_retry",
-                    today=slot_date,
-                    hour=slot_hour,
-                ):
-                    accepted += 1
+                archived = _job_call(
+                    self._job_service,
+                    "archive_abandoned_unstarted_job",
+                    job_id=str(getattr(job, "job_id", "") or ""),
+                    brand_id=str(self.brand.id),
+                    workspace_id=workspace_id,
+                    idempotency_key=key,
+                    expected_status=JobStatus.QUEUED,
+                )
+                if archived:
+                    archived_count += 1
+                else:
+                    logger.warning(
+                        "[%s] Queued job %s held for reconciliation; not executed",
+                        self.brand.name, getattr(job, "job_id", "?"),
+                    )
             except Exception as exc:
                 logger.error(
-                    "[%s] Queued job processing failed for %s: %s",
+                    "[%s] Queued job cleanup failed for %s: %s",
                     self.brand.name, getattr(job, "job_id", "?"), exc,
                 )
 
-        return accepted
+        return archived_count
 
     def _process_queued_manual_jobs(self, limit: int = 25) -> int:
         """Execute persisted manual jobs outside the HTTP request lifecycle."""
@@ -1809,6 +1824,10 @@ class BrandScheduler:
           (None, "SLOT_TERMINAL")  — slot has already resolved to a
                                      terminal state; caller should ack
                                      any DLQ entry that pointed here
+          (None, "CREATED_HELD")   — abandoned CREATED row could not be
+                                     archived safely; hold for review
+          (None, "QUEUED_HELD")    — QUEUED row is never re-executed here;
+                                     the queued-job drain archives it
 
         v4.6 — TERMINAL SLOT SIGNAL:
           PUBLISHED and FAILED are terminal. Reusing a PUBLISHED job
@@ -1870,42 +1889,48 @@ class BrandScheduler:
                 return None, None
 
             if existing.status == JobStatus.QUEUED:
+                # A queued scheduled job has no persisted step checkpoint, so
+                # running it would replay the workflow from scratch. Hold the
+                # slot; the queued-job drain archives it under the recovery
+                # archive policy instead of executing it.
+                logger.warning(
+                    "[%s] job=%s — QUEUED slot held for archive; not executing",
+                    self.brand.name, job_id,
+                )
+                return None, "QUEUED_HELD"
+
+            if existing.status == JobStatus.DELEGATED:
                 logger.info(
-                    "[%s] job=%s — reusing QUEUED job %s",
+                    "[%s] job=%s — slot already handed to Director as job %s",
                     self.brand.name, job_id, existing.id,
                 )
-                return existing, idempotency_key
+                return None, "SLOT_DELEGATED"
 
             if existing.status == JobStatus.CREATED:
-                recover_created = getattr(
+                archive_created = getattr(
                     self._job_service,
-                    "recover_unstarted_created_scheduled_job",
+                    "archive_abandoned_unstarted_job",
                     None,
                 )
-                if source == "scheduled" and callable(recover_created):
-                    recovered_job = _job_call(
+                if source == "scheduled" and callable(archive_created):
+                    archived = _job_call(
                         self._job_service,
-                        "recover_unstarted_created_scheduled_job",
+                        "archive_abandoned_unstarted_job",
                         job_id=str(getattr(existing, "job_id", "") or ""),
                         brand_id=str(brand_id),
                         workspace_id=str(workspace_id),
                         idempotency_key=idempotency_key,
+                        expected_status=JobStatus.CREATED,
                     )
-                    if (
-                        recovered_job
-                        and getattr(recovered_job, "status", None) == JobStatus.QUEUED
-                        and str(getattr(recovered_job, "job_id", "")) == str(getattr(existing, "job_id", ""))
-                        and str(getattr(recovered_job, "brand_id", "")) == str(brand_id)
-                        and str(getattr(recovered_job, "workspace_id", "")) == str(workspace_id)
-                        and str(getattr(recovered_job, "idempotency_key", "")) == idempotency_key
-                    ):
+                    if archived:
                         logger.warning(
-                            "[%s] job=%s — evidence-gated abandoned CREATED job requeued as the same slot",
+                            "[%s] job=%s — abandoned CREATED job archived as a "
+                            "terminal slot; no workflow executed",
                             self.brand.name, job_id,
                         )
-                        return recovered_job, idempotency_key
+                        return None, "SLOT_TERMINAL"
                 logger.warning(
-                    "[%s] job=%s — CREATED slot held; no safe recovery proof or recovery race lost",
+                    "[%s] job=%s — CREATED slot held; no safe terminal proof or archive race lost",
                     self.brand.name, job_id,
                 )
                 return None, "CREATED_HELD"
@@ -1996,8 +2021,68 @@ class BrandScheduler:
             "workspace_id": workspace_id,
         }
 
-    def _execute_workflow(self, workflow, wf_kwargs: dict):
-        """Run the workflow with an optional async history store.
+    def _build_workflow_checkpoint(
+        self,
+        *,
+        workflow,
+        automation_job,
+        job_id: str,
+        idempotency_key: Optional[str],
+        wf_kwargs: dict,
+    ):
+        """Build an opt-in checkpoint coordinator for this job.
+
+        Checkpointing is intentionally disabled unless the operator enables
+        it. When enabled, a failure to construct the durable store is a hold,
+        never a silent fallback to step 1.
+        """
+        enabled = os.getenv(
+            "KDO_WORKFLOW_CHECKPOINTS_ENABLED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        if not enabled or automation_job is None:
+            return None
+
+        from services.workflow_checkpoint_store import (
+            build_workflow_checkpoint_store,
+        )
+        from workflows.checkpointing import (
+            WorkflowCheckpointCoordinator,
+            WorkflowCheckpointHold,
+        )
+
+        try:
+            store = build_workflow_checkpoint_store()
+            return WorkflowCheckpointCoordinator(
+                store=store,
+                workflow_name=getattr(workflow, "name", ""),
+                steps=list(getattr(workflow, "steps", []) or []),
+                automation_job_id=str(getattr(automation_job, "job_id", "") or job_id),
+                automation_job_pk=getattr(automation_job, "id", None),
+                workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
+                brand_id=str(getattr(self.brand, "id", "") or ""),
+                execution_id=str(wf_kwargs.get("correlation_id") or job_id),
+                idempotency_key=idempotency_key,
+                prior_attempt_count=int(
+                    getattr(automation_job, "attempt_count", 0) or 0
+                ),
+                resume=bool(int(getattr(automation_job, "attempt_count", 0) or 0)),
+            )
+        except Exception as exc:
+            from core.redaction import sanitize_error_message
+
+            logger.warning(
+                "[%s] Workflow checkpoint setup failed: %s",
+                self.brand.name,
+                sanitize_error_message(exc, max_len=500),
+            )
+            raise WorkflowCheckpointHold(
+                "Workflow checkpointing is enabled but unavailable "
+                "(checkpoint_store_unavailable)",
+                code="checkpoint_store_unavailable",
+            ) from exc
+
+    def _execute_workflow(self, workflow, wf_kwargs: dict, checkpoint=None):
+        """Run the workflow with an optional async history store and checkpoint.
 
         v4.6 — RE-INDENTED: this method body was previously de-dented
         to module scope, which raised IndentationError and prevented
@@ -2018,6 +2103,7 @@ class BrandScheduler:
         maybe = workflow.execute_async(
             initial_context=wf_kwargs,
             workflow_history=workflow_history,
+            checkpoint=checkpoint,
         )
         return _run_awaitable_sync(maybe)
 
@@ -2224,7 +2310,10 @@ class BrandScheduler:
                     )
                     if automation_job is None and idempotency_key is None:
                         return False
-                    if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD", "CREATED_HELD"}:
+                    if automation_job is None and idempotency_key in {
+                        "SLOT_TERMINAL", "SLOT_DELEGATED", "STALE_HELD", "CREATED_HELD",
+                        "QUEUED_HELD",
+                    }:
                         return False
                     delegation_enabled = _director_delegation_enabled_for_brand(
                         getattr(self.brand, "id", None)
@@ -2273,6 +2362,35 @@ class BrandScheduler:
                             logger.error(
                                 "[%s] Scheduled Director request was not durably acknowledged; slot remains retryable",
                                 self.brand.name,
+                            )
+                            return False
+
+                        # The durable event is the handoff receipt. Move the
+                        # source job out of QUEUED only after that receipt exists,
+                        # so the one-minute queue sweeper cannot emit it forever.
+                        # The inbox's workspace/idempotency uniqueness remains the
+                        # retry/crash-window defence if this state write fails.
+                        try:
+                            job_result = dict(getattr(automation_job, "result", None) or {})
+                            job_result["director_delegation"] = {
+                                "status": "received",
+                                "request_id": request["request_id"],
+                                "correlation_id": request["correlation_id"],
+                                "idempotency_key": request["idempotency_key"],
+                            }
+                            automation_job.result = job_result
+                            automation_job = _job_call(
+                                self._job_service,
+                                "transition",
+                                automation_job,
+                                JobStatus.DELEGATED,
+                            )
+                        except Exception as transition_error:
+                            logger.error(
+                                "[%s] Director request %s was persisted but job handoff state could not be saved: %s",
+                                self.brand.name,
+                                request["request_id"],
+                                transition_error,
                             )
                             return False
 
@@ -2379,7 +2497,15 @@ class BrandScheduler:
                     )
 
             wf_kwargs["_mark_job_published_early"] = _mark_job_published_early
-            result = self._execute_workflow(workflow, wf_kwargs)
+
+            checkpoint = self._build_workflow_checkpoint(
+                workflow=workflow,
+                automation_job=automation_job,
+                job_id=job_id,
+                idempotency_key=idempotency_key,
+                wf_kwargs=wf_kwargs,
+            )
+            result = self._execute_workflow(workflow, wf_kwargs, checkpoint=checkpoint)
 
             # The provider-facing workflow has returned: no external publish
             # operation remains inside this scheduler critical section. Release
@@ -2605,6 +2731,39 @@ class BrandScheduler:
                 return False
 
         except Exception as e:
+            from workflows.checkpointing import WorkflowCheckpointHold
+
+            if isinstance(e, WorkflowCheckpointHold):
+                duration_ms = (time.monotonic() - publish_started) * 1000
+                hold_reason = getattr(e, "reason", str(e))
+                hold_code = getattr(e, "code", "workflow_checkpoint_hold")
+                if automation_job and self._job_service:
+                    try:
+                        _job_call(
+                            self._job_service,
+                            "hold_for_reconciliation",
+                            automation_job,
+                            error=hold_reason,
+                            error_code="CHECKPOINT_HOLD",
+                        )
+                    except Exception as hold_error:
+                        logger.error(
+                            "[%s] job=%s — could not persist checkpoint hold: %s",
+                            self.brand.name, job_id, hold_error,
+                        )
+                self._posts_failed += 1
+                self._metrics.record_publish_failure(duration_ms)
+                self._pipeline_status = {
+                    "status": "held", "current_step": "checkpoint_reconciliation",
+                    "progress": 0, "topic": "", "platforms": [], "job_id": job_id,
+                }
+                logger.error(
+                    "[%s] job=%s CHECKPOINT HOLD — code=%s reason=%s",
+                    self.brand.name, job_id, hold_code, hold_reason,
+                )
+                _release_publish_resources()
+                return False
+
             duration_ms = (time.monotonic() - publish_started) * 1000
             provider_outage = _is_ai_provider_outage({
                 "failed_steps": [{"step": "ai_generation", "error": str(e)}],

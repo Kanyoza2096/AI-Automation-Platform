@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class HealthcarePlugin(IndustryPlugin):
+    owner = "kdo.sector.healthcare"
     pack_id = "healthcare"
     pack_version = "1.1"
     display_name = "Healthcare Administration & Hospital Operations"

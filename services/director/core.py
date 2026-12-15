@@ -456,6 +456,15 @@ def auto_discover_engines(director: "Director", container) -> int:
             )
             report["plugin_observers"].append(str(name))
             discovered += 1
+        # Read only static metadata from the already-materialised trusted
+        # objects. Never call get_manifest()/get_commands()/get_webhooks() or
+        # import plugin modules from the reconciliation path. The provider
+        # re-reads the same static metadata so a materialised plugin added after
+        # boot is reconciled without executing plugin code.
+        director._sector_manifest_provider = lambda: _read_sector_manifests(
+            getattr(container, "industry_plugins", {}) or {}
+        )
+        director._sector_manifests = _read_sector_manifests(plugins)
 
     report["discovered_count"] = discovered
     report["missing_export_count"] = len(report["missing_exports"])
@@ -468,6 +477,56 @@ def auto_discover_engines(director: "Director", container) -> int:
         discovered, report["missing_export_count"], report["unsupported_export_count"], report["import_failure_count"], report["factory_failure_count"],
     )
     return discovered
+
+
+def _read_sector_manifests(plugins: Dict[str, Any]) -> Dict[str, Any]:
+    """Read static metadata from already-materialised plugin objects.
+
+    This never calls ``get_manifest()``, ``get_commands()`` or
+    ``get_webhooks()``. It uses ``inspect.getattr_static`` so descriptors and
+    properties are not invoked either. A plugin whose static metadata is
+    missing is left for validation to classify honestly.
+    """
+    from plugins.industries.base import SectorPackManifest
+
+    manifests: Dict[str, Any] = {}
+    if not isinstance(plugins, dict):
+        return manifests
+
+    def _static(plugin: Any, attribute: str, default: Any = None) -> Any:
+        try:
+            return inspect.getattr_static(plugin, attribute, default)
+        except Exception:
+            return default
+
+    def _tuple(value: Any) -> tuple[str, ...]:
+        if isinstance(value, str):
+            return (value,)
+        try:
+            return tuple(str(item) for item in value)
+        except TypeError:
+            return ()
+
+    for name, plugin in plugins.items():
+        if plugin is None:
+            continue
+        pack_id = _static(plugin, "pack_id", "") or str(name)
+        version = _static(plugin, "pack_version", None) or _static(plugin, "version", None)
+        display_name = _static(plugin, "display_name", "") or ""
+        owner = _static(plugin, "owner", "") or ""
+        manifests[str(name)] = SectorPackManifest(
+            pack_id=str(pack_id),
+            version=str(version) if version is not None else "",
+            display_name=str(display_name),
+            owner=str(owner),
+            capabilities=_tuple(_static(plugin, "capabilities", ())),
+            resources=_tuple(_static(plugin, "resources", ())),
+            policies=_tuple(_static(plugin, "policies", ())),
+            workflows=_tuple(_static(plugin, "workflows", ())),
+            events=_tuple(_static(plugin, "events", ())),
+            external_actions=_tuple(_static(plugin, "external_actions", ())),
+        )
+    return manifests
 
 
 def _infer_plugin_sector(name: str) -> Sector:
@@ -492,13 +551,18 @@ class Director:
     MAX_TASKS = 1000
     MAX_CONCURRENT_EXECUTIONS = 5
     DETECTOR_INTERVAL_SECONDS = 6 * 3600
+    CAPABILITY_REGISTRY_MAX_AGE_SECONDS = 300
+    # Must stay below the evidence max age so a reconciled snapshot cannot be
+    # older than the freshness window while still being presented as live.
+    CAPABILITY_REGISTRY_RECONCILE_INTERVAL_SECONDS = 240
+    CAPABILITY_REGISTRY_MIN_REFRESH_INTERVAL_SECONDS = 30
     PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS = 60
     WORKSPACE_SUPERVISION_MAX_WORKSPACES = 500
     WORKSPACE_SUPERVISION_BATCH_SIZE = 5
     WORKSPACE_COGNITION_BATCH_SIZE = 5
     WORKSPACE_COGNITION_CYCLE_WINDOW_SECONDS = 60
 
-    def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
+    def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None, capability_discovery_roots=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
         self.execution_router = GovernedExecutionRouter()
         self.admission_authority = AdmissionAuthority()
@@ -542,6 +606,15 @@ class Director:
         self.capabilities: Dict[str, Capability] = {}
         self.capability_binding_report: Dict[str, str] = {}
         self.capability_binding_at: Optional[str] = None
+        self._sector_manifests: Dict[str, Any] = {}
+        self._capability_registry_snapshot: Optional[dict] = None
+        self._capability_registry_diff: Optional[dict] = None
+        self._capability_registry_last_attempt_monotonic: float = 0.0
+        self._capability_registry_reconcile_status: str = "not_run"
+        self._capability_registry_reconcile_error: Optional[str] = None
+        self._capability_discovery_roots = (
+            tuple(capability_discovery_roots) if capability_discovery_roots else ()
+        )
         self._authority_fence = None
         self.tasks: Dict[str, Task] = {}
         self.goals: Dict[str, Goal] = {}
@@ -1342,6 +1415,10 @@ class Director:
     async def _main_loop(self) -> None:
         last_minute = None
         while self.running:
+            # Discovery must not be permanently suppressed by the observation
+            # circuit breaker: reconcile before the breaker can skip the loop.
+            # This is read-only and bounded by monotonic time, not cycle count.
+            self._maybe_reconcile_capability_registry()
             if self._observation_circuit_open:
                 if time.monotonic() > self._observation_circuit_reset_time:
                     self._observation_circuit_open = False
@@ -5328,6 +5405,250 @@ class Director:
             "read_only": True,
             "grants_execution_authority": False,
         }
+
+    def capability_registry(self) -> dict:
+        """Project the read-only capability registry from existing sources.
+
+        This is a projection, not a store: it derives the inventory on every
+        call from canonical sources plus safe declarative manifests. It never
+        imports plugin modules, calls plugin methods, grants authority or treats
+        static wiring as runtime health.
+        """
+        from .capability_registry import build_capability_registry
+        from .discovery import default_manifest_roots, discover_manifests
+        from core.engine_topology import (
+            CANONICAL_ENGINE_CAPABILITIES,
+            CANONICAL_ENGINE_DEPENDENCIES,
+        )
+
+        sector_manifests = getattr(self, "_sector_manifests", {}) or {}
+        limitations: list[str] = []
+        provider = getattr(self, "_sector_manifest_provider", None)
+        if callable(provider):
+            try:
+                sector_manifests = provider() or sector_manifests
+            except Exception as exc:
+                limitations.append(
+                    "sector_manifest_provider_failed:" + sanitize_error_message(exc)
+                )
+        extra_roots = getattr(self, "_capability_discovery_roots", ()) or ()
+        discovery_roots = (
+            tuple(default_manifest_roots()) + tuple(extra_roots) if extra_roots else None
+        )
+        discovery = discover_manifests(discovery_roots)
+        limitations.extend(discovery.limitations)
+
+        connector_catalog: tuple[Any, ...] = ()
+        try:
+            from services.vnext_connector_fabric_read_model import (
+                connector_fabric_catalog,
+            )
+
+            connector_catalog = connector_fabric_catalog()
+        except Exception as exc:
+            limitations.append(
+                "connector_catalog_unavailable:" + sanitize_error_message(exc)
+            )
+
+        action_ids: list[str] = []
+        action_contract_lookup = None
+        try:
+            from services.action_kernel import build_default_action_kernel
+
+            kernel = build_default_action_kernel(db=None, allow_in_memory=True)
+            action_ids = list(kernel.registered_action_types())
+            action_contract_lookup = kernel.get_contract_metadata
+        except Exception as exc:
+            limitations.append(
+                "action_kernel_unavailable:" + sanitize_error_message(exc)
+            )
+
+        scanned_roots = list(discovery.scanned_roots)
+        if not scanned_roots:
+            scanned_roots = [str(path) for path in (discovery_roots or default_manifest_roots())]
+
+        return build_capability_registry(
+            engine_topology=CANONICAL_ENGINE_DEPENDENCIES,
+            engine_registry=ENGINE_REGISTRY,
+            engine_capabilities=CANONICAL_ENGINE_CAPABILITIES,
+            sector_manifests=sector_manifests,
+            capability_catalog=self.capability_catalog(),
+            connector_catalog=connector_catalog,
+            action_ids=action_ids,
+            action_contract_lookup=action_contract_lookup,
+            discovered_manifests=discovery.manifests,
+            discovery_limitations=limitations,
+            discovery_roots=scanned_roots,
+            observations=self.observations,
+            max_age_seconds=self.CAPABILITY_REGISTRY_MAX_AGE_SECONDS,
+        )
+
+    def _capability_registry_age_seconds(self, snapshot: Optional[dict]) -> Optional[int]:
+        generated = snapshot.get("generated_at") if isinstance(snapshot, dict) else None
+        if not generated:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(generated).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return max(0, int((datetime.now(timezone.utc) - parsed).total_seconds()))
+
+    def _record_capability_registry_failure(self, exc: Exception) -> dict:
+        """Record an explicit failed/stale snapshot instead of pretending old data is fresh."""
+        from .capability_registry import SCHEMA, diff_registries
+
+        error = sanitize_error_message(exc)
+        previous = getattr(self, "_capability_registry_snapshot", None)
+        snapshot: dict[str, Any] = dict(previous) if isinstance(previous, dict) else {}
+        snapshot.update(
+            {
+                "schema": SCHEMA,
+                "generated_at": iso(now()) or datetime.now(timezone.utc).isoformat(),
+                "reconcile_status": "failed",
+                "reconcile_error": error,
+                "snapshot_stale": True,
+                "snapshot_fresh": False,
+                "read_only": True,
+                "execution_authority_granted": False,
+                "can_execute": False,
+            }
+        )
+        snapshot.setdefault("fingerprint", "")
+        for group in ("engines", "sectors", "capabilities", "connectors", "actions"):
+            snapshot.setdefault(group, {})
+        snapshot.setdefault(
+            "counts",
+            {"total": 0, "by_truth": {}, "by_trust": {}, **{group: 0 for group in (
+                "engines", "sectors", "capabilities", "connectors", "actions"
+            )}},
+        )
+        snapshot.setdefault(
+            "discovery",
+            {
+                "mode": "reconcile_failed",
+                "limitations": [error],
+                "read_only": True,
+                "imports_executed": False,
+            },
+        )
+        for group in ("engines", "sectors", "capabilities", "connectors", "actions"):
+            entries = snapshot.get(group)
+            if not isinstance(entries, dict):
+                continue
+            for entry in entries.values():
+                if isinstance(entry, dict):
+                    entry["truth"] = "UNKNOWN"
+                    entry["reason"] = "reconcile_failed"
+                    entry["age_seconds"] = None
+        self._capability_registry_snapshot = snapshot
+        self._capability_registry_reconcile_status = "failed"
+        self._capability_registry_reconcile_error = error
+        diff = diff_registries(previous, snapshot)
+        self._capability_registry_diff = diff
+        log.warning("Director: capability registry reconcile failed: %s", error)
+        return diff
+
+    def reconcile_capability_registry(self) -> dict:
+        """Refresh the registry snapshot and report added/removed/updated ids.
+
+        Read-only: it stores the latest snapshot and diff for inspection but
+        never mutates capabilities, permissions or execution state. A failure
+        records an explicit failed/stale snapshot rather than returning old
+        entries as fresh.
+        """
+        from .capability_registry import diff_registries
+
+        self._capability_registry_last_attempt_monotonic = time.monotonic()
+        try:
+            snapshot = self.capability_registry()
+        except Exception as exc:
+            return self._record_capability_registry_failure(exc)
+
+        snapshot["reconcile_status"] = "ok"
+        snapshot["reconcile_error"] = None
+        snapshot["reconciled_at"] = snapshot.get("generated_at")
+        snapshot["snapshot_stale"] = False
+        previous = getattr(self, "_capability_registry_snapshot", None)
+        diff = diff_registries(previous, snapshot)
+        self._capability_registry_snapshot = snapshot
+        self._capability_registry_diff = diff
+        self._capability_registry_reconcile_status = "ok"
+        self._capability_registry_reconcile_error = None
+        if diff.get("changed"):
+            log.info(
+                "Director: capability registry changed (fp=%s) added=%s removed=%s updated=%s",
+                snapshot.get("fingerprint", "")[:12],
+                diff.get("added"), diff.get("removed"), diff.get("updated"),
+            )
+        return diff
+
+    def _maybe_reconcile_capability_registry(self, *, force: bool = False) -> Optional[dict]:
+        """Reconcile on a monotonic time cadence, independent of loop count.
+
+        This runs before the observation circuit breaker so discovery is never
+        permanently suppressed. A failed reconcile retries sooner than the
+        normal interval, but never in a tight loop.
+        """
+        snapshot = getattr(self, "_capability_registry_snapshot", None)
+        last_attempt = getattr(self, "_capability_registry_last_attempt_monotonic", 0.0)
+        elapsed = time.monotonic() - last_attempt
+        interval = self.CAPABILITY_REGISTRY_RECONCILE_INTERVAL_SECONDS
+        if self._capability_registry_reconcile_status == "failed":
+            interval = self.CAPABILITY_REGISTRY_MIN_REFRESH_INTERVAL_SECONDS
+        if not force and isinstance(snapshot, dict) and elapsed < interval:
+            return None
+        return self.reconcile_capability_registry()
+
+    def capability_registry_snapshot(self, *, refresh_if_stale: bool = True) -> dict:
+        """Return a snapshot with explicit freshness metadata.
+
+        Reconciles on first use. If the cached snapshot is stale (or the last
+        reconcile failed), a bounded best-effort refresh is attempted. The
+        returned payload always reports ``snapshot_generated_at``,
+        ``snapshot_age_seconds``, ``snapshot_fresh`` and ``reconcile_status``;
+        callers must not treat a cached snapshot as live without checking them.
+        """
+        snapshot = getattr(self, "_capability_registry_snapshot", None)
+        if not isinstance(snapshot, dict):
+            self.reconcile_capability_registry()
+            snapshot = getattr(self, "_capability_registry_snapshot", {}) or {}
+        else:
+            age = self._capability_registry_age_seconds(snapshot)
+            stale = (
+                age is None
+                or age > self.CAPABILITY_REGISTRY_MAX_AGE_SECONDS
+                or self._capability_registry_reconcile_status != "ok"
+            )
+            last_attempt = getattr(self, "_capability_registry_last_attempt_monotonic", 0.0)
+            if (
+                refresh_if_stale
+                and stale
+                and (time.monotonic() - last_attempt)
+                >= self.CAPABILITY_REGISTRY_MIN_REFRESH_INTERVAL_SECONDS
+            ):
+                self.reconcile_capability_registry()
+                snapshot = getattr(self, "_capability_registry_snapshot", {}) or {}
+
+        result = dict(snapshot)
+        age = self._capability_registry_age_seconds(result)
+        status = self._capability_registry_reconcile_status
+        fresh = (
+            status == "ok"
+            and age is not None
+            and age <= self.CAPABILITY_REGISTRY_MAX_AGE_SECONDS
+        )
+        result.update(
+            {
+                "snapshot_generated_at": result.get("generated_at"),
+                "snapshot_age_seconds": age,
+                "snapshot_fresh": fresh,
+                "reconcile_status": status,
+                "reconcile_error": self._capability_registry_reconcile_error,
+            }
+        )
+        return result
 
     def strategic_context(self, max_age_seconds: int = 300, max_tasks: int = 100) -> dict:
         """Build a bounded, read-only platform context for strategic planning.

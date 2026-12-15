@@ -95,6 +95,9 @@ class WorkloadGrant:
     agent_status: str
     session_status: str
     granted_scopes: frozenset[str]
+    # Registry session expiry used only for client-side proactive renewal
+    # scheduling. It never affects token scope or authority.
+    session_expires_at: Any = None
 
 
 @dataclass(frozen=True)

@@ -903,6 +903,7 @@ def _mount_routes(app: FastAPI) -> None:
         ("Production Route/Event Wiring", "routes.runtime_wiring_routes", "router"),
         ("Legacy Runtime Authority Fence", "routes.legacy_runtime_fencing_routes", "router"),
         ("Command Center Read Model", "routes.command_center_routes", "router"),
+        ("Operational Attention", "routes.operational_attention_routes", "router"),
         ("Failure Recovery", "routes.failure_recovery_routes", "router"),
         ("Connector Fabric", "routes.connector_fabric_routes", "router"),
         ("Tenant Health Observation", "routes.tenant_health_observation_routes", "router"),
@@ -1440,10 +1441,25 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("personal Gmail cleanup scheduler failed to start")
 
+    # The System Testing Engine's durable worker is managed inside this KDO
+    # process. PostgreSQL leases/idempotency coordinate instances; no separate
+    # Render worker or paid cron service is needed.
+    try:
+        from services.kdo_system_testing_scheduler import start_system_testing_scheduler
+        await start_system_testing_scheduler()
+    except Exception:
+        logger.exception("KDO System Testing Engine scheduler failed to start")
+
     # ── YIELD: hand control to the application ──
     try:
         yield
     finally:
+        try:
+            from services.kdo_system_testing_scheduler import stop_system_testing_scheduler
+            await stop_system_testing_scheduler()
+        except Exception:
+            logger.exception("KDO System Testing Engine scheduler failed to stop")
+
         try:
             from services.failed_job_sweep_scheduler import stop_failed_job_sweep_scheduler
             await stop_failed_job_sweep_scheduler()
@@ -1470,6 +1486,16 @@ async def lifespan(app: FastAPI):
 
         await _stop_dream_system(app)
         await _stop_ooda_consumers(app)
+
+        try:
+            from services.director_workload_identity_client import (
+                stop_director_workload_session_managers,
+            )
+            await asyncio.to_thread(
+                stop_director_workload_session_managers, timeout=5.0
+            )
+        except Exception:
+            logger.exception("Director workload session managers failed to stop")
 
         if cleanup_task and not cleanup_task.done():
             cleanup_task.cancel()

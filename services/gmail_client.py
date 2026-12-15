@@ -160,7 +160,7 @@ class GmailClient:
     ) -> dict[str, Any]:
         limit = max(1, min(int(max_results), 20))
         params: dict[str, Any] = {
-            "q": "in:anywhere older_than:30d category:promotions -is:starred -is:important -in:spam -in:trash",
+            "q": "in:inbox -in:spam -in:trash",
             "maxResults": limit,
         }
         if page_token:

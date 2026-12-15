@@ -26,10 +26,10 @@ The recurring cleanup task reuses the existing FastAPI application lifecycle and
 
 - The process checks the database for connected accounts whose owner has explicitly enabled automatic cleanup. The database flag defaults to false; merely linking an account does not enable cleanup.
 - A database-backed, per-account lease prevents overlapping cleanup cycles across app instances. A persisted Gmail page cursor lets later cycles continue through larger mailboxes without being stuck on the first page.
-- The default polling interval is 15 minutes (bounded from 5 minutes to 1 hour) and the loop processes at most 10 accounts and 10 messages per account in one cycle.
-- The Gmail search is restricted to messages in the Promotions category at least 30 days old, excluding starred, important, spam and already-trashed mail.
-- A second local gate checks the full message labels and age. Starred, important, sent and draft messages are protected. Missing date/labels or content signals involving security, authentication, money, invoices, receipts, orders, delivery, travel, banking, insurance, health, legal, education or employment are also protected.
-- Only an old Promotions newsletter with a substantial body and an unsubscribe footer is deterministically classified as an IGNORE candidate. Other old Promotions mail is sent to the shared LLM gateway.
+- The default polling interval is 15 minutes (bounded from 5 minutes to 1 hour) and the loop processes at most 10 accounts and 100 messages per account in one cycle, in five sequential batches of 20.
+- The Gmail search covers every message currently in the Inbox, across all Gmail categories and ages, excluding spam and already-trashed mail. A persisted page cursor continues the sweep over subsequent cycles.
+- A second local gate checks full message labels and content. Messages outside the Inbox and starred, important, sent and draft messages are protected. Missing date/labels or content signals involving security, authentication, money, invoices, receipts, orders, delivery, travel, banking, insurance, health, legal, education or employment are also protected.
+- Only an Inbox newsletter with a substantial body and an unsubscribe footer is deterministically classified as an IGNORE candidate. Every other eligible Inbox message is sent to the shared LLM gateway for semantic classification.
 - Only a valid IGNORE classification with confidence at least 0.60 (60%) is eligible for automatic Trash. The cleanup-specific threshold does not lower the normal read-only triage threshold. All other categories, unavailable classifiers and output below 60% are left untouched.
 - The candidate is written to a pending cleanup audit row before the mailbox mutation. The action handler rechecks account ownership, current cleanup-enabled policy, Gmail scope and pending audit state.
 - Gmail Trash is reversible. Moving mail to Trash may not immediately reduce Google-reported storage. KDO does not permanently delete messages and does not empty Gmail Trash.
@@ -77,3 +77,10 @@ The schema sources are migrations `206_personal_gmail_email_triage.sql` and `207
 - Confirm the first live account's cleanup rules before enabling any additional accounts.
 
 No message is moved to Trash by merely merging or deploying the code. An account's cleanup policy remains disabled until the owner enables it.
+### Owner-triggered manual Empty Inbox
+
+- Each connected account exposes a separate, explicit **Empty Inbox now** action. The owner must confirm before it starts.
+- This action deliberately bypasses all classifier, LLM, confidence-threshold and promotion-age decisions. Every message returned by Gmail's `in:inbox` query is moved to Gmail Trash, including unread, starred and important mail.
+- This is a destructive-looking but reversible operation: it never permanently deletes messages or empties Gmail Trash. Each message is processed through the Action Kernel with an idempotency key and a durable cleanup-history record, so messages can be restored while retained by Gmail.
+- The endpoint processes at most 100 messages per request and returns a Gmail page cursor; the frontend continues subsequent batches until Gmail reports no more Inbox messages. Partial failures and uncertain outcomes are surfaced rather than reported as a successful empty inbox.
+- Manual emptying does not require scheduled auto-cleanup to be enabled, but it does require a connected account and Gmail `gmail.modify` scope.

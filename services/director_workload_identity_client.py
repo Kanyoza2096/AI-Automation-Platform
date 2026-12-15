@@ -11,12 +11,14 @@ import base64
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
 import threading
 import time
-from typing import Any, Mapping, Sequence
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -25,12 +27,41 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 
+logger = logging.getLogger("kanyoza.director.workload_session")
+
+
 class DirectorWorkloadDispatchError(RuntimeError):
     """The Director could not authenticate or dispatch its bounded swarm work."""
 
 
 def _b64u(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def _safe_outcome(exc: BaseException) -> str:
+    """Return only a bounded machine code, never proof/token/body material."""
+    match = re.search(r":([a-z][a-z0-9_]{1,79})$", str(exc))
+    return match.group(1) if match else type(exc).__name__
+
+
+def _normalize_mount_path(value: str | None) -> str:
+    """Return a trusted, normalized mount prefix such as ``/director``."""
+    raw = str("/director" if value is None else value).strip()
+    if not raw.startswith("/"):
+        raw = "/" + raw
+    if raw != "/":
+        raw = raw.rstrip("/")
+    if raw == "/":
+        return ""
+    if (
+        "//" in raw
+        or "\\" in raw
+        or re.search(r"[\s?#]", raw)
+        or any(segment in ("", ".", "..") for segment in raw.split("/")[1:])
+        or not re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)+", raw)
+    ):
+        raise DirectorWorkloadDispatchError("director_workload_mount_path_invalid")
+    return raw
 
 
 class DirectorWorkloadClient:
@@ -46,8 +77,10 @@ class DirectorWorkloadClient:
         agent_id: str,
         private_key_b64: str,
         transport_origin: str | None = None,
+        mount_path: str | None = "/director",
         timeout_seconds: float = 135.0,
         clock=time.time,
+        session_observer: Callable[[float], None] | None = None,
     ) -> None:
         parsed = urlsplit(str(origin or "").strip())
         if (
@@ -84,6 +117,7 @@ class DirectorWorkloadClient:
             self.transport_origin = f"http://{local.netloc}"
         else:
             self.transport_origin = self.origin
+        self.mount_path = _normalize_mount_path(mount_path)
         self.workspace_id = str(workspace_id or "").strip()
         self.agent_id = str(agent_id or "").strip()
         if not self.workspace_id or not self.agent_id:
@@ -110,9 +144,42 @@ class DirectorWorkloadClient:
         }
         self.timeout_seconds = max(2.0, min(float(timeout_seconds), 150.0))
         self.clock = clock
+        self.session_observer = session_observer
+        self.session_expires_at: float | None = None
+        # Sanitized description of the last accepted renewal receipt. It is
+        # kept in memory for operator diagnostics and never returned verbatim.
+        self.last_renewal_receipt: dict[str, Any] | None = None
         self._lock = threading.Lock()
         self._token: str | None = None
         self._token_expires_at = 0
+
+    def _observe_session_expiry(self, value: Any) -> None:
+        """Record the registry session expiry when the server reports it."""
+        expiry = self._parse_session_expiry(value)
+        if expiry is None:
+            return
+        self.session_expires_at = expiry
+        if self.session_observer is not None:
+            try:
+                self.session_observer(expiry)
+            except Exception:
+                # Observability must never break authentication.
+                pass
+
+    @staticmethod
+    def _parse_session_expiry(value: Any) -> float | None:
+        """Parse a registry session expiry without accepting ambiguous values."""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        if isinstance(value, str) and value.strip():
+            try:
+                parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        return None
 
     @classmethod
     def from_environment(cls, *, workspace_id: str) -> "DirectorWorkloadClient":
@@ -122,7 +189,11 @@ class DirectorWorkloadClient:
             agent_id=os.getenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", ""),
             private_key_b64=os.getenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", ""),
             transport_origin=os.getenv("KDO_DIRECTOR_WORKLOAD_TRANSPORT_ORIGIN", ""),
+            mount_path=os.getenv("KDO_DIRECTOR_WORKLOAD_MOUNT_PATH", "/director"),
         )
+
+    def _endpoint(self, suffix: str) -> str:
+        return f"{self.mount_path}{suffix}"
 
     def _post(
         self,
@@ -239,6 +310,123 @@ class DirectorWorkloadClient:
         signing_input = f"{left}.{right}".encode("ascii")
         return f"{left}.{right}.{_b64u(self.private_key.sign(signing_input))}"
 
+    @staticmethod
+    def _is_expired_session_error(exc: Exception) -> bool:
+        """True only for the registry's 403 no-active-session rejection."""
+        return bool(
+            re.search(
+                r":403:no_active_registered_workload_grant$",
+                str(exc),
+            )
+        )
+
+    def _issue_token(self, identity: Mapping[str, Any]) -> str:
+        challenge = self._post(self._endpoint("/workload/nonce"), identity)
+        token_uri = str(challenge.get("token_endpoint_uri") or "")
+        parsed = urlsplit(token_uri)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != urlsplit(self.origin).netloc
+            or parsed.path != self._endpoint("/workload/token")
+            or parsed.query or parsed.fragment
+            or challenge.get("purpose") != "issuance"
+        ):
+            raise DirectorWorkloadDispatchError("director_workload_token_endpoint_untrusted")
+        proof = self._proof(
+            method="POST",
+            uri=token_uri,
+            nonce=str(challenge.get("nonce") or ""),
+        )
+        token_payload = self._post(
+            self._endpoint("/workload/token"),
+            {
+                **identity,
+                "requested_scopes": ["director:read", "director:swarm"],
+                "possession_proof": proof,
+            },
+        )
+        token = str(token_payload.get("access_token") or "")
+        expires = int(token_payload.get("expires_in") or 0)
+        scopes = set(token_payload.get("scope") or [])
+        if (
+            token_payload.get("token_type") != "DPoP"
+            or not token or expires < 1 or "director:swarm" not in scopes
+        ):
+            raise DirectorWorkloadDispatchError("director_workload_token_response_invalid")
+        self._token = token
+        self._token_expires_at = int(self.clock()) + expires
+        self._observe_session_expiry(token_payload.get("session_expires_at"))
+        return token
+
+    def _renew_session(self) -> None:
+        """Recover an expired Director session only after proving the registered key."""
+        identity = {
+            "workspace_id": self.workspace_id,
+            "agent_id": self.agent_id,
+            "public_jwk": self.public_jwk,
+        }
+        challenge = self._post(self._endpoint("/workload/session-renewal-nonce"), identity)
+        renewal_uri = str(challenge.get("renewal_endpoint_uri") or "")
+        parsed = urlsplit(renewal_uri)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != urlsplit(self.origin).netloc
+            or parsed.path != self._endpoint("/workload/session-renewal")
+            or parsed.query or parsed.fragment
+            or challenge.get("purpose") != "session_renewal"
+        ):
+            raise DirectorWorkloadDispatchError(
+                "director_workload_session_renewal_endpoint_untrusted"
+            )
+        proof = self._proof(
+            method="POST", uri=renewal_uri, nonce=str(challenge.get("nonce") or "")
+        )
+        result = self._post(
+            self._endpoint("/workload/session-renewal"),
+            {
+                **identity,
+                "possession_proof": proof,
+                "session_ttl_seconds": int(challenge.get("session_ttl_seconds") or 28800),
+            },
+        )
+        scopes = set(result.get("granted_scopes") or [])
+        expiry = self._parse_session_expiry(result.get("expires_at"))
+        expected_scopes = {"director:read", "director:dispatch", "director:swarm"}
+        if (
+            result.get("status") != "active"
+            or result.get("workspace_id") != self.workspace_id
+            or result.get("agent_id") != self.agent_id
+            or not isinstance(result.get("session_id"), str)
+            or not result.get("session_id").strip()
+            or not isinstance(result.get("environment"), str)
+            or not result.get("environment").strip()
+            or scopes != expected_scopes
+            or result.get("key_expires_at") is not None
+            or result.get("authority_added") is not False
+            or result.get("renewal_source") != "director_workload_self_renewal"
+            or not isinstance(result.get("session_reused"), bool)
+            or expiry is None
+            or expiry <= self.clock()
+        ):
+            raise DirectorWorkloadDispatchError(
+                "director_workload_session_renewal_response_invalid"
+            )
+        self._token = None
+        self._token_expires_at = 0
+        self._observe_session_expiry(expiry)
+        self.last_renewal_receipt = {
+            "session_id": str(result["session_id"]),
+            "expires_at": expiry,
+            "environment": str(result["environment"]),
+            "session_reused": bool(result["session_reused"]),
+            "renewal_source": str(result["renewal_source"]),
+        }
+
+    def renew_session(self) -> None:
+        """Public, lock-serialized session renewal for the proactive scheduler."""
+        with self._lock:
+            self._renew_session()
+
     def _access_token(self) -> str:
         with self._lock:
             if self._token and self._token_expires_at > int(self.clock()) + 15:
@@ -248,52 +436,41 @@ class DirectorWorkloadClient:
                 "agent_id": self.agent_id,
                 "public_jwk": self.public_jwk,
             }
-            challenge = self._post("/director/workload/nonce", identity)
-            token_uri = str(challenge.get("token_endpoint_uri") or "")
-            parsed = urlsplit(token_uri)
-            if (
-                parsed.scheme != "https"
-                or parsed.netloc != urlsplit(self.origin).netloc
-                or parsed.path != "/director/workload/token"
-                or parsed.query or parsed.fragment
-                or challenge.get("purpose") != "issuance"
-            ):
-                raise DirectorWorkloadDispatchError("director_workload_token_endpoint_untrusted")
-            proof = self._proof(
-                method="POST",
-                uri=token_uri,
-                nonce=str(challenge.get("nonce") or ""),
-            )
-            token_payload = self._post(
-                "/director/workload/token",
-                {
-                    **identity,
-                    "requested_scopes": ["director:read", "director:swarm"],
-                    "possession_proof": proof,
-                },
-            )
-            token = str(token_payload.get("access_token") or "")
-            expires = int(token_payload.get("expires_in") or 0)
-            scopes = set(token_payload.get("scope") or [])
-            if (
-                token_payload.get("token_type") != "DPoP"
-                or not token or expires < 1 or "director:swarm" not in scopes
-            ):
-                raise DirectorWorkloadDispatchError("director_workload_token_response_invalid")
-            self._token = token
-            self._token_expires_at = int(self.clock()) + expires
-            return token
+            try:
+                return self._issue_token(identity)
+            except DirectorWorkloadDispatchError as exc:
+                if not self._is_expired_session_error(exc):
+                    raise
+                # Only the explicit no-active-session rejection may trigger
+                # renewal. Prove the exact registered key once, then retry
+                # nonce/token issuance exactly once; a second failure is final.
+                self._renew_session()
+                return self._issue_token(identity)
 
-    def _authorized_post(self, path: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        token = self._access_token()
+    def _resource_nonce(self, token: str) -> str:
         nonce_response = self._post(
-            "/director/workload/resource-nonce",
+            self._endpoint("/workload/resource-nonce"),
             {},
             authorization="DPoP " + token,
         )
         nonce = str(nonce_response.get("nonce") or "")
         if not nonce or nonce_response.get("purpose") not in (None, "resource"):
             raise DirectorWorkloadDispatchError("director_workload_resource_nonce_invalid")
+        return nonce
+
+    def _authorized_post(self, path: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        token = self._access_token()
+        try:
+            nonce = self._resource_nonce(token)
+        except DirectorWorkloadDispatchError as exc:
+            if not self._is_expired_session_error(exc):
+                raise
+            # A token cached just before the session expired must be discarded.
+            # Re-acquisition may renew the session once; the retry is bounded.
+            self._token = None
+            self._token_expires_at = 0
+            token = self._access_token()
+            nonce = self._resource_nonce(token)
         target_uri = self.origin + path
         proof = self._proof(
             method="POST",
@@ -375,7 +552,7 @@ class DirectorWorkloadClient:
                     raise DirectorWorkloadDispatchError("director_workload_complexity_score_invalid")
                 assess_body["complexity_score"] = float(complexity_score)
         assessment = self._authorized_post(
-            f"/director/missions/{mission}/orchestration/swarm/assess",
+            self._endpoint(f"/missions/{mission}/orchestration/swarm/assess"),
             assess_body,
         )
         agent_records = assessment.get("agents") or {}
@@ -436,7 +613,7 @@ class DirectorWorkloadClient:
                     f"{task_id}|{'|'.join(batch)}".encode("utf-8")
                 ).hexdigest()[:12]
                 wave = self._authorized_post(
-                    f"/director/missions/{mission}/orchestration/worker-wave",
+                    self._endpoint(f"/missions/{mission}/orchestration/worker-wave"),
                     {
                         "agent_ids": batch,
                         "idempotency_prefix": f"wvw_{digest[:10]}_{batch_identity}",
@@ -462,4 +639,321 @@ class DirectorWorkloadClient:
         }
 
 
-__all__ = ["DirectorWorkloadClient", "DirectorWorkloadDispatchError"]
+def _iso_utc(value: float | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+class DirectorWorkloadSessionManager:
+    """Proactively refresh the Director workload session before it expires.
+
+    The manager renews only when the registry session enters a bounded renewal
+    window (default 30 minutes, scaled down for short sessions) with jitter.
+    In-process renewals are serialized by a lock; cross-instance renewals are
+    race-safe because the server locks the identity/key rows and reuses any
+    live session instead of creating a duplicate. Transient failures back off
+    exponentially with jitter and never spin. The existing bounded one-time
+    recovery path in ``DirectorWorkloadClient`` remains for an already-expired
+    session.
+    """
+
+    def __init__(
+        self,
+        client: Any,
+        *,
+        renewal_window_seconds: float = 1800.0,
+        min_backoff_seconds: float = 30.0,
+        max_backoff_seconds: float = 900.0,
+        min_renewal_interval_seconds: float = 60.0,
+        jitter_ratio: float = 0.2,
+        idle_poll_seconds: float = 300.0,
+        max_sleep_seconds: float = 300.0,
+        clock: Callable[[], float] = time.time,
+        random_source: Any = None,
+        log: logging.Logger | None = None,
+    ) -> None:
+        self.client = client
+        self.renewal_window_seconds = max(60.0, float(renewal_window_seconds))
+        self.min_backoff_seconds = max(1.0, float(min_backoff_seconds))
+        self.max_backoff_seconds = max(self.min_backoff_seconds, float(max_backoff_seconds))
+        self.min_renewal_interval_seconds = max(0.0, float(min_renewal_interval_seconds))
+        self.jitter_ratio = max(0.0, min(float(jitter_ratio), 1.0))
+        self.idle_poll_seconds = max(1.0, float(idle_poll_seconds))
+        self.max_sleep_seconds = max(1.0, float(max_sleep_seconds))
+        self.clock = clock
+        import random as _random
+
+        self.random = random_source or _random.Random()
+        self.log = log or logger
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._scheduled_expiry: float | None = None
+        self._renew_at: float | None = None
+        self._next_attempt_at = 0.0
+        self._last_renewed_at: float | None = None
+        self._consecutive_failures = 0
+        self._last_outcome = "not_started"
+        self.last_failure_context = "none"
+
+    @property
+    def session_expires_at(self) -> float | None:
+        return getattr(self.client, "session_expires_at", None)
+
+    def _compute_renew_at(self, expiry: float, now: float) -> float:
+        remaining = expiry - now
+        if remaining <= 0:
+            return now
+        # Never reserve a window longer than a quarter of the remaining
+        # session, so short-lived sessions still get a sensible schedule and
+        # cannot cause an immediate renew/expire loop.
+        window = min(self.renewal_window_seconds, max(60.0, remaining * 0.25))
+        window = min(window, remaining * 0.5)
+        jitter = self.random.uniform(0.0, self.jitter_ratio) * window
+        return expiry - window + jitter
+
+    def _backoff_delay(self, failures: int) -> float:
+        exponent = min(max(failures - 1, 0), 10)
+        base = min(self.max_backoff_seconds, self.min_backoff_seconds * (2 ** exponent))
+        return base + self.random.uniform(0.0, self.jitter_ratio) * base
+
+    def _refresh_schedule_locked(self, now: float) -> float | None:
+        expiry = self.session_expires_at
+        if expiry is None:
+            return None
+        if expiry != self._scheduled_expiry:
+            self._scheduled_expiry = expiry
+            self._renew_at = self._compute_renew_at(expiry, now)
+        return expiry
+
+    def _should_renew_locked(self, now: float, expiry: float) -> bool:
+        if now < self._next_attempt_at:
+            return False
+        if (
+            self._last_renewed_at is not None
+            and now < self._last_renewed_at + self.min_renewal_interval_seconds
+        ):
+            return False
+        if expiry <= now:
+            return True
+        return self._renew_at is not None and now >= self._renew_at
+
+    def ensure_session(self, *, now: float | None = None) -> bool:
+        """Renew only when due; returns True when a renewal was performed."""
+        current = float(self.clock() if now is None else now)
+        with self._lock:
+            expiry = self._refresh_schedule_locked(current)
+            if expiry is None:
+                self._last_outcome = "no_session_expiry_known"
+                return False
+            if not self._should_renew_locked(current, expiry):
+                return False
+            try:
+                self.client.renew_session()
+            except Exception as exc:
+                self._consecutive_failures += 1
+                delay = self._backoff_delay(self._consecutive_failures)
+                self._next_attempt_at = current + delay
+                self._last_outcome = "renewal_failed:" + _safe_outcome(exc)
+                failure_text = str(exc).strip()
+                failure_match = re.search(
+                    r"director_workload_http_rejected:(/director/workload/session-renewal(?:-nonce)?):"
+                    r"([1-5][0-9]{2}):([a-z][a-z0-9_]{1,79})$",
+                    failure_text,
+                )
+                transport_match = re.search(
+                    r"director_workload_endpoint_unavailable:(/director/workload/session-renewal(?:-nonce)?):"
+                    r"([A-Za-z][A-Za-z0-9_]*)$",
+                    failure_text,
+                )
+                if failure_match:
+                    self.last_failure_context = (
+                        f"path={failure_match.group(1)} status={failure_match.group(2)} "
+                        f"code={failure_match.group(3)}"
+                    )
+                elif transport_match:
+                    self.last_failure_context = (
+                        f"path={transport_match.group(1)} transport_error={transport_match.group(2)}"
+                    )
+                else:
+                    self.last_failure_context = "unclassified"
+                self.log.warning(
+                    "director_workload_session_renewal_failed outcome=%s "
+                    "consecutive_failures=%s retry_in_seconds=%s failure_context=%s",
+                    _safe_outcome(exc),
+                    self._consecutive_failures,
+                    int(delay),
+                    self.last_failure_context,
+                )
+                return False
+            self._consecutive_failures = 0
+            self._next_attempt_at = 0.0
+            self._last_renewed_at = current
+            new_expiry = self.session_expires_at
+            if new_expiry is not None:
+                self._scheduled_expiry = new_expiry
+                self._renew_at = self._compute_renew_at(new_expiry, current)
+            self._last_outcome = "renewed"
+            self.log.info(
+                "director_workload_session_renewed session_expires_at=%s",
+                _iso_utc(new_expiry),
+            )
+            return True
+
+    def next_wakeup_delay(self, *, now: float | None = None) -> float:
+        current = float(self.clock() if now is None else now)
+        with self._lock:
+            expiry = self._refresh_schedule_locked(current)
+            if expiry is None:
+                return self.idle_poll_seconds
+            target = self._renew_at if self._renew_at is not None else expiry
+            # Wake only when a renewal can actually happen: after the backoff
+            # gate and after the minimum interval between successful renewals.
+            if self._last_renewed_at is not None:
+                target = max(
+                    target,
+                    self._last_renewed_at + self.min_renewal_interval_seconds,
+                )
+            target = max(target, self._next_attempt_at)
+            return max(1.0, min(target - current, self.max_sleep_seconds))
+
+    def run(self, stop_event: threading.Event | None = None) -> None:
+        stop = stop_event or self._stop
+        while not stop.is_set() and not self._stop.is_set():
+            delay = self.next_wakeup_delay()
+            # Always wait on the internal event so stop() interrupts promptly.
+            if self._stop.wait(delay):
+                break
+            if stop.is_set() or self._stop.is_set():
+                break
+            self.ensure_session()
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self.run,
+                name="director-workload-session-renewal",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self, *, timeout: float = 5.0) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(max(0.0, float(timeout)))
+
+    def status(self) -> dict[str, Any]:
+        """Return credential-free observability for expiry and renewal outcome."""
+        with self._lock:
+            return {
+                "session_expires_at": _iso_utc(self.session_expires_at),
+                "renew_at": _iso_utc(self._renew_at),
+                "renewal_window_seconds": int(self.renewal_window_seconds),
+                "consecutive_failures": self._consecutive_failures,
+                "next_attempt_at": _iso_utc(self._next_attempt_at or None),
+                "last_renewed_at": _iso_utc(self._last_renewed_at),
+                "last_outcome": self._last_outcome,
+                "running": bool(self._thread is not None and self._thread.is_alive()),
+            }
+
+
+_MANAGER_LOCK = threading.Lock()
+_MANAGERS: dict[tuple[str, str, str, str], DirectorWorkloadSessionManager] = {}
+
+
+def _proactive_renewal_enabled() -> bool:
+    value = os.getenv("KDO_DIRECTOR_WORKLOAD_PROACTIVE_RENEWAL_ENABLED", "true")
+    return str(value).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def get_director_workload_session_manager(
+    *,
+    workspace_id: str,
+    client: DirectorWorkloadClient | None = None,
+    start: bool = True,
+) -> DirectorWorkloadSessionManager:
+    """Return the process-level manager for one Director identity.
+
+    The client (and therefore the cached token and known session expiry) is
+    reused across dispatches so proactive renewal can be scheduled. Test
+    doubles that lack the standard client attributes are never cached and
+    never start a background thread.
+    """
+    from_env = client is None
+    if from_env:
+        # The environment-configured client is stable per process/workspace.
+        # Check the cache before constructing a client so dispatches reuse the
+        # same token and known session expiry.
+        env_key = ("env", str(workspace_id), "", "")
+        with _MANAGER_LOCK:
+            manager = _MANAGERS.get(env_key)
+        if manager is not None:
+            if start and _proactive_renewal_enabled():
+                manager.start()
+            return manager
+        client = DirectorWorkloadClient.from_environment(workspace_id=workspace_id)
+    origin = getattr(client, "origin", None)
+    agent_id = getattr(client, "agent_id", None)
+    public_jwk = getattr(client, "public_jwk", None)
+    key_x = public_jwk.get("x") if isinstance(public_jwk, Mapping) else None
+    if not (origin and agent_id and key_x):
+        return DirectorWorkloadSessionManager(client)
+    cache_key = (str(origin), str(workspace_id), str(agent_id), str(key_x))
+    with _MANAGER_LOCK:
+        manager = _MANAGERS.get(cache_key)
+        if manager is None:
+            # Retire a stale manager for the same identity after a key rotation.
+            for stale_key in [k for k in _MANAGERS if k[:3] == cache_key[:3] and k != cache_key]:
+                _MANAGERS.pop(stale_key).stop()
+            manager = DirectorWorkloadSessionManager(client)
+            _MANAGERS[cache_key] = manager
+            if from_env:
+                _MANAGERS[("env", str(workspace_id), "", "")] = manager
+    if start and _proactive_renewal_enabled():
+        manager.start()
+    return manager
+
+
+def peek_director_workload_session_manager(
+    *,
+    workspace_id: str,
+    client: DirectorWorkloadClient,
+) -> DirectorWorkloadSessionManager | None:
+    """Return the cached manager for one identity without creating or starting one."""
+    origin = getattr(client, "origin", None)
+    agent_id = getattr(client, "agent_id", None)
+    public_jwk = getattr(client, "public_jwk", None)
+    key_x = public_jwk.get("x") if isinstance(public_jwk, Mapping) else None
+    if not (origin and agent_id and key_x):
+        return None
+    with _MANAGER_LOCK:
+        return _MANAGERS.get(
+            (str(origin), str(workspace_id), str(agent_id), str(key_x))
+        )
+
+
+def stop_director_workload_session_managers(*, timeout: float = 5.0) -> None:
+    """Stop and clear all process-level managers (host shutdown hook)."""
+    with _MANAGER_LOCK:
+        managers = list(_MANAGERS.values())
+        _MANAGERS.clear()
+    for manager in managers:
+        manager.stop(timeout=timeout)
+
+
+__all__ = [
+    "DirectorWorkloadClient",
+    "DirectorWorkloadDispatchError",
+    "DirectorWorkloadSessionManager",
+    "get_director_workload_session_manager",
+    "peek_director_workload_session_manager",
+    "stop_director_workload_session_managers",
+]

@@ -192,6 +192,59 @@ def test_plan_conversion_preserves_bounded_text_drafting_inputs():
     }
 
 
+def test_scheduled_plan_persists_exact_source_job_correlation():
+    proposal = _proposal()
+    proposal["trigger_source"] = "scheduled"
+    proposal["correlation_id"] = "correlation-123"
+    proposal["request_fingerprint"] = "a" * 64
+    proposal["source_job"] = {
+        "source_type": "scheduled_automation_job",
+        "workspace_id": "workspace-a",
+        "brand_id": "brand-a",
+        "automation_job_id": "automation-job-123",
+        "scheduler_job_id": "scheduler-job-123",
+        "automation_job_idempotency_key": "brand-a-2026-12-15-9-content",
+        "idempotency_key": "scheduled-content:brand-a-2026-12-15-9-content",
+        "request_id": "request_abc",
+        "correlation_id": "correlation-123",
+        "request_fingerprint": "a" * 64,
+    }
+    decision = evaluate_scheduled_mission_admission(
+        workspace_id="workspace-a", proposal=proposal, policy=_policy()
+    )
+    plan = build_workspace_mission_plan(
+        workspace_id="workspace-a", proposal=proposal, admission_decision=decision
+    )
+    assert plan["source_job"] == proposal["source_job"]
+    assert plan["plan_fingerprint"]
+
+
+def test_scheduled_plan_rejects_source_job_scope_or_idempotency_mismatch():
+    proposal = _proposal()
+    proposal["trigger_source"] = "scheduled"
+    proposal["correlation_id"] = "correlation-123"
+    proposal["request_fingerprint"] = "b" * 64
+    proposal["source_job"] = {
+        "source_type": "scheduled_automation_job",
+        "workspace_id": "workspace-other",
+        "brand_id": "brand-a",
+        "automation_job_id": "automation-job-123",
+        "scheduler_job_id": "scheduler-job-123",
+        "automation_job_idempotency_key": "brand-a-2026-12-15-9-content",
+        "idempotency_key": "scheduled-content:wrong-key",
+        "request_id": "request_abc",
+        "correlation_id": "correlation-123",
+        "request_fingerprint": "b" * 64,
+    }
+    decision = evaluate_scheduled_mission_admission(
+        workspace_id="workspace-a", proposal=proposal, policy=_policy()
+    )
+    with pytest.raises(MissionAdmissionPolicyError, match="source_job_correlation_mismatch"):
+        build_workspace_mission_plan(
+            workspace_id="workspace-a", proposal=proposal, admission_decision=decision
+        )
+
+
 def test_plan_conversion_rejects_human_review_decision():
     decision = {
         "decision": "approval_required",

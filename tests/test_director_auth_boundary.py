@@ -526,6 +526,182 @@ def test_native_mission_index_is_read_only_and_uses_only_trusted_workspace(monke
     assert invalid.status_code == 422
 
 
+def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    app = _workspace_context_app(monkeypatch, "ws-a", role="viewer")
+
+    class FakeStore:
+        async def get_mission(self, *, mission_id, scope_type, workspace_id):
+            assert mission_id == "mission-owned"
+            assert scope_type == "workspace"
+            assert workspace_id == "ws-a"
+            return {
+                "mission_id": mission_id,
+                "scope_type": scope_type,
+                "workspace_id": workspace_id,
+                "workspace_plan_id": "wplan-owned",
+                "plan_id": None,
+                "task_ids": ["task-canonical"],
+            }
+
+        async def get_workspace_mission_plan(self, *, workspace_id, plan_id):
+            assert workspace_id == "ws-a"
+            assert plan_id == "wplan-owned"
+            return {
+                "workspace_id": "ws-a",
+                "plan_id": "wplan-owned",
+                "schema_version": "kdo.director.workspace-mission-plan.v1",
+                "plan_fingerprint": "a" * 64,
+                "objective": "Prepare the scheduled content research",
+                "plan_payload": {
+                    "workspace_id": "ws-a",
+                    "mission_id": "mission-owned",
+                    "objective": "Prepare the scheduled content research",
+                    "expected_outcome": "Verified research brief",
+                    "brand_id": "brand-a",
+                    "request_id": "request-a",
+                    "correlation_id": "correlation-a",
+                    "source_job": {
+                        "source_type": "scheduled_automation_job",
+                        "workspace_id": "ws-a",
+                        "brand_id": "brand-a",
+                        "automation_job_id": "automation-job-a",
+                        "scheduler_job_id": "scheduler-job-a",
+                        "automation_job_idempotency_key": "brand-a-slot-a",
+                        "idempotency_key": "scheduled-content:brand-a-slot-a",
+                        "request_id": "request-a",
+                        "correlation_id": "correlation-a",
+                        "request_fingerprint": "b" * 64,
+                    },
+                    "canonical_task_ids": ["task-canonical"],
+                    "execution_started": False,
+                    "agents_spawned": False,
+                    "external_actions_authorized": False,
+                },
+            }
+
+    app.state.director_mission_runtime = SimpleNamespace(store=FakeStore())
+    response = TestClient(app).get(
+        "/missions/mission-owned/plan",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["record_state"] == "workspace_plan_recorded"
+    assert body["recorded"] is True
+    assert body["workspace_plan_id"] == "wplan-owned"
+    assert body["objective"] == "Prepare the scheduled content research"
+    assert body["expected_outcome"] == "Verified research brief"
+    assert body["source_job"]["automation_job_id"] == "automation-job-a"
+    assert body["source_job"]["idempotency_key"] == "scheduled-content:brand-a-slot-a"
+    assert body["task_ids"] == ["task-canonical"]
+    assert body["execution_authority_granted"] is False
+    assert body["external_action_authority_granted"] is False
+
+
+def test_scheduled_proposal_detail_projects_exact_persisted_mission_plan(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+    import services.director.orchestration.store as mission_store_module
+
+    class ProposalQuery:
+        def __init__(self):
+            self.filters = []
+
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+
+        def limit(self, value):
+            assert value == 1
+            return self
+
+        def execute(self):
+            assert self.filters == [
+                ("workspace_id", "ws-a"), ("proposal_id", "proposal-a")
+            ]
+            return SimpleNamespace(data=[{
+                "proposal_id": "proposal-a",
+                "request_id": "request-a",
+                "brand_id": "brand-a",
+                "status": "admitted",
+                "payload": {"mission_id": "mission-a"},
+            }])
+
+    class FakeSupabase:
+        def table(self, name):
+            assert name == "director_scheduled_mission_proposals"
+            return ProposalQuery()
+
+    class FakeMissionStore:
+        def __init__(self, _director_store):
+            pass
+
+        async def get_mission(self, *, mission_id, scope_type, workspace_id):
+            assert (mission_id, scope_type, workspace_id) == (
+                "mission-a", "workspace", "ws-a"
+            )
+            return {
+                "mission_id": "mission-a",
+                "scope_type": "workspace",
+                "workspace_id": "ws-a",
+                "workspace_plan_id": "wplan-a",
+                "plan_id": None,
+                "task_ids": ["task-a"],
+            }
+
+        async def get_workspace_mission_plan(self, *, workspace_id, plan_id):
+            assert (workspace_id, plan_id) == ("ws-a", "wplan-a")
+            return {
+                "workspace_id": "ws-a",
+                "plan_id": "wplan-a",
+                "schema_version": "kdo.director.workspace-mission-plan.v1",
+                "plan_fingerprint": "b" * 64,
+                "objective": "Plan objective",
+                "plan_payload": {
+                    "workspace_id": "ws-a",
+                    "mission_id": "mission-a",
+                    "objective": "Plan objective",
+                    "canonical_task_ids": ["task-a"],
+                    "execution_started": False,
+                    "agents_spawned": False,
+                    "external_actions_authorized": False,
+                },
+            }
+
+    monkeypatch.setattr(mission_store_module, "MissionRuntimeStore", FakeMissionStore)
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    app = create_app(Director(supabase_client=FakeSupabase()))
+
+    @app.middleware("http")
+    async def canonical_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a",
+            principal_id="trusted-user-123",
+            role="viewer",
+            species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).get(
+        "/scheduled-mission-proposals/proposal-a",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mission_plan"]["record_state"] == "workspace_plan_recorded"
+    assert body["mission_plan"]["workspace_plan_id"] == "wplan-a"
+    assert body["proposal"]["payload"]["mission_plan"]["objective"] == "Plan objective"
+    assert body["external_action_authority_granted"] is False
+
+
 def test_native_mission_index_rejects_unsigned_species_service_context(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
     app = _build_director_app(monkeypatch)

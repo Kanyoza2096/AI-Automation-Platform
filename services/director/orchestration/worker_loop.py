@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 from .runtime import MissionOrchestrationRuntime, MissionTaskNotReady
 from .state_machine import MissionTransitionRejected
+from .workspace_authorization import WorkspaceAuthorizationDenied
 
 
 MAX_AGENTS_PER_RUN = 4
@@ -233,6 +234,16 @@ async def _run_wave_locked(
                     stop_reason="adapter_timeout_outcome_requires_reconciliation",
                 )
                 return {"agent_id": agent_id, "status": "timeout", "reason": "worker_run_timeout"}
+            except WorkspaceAuthorizationDenied as exc:
+                # The claim exists, but policy denied execution before any
+                # agent event or adapter invocation. This is a known non-success.
+                await runtime.store.finish_worker_wave_agent(
+                    workspace_id=workspace_id, mission_id=mission_id,
+                    wave_id=wave_id, agent_id=agent_id, status="failed",
+                    result_summary={"error_type": type(exc).__name__, "reason": exc.reason},
+                    stop_reason=f"workspace_authorization_denied:{exc.reason}",
+                )
+                return {"agent_id": agent_id, "status": "failed", "reason": exc.reason}
             except MissionTransitionRejected as exc:
                 # A deterministic runtime/policy rejection is a known non-success.
                 await runtime.store.finish_worker_wave_agent(

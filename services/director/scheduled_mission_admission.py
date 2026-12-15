@@ -242,6 +242,32 @@ def build_workspace_mission_plan(
     proposal_id = _text(proposal.get("proposal_id"), "proposal_id")
     request_id = _text(proposal.get("request_id"), "request_id")
     brand_id = _text(proposal.get("brand_id"), "brand_id")
+    source_job = proposal.get("source_job")
+    if proposal.get("trigger_source") == "scheduled":
+        required_source_fields = {
+            "source_type", "workspace_id", "brand_id", "automation_job_id",
+            "scheduler_job_id", "automation_job_idempotency_key", "idempotency_key",
+            "request_id", "correlation_id", "request_fingerprint",
+        }
+        if not isinstance(source_job, Mapping) or set(source_job) != required_source_fields:
+            raise MissionAdmissionPolicyError("scheduled_source_job_correlation_invalid")
+        for field in required_source_fields:
+            _text(source_job.get(field), f"source_job_{field}", 190)
+        if (
+            source_job.get("source_type") != "scheduled_automation_job"
+            or source_job.get("workspace_id") != workspace
+            or source_job.get("brand_id") != brand_id
+            or source_job.get("request_id") != request_id
+            or source_job.get("correlation_id") != proposal.get("correlation_id")
+            or source_job.get("request_fingerprint") != proposal.get("request_fingerprint")
+            or source_job.get("idempotency_key") != (
+                "scheduled-content:" + str(source_job.get("automation_job_idempotency_key") or "")
+            )
+            or not re.fullmatch(r"[0-9a-f]{64}", str(source_job.get("request_fingerprint") or ""))
+        ):
+            raise MissionAdmissionPolicyError("scheduled_source_job_correlation_mismatch")
+    elif source_job is not None:
+        raise MissionAdmissionPolicyError("manual_proposal_cannot_bind_scheduled_job")
     tasks = proposal.get("tasks")
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= _MAX_TASKS:
         raise MissionAdmissionPolicyError("scheduled_proposal_tasks_invalid")
@@ -326,6 +352,7 @@ def build_workspace_mission_plan(
         "proposal_id": proposal_id,
         "request_id": request_id,
         "brand_id": brand_id,
+        **({"source_job": dict(source_job)} if isinstance(source_job, Mapping) else {}),
         "objective": _text((proposal.get("plan_summary") or {}).get("summary") or proposal.get("summary"), "plan_summary", 2000),
         "tasks": normalized_tasks,
         "admission_decision": dict(admission_decision),

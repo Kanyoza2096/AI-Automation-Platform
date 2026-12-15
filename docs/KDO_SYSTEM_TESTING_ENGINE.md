@@ -1,7 +1,10 @@
 # KDO System Testing Engine
 
-Status: local implementation with deterministic contract evidence. Not a
-production certification, deployment or live-integration verification.
+Status: deployed engine and read-only Command Center integration. The in-process
+scheduler is being added so the existing KDO API process can dispatch and run
+durable testing jobs without a separate Render worker/cron service. Production
+certification remains unavailable until the shared PostgreSQL store and worker
+scope are configured and a live authenticated run is verified.
 
 ## Purpose
 
@@ -14,9 +17,11 @@ system under test:
 2. What is safe to inspect in production without writing anything?
 3. What can be mutated only inside an isolated staging or sandbox environment?
 
-The engine owns its own SQLite database, sandbox root, evidence ledger and run
-queue. It does not share the platform service container, does not import a
-provider adapter and does not start a worker process.
+The engine owns its sandbox root, evidence ledger and run queue. Durable shared
+deployments use the dedicated System Testing PostgreSQL tables. The worker is
+managed by KDO's existing FastAPI lifespan as an in-process background task;
+there is no separate Render worker or paid cron service. It does not import a
+provider adapter or borrow execution authority from the Director.
 
 ## Hard boundaries
 
@@ -35,21 +40,63 @@ provider adapter and does not start a worker process.
 | Component | Location |
 |---|---|
 | Engine runtime, catalog, ledger, queue | `services/kdo_system_testing_engine.py` |
+| Durable stores (PostgreSQL and SQLite) | `services/kdo_system_testing_store.py` |
+| Whole-KDO component registry and adapters | `services/kdo_system_testing_registry.py` |
+| Independent evidence verifier | `services/kdo_system_testing_verifier.py` |
+| Unattended durable worker | `services/kdo_system_testing_worker.py` |
+| In-process scheduler lifecycle | `services/kdo_system_testing_scheduler.py` |
 | Read-only subsystem probes | `services/kdo_system_testing_integrations.py` |
 | Authenticated MCP adapter | `services/kdo_system_testing_mcp_adapter.py` |
 | HTTP and MCP routes | `routes/kdo_system_testing_routes.py` |
 | Route mount and engine initialization | `main.py` |
-| Focused tests | `tests/test_kdo_system_testing_engine.py`, `tests/test_kdo_system_testing_api.py`, `tests/test_kdo_system_testing_integrations.py` |
+| Migrations | `migrations/229_kdo_system_testing_durable_engine.sql`, `migrations/230_kdo_system_testing_schedules.sql` |
+| Focused tests | `tests/test_kdo_system_testing_*.py` |
 
 ## Execution modes
 
 | Mode | Scope | Preconditions |
 |---|---|---|
-| `read_only` | 25 deterministic diagnostics and contract tests | `kdo.testing.mutate` to enqueue or execute; no environment restriction because no external system is touched. |
-| `staging_mutation` | 31 tests: all read-only tests plus 6 sandbox/staging mutation tests | Non-production environment, `KDO_SYSTEM_TESTING_ALLOW_MUTATION=true`, and `kdo.testing.mutate`. |
+| `read_only` | 35 deterministic diagnostics, queue, authorization, evidence, subsystem-contract and coverage tests | `kdo.testing.mutate` to enqueue or execute; no environment restriction because no external system is touched. |
+| `staging_mutation` | 41 tests: all read-only tests plus 6 sandbox/staging mutation tests | Non-production environment, `KDO_SYSTEM_TESTING_ALLOW_MUTATION=true`, and `kdo.testing.mutate`. |
+
+Suites: `local_contract` selects the 28 engine-owned tests; `whole_kdo` selects
+all 35 read-only tests including Director, workload identity, Swarm Runtime,
+Action Kernel, Gateway, database recovery, native integration and coverage
+contracts. Missing adapters or dependencies are reported as `not_tested` or
+`insufficient_evidence`, never `passed`.
 
 `run_diagnostics` is separate from both modes: it executes immediately, in
 process, and is the only path intentionally available in production.
+
+## Registry scope: contract versus live integration
+
+`services/kdo_system_testing_registry.py` contains two adapter classes:
+
+| Scope | Meaning | Default |
+|---|---|---|
+| `contract` | Imports modules, checks required symbols and exercises in-process invariants (empty-policy rejection, lease/queue rules, route presence, catalog/runner alignment, migration text, in-memory chain tamper detection). | Included in `POST /discover` and in `whole_kdo` contract certification. |
+| `integration` | Contacts an operator-configured PostgreSQL target or allowlisted HTTP target. Proves reachability/schema/least-privilege/read-only health only; it does not prove the whole subsystem. | Excluded by default. Requires `POST /discover?include_live=true` plus explicit environment configuration. |
+
+Every adapter result carries `scope`. Discovery reports
+`whole_kdo_live_verified: false`; contract checks never become live verification.
+When a live target is absent the result is `not_tested`; when production is
+detected without explicit read-only opt-in it is `blocked`; when a configured
+target is inconclusive it is `insufficient_evidence`. None of these is `passed`.
+
+Live adapter configuration:
+
+| Variable | Meaning |
+|---|---|
+| `KDO_SYSTEM_TESTING_LIVE_PROBES=true` | Explicit live-probe opt-in. |
+| `KDO_SYSTEM_TESTING_LIVE_DATABASE_URL` | PostgreSQL/Supabase DSN for the live database adapter. `KDO_ST_DSN` is accepted as a local-test fallback. |
+| `KDO_SYSTEM_TESTING_LIVE_WORKSPACE_ID` | Workspace for the read-only Agent Registry adapter. |
+| `KDO_SYSTEM_TESTING_TARGET_*_URL` | Existing gateway/backend target configuration used by the bounded HTTP adapter. |
+| `KDO_SYSTEM_TESTING_ALLOW_PRODUCTION_READONLY=true` | Required before a live read-only probe may run when `KDO_ENVIRONMENT`/`APP_ENV` is production. |
+
+The live database adapter only calls `probe()`, `verify_chain()` and
+`queue.counts()` for a synthetic probe scope. It never writes evidence, claims a
+run or changes a schedule. `POST /discover?include_live=true` appends a
+`live_probe_executed` audit record to the caller's evidence chain.
 
 ## Live subsystem integration probes
 
@@ -427,21 +474,154 @@ The manifest certifies local deterministic contracts only. It does not certify
 production readiness, live provider behaviour, database integration, deployment
 or operator authorization.
 
+## Durable PostgreSQL storage
+
+Set `KDO_SYSTEM_TESTING_STORAGE_BACKEND=postgres` and a PostgreSQL/Supabase
+connection string in `KDO_SYSTEM_TESTING_DATABASE_URL` (or `KDO_ST_DSN`,
+`DATABASE_URL`, `SUPABASE_DB_URL` as explicit fallbacks), then apply migrations
+`229_kdo_system_testing_durable_engine.sql` and
+`230_kdo_system_testing_schedules.sql`. `PostgresTestingStore` is the only
+shared-across-processes backend. SQLite remains a single-process local backend
+and fails closed for multi-instance deployment.
+
+`GET /readiness` distinguishes liveness, persistence readiness and
+certification readiness. It returns `not_ready` when the store is unreachable,
+migrations are missing, the adapter is not shared, or instance count exceeds
+one for SQLite. `GET /liveness` is the only unauthenticated probe and carries no
+readiness or secret data.
+
+### Supabase RLS, grants and service-role assumptions
+
+Migrations 229 and 230 enable row-level security on all five testing tables.
+`anon` and `authenticated` have all table privileges revoked when those roles
+exist. `service_role` receives only the operations each table needs:
+
+| Table | service_role grants |
+|---|---|
+| evidence | `SELECT`, `INSERT` (UPDATE/DELETE also rejected by triggers) |
+| runs | `SELECT`, `INSERT`, `UPDATE` |
+| worker control | `SELECT`, `INSERT`, `UPDATE` |
+| notifications | `SELECT`, `INSERT`, `UPDATE` |
+| schedules | `SELECT`, `INSERT`, `UPDATE`, `DELETE` |
+
+No RLS policy is created for `anon`/`authenticated`, so those roles are denied
+even if a future grant is added accidentally. In Supabase, `service_role` has
+`BYPASSRLS`; therefore RLS is defence-in-depth, not the tenant/workspace
+boundary. The authoritative boundary is the SQL predicate in every store method:
+`WHERE tenant_id = %s AND workspace_id = %s`, plus the queue/claim predicates.
+The application must use a dedicated least-privilege login, not a superuser or
+an arbitrary `postgres` connection. Integration tests verify table-level
+isolation for schedules, queue, evidence and worker controls, and inspect RLS
+plus Supabase grants when those roles exist.
+
+## Unattended worker and recurring schedules
+
+`services/kdo_system_testing_worker.py` runs without user presence:
+
+- recovers expired leases on start and every cycle;
+- dispatches due durable schedules with slot-based idempotency keys;
+- claims runs with `FOR UPDATE SKIP LOCKED` (PostgreSQL) or a locked
+  transaction (SQLite);
+- executes bounded concurrency with per-run lease heartbeats;
+- cancels runs that exceed `KDO_SYSTEM_TESTING_WORKER_RUN_TIMEOUT_SECONDS`;
+- retries transient failures through bounded backoff and records terminal
+  `dead_letter` states;
+- writes notification records and audit evidence on terminal outcomes;
+- honours the audited pause flag and drains active runs on graceful shutdown.
+
+In production, KDO starts this worker inside the existing API process
+through `services/kdo_system_testing_scheduler.py` and the FastAPI lifespan.
+Set `KDO_SYSTEM_TESTING_SCHEDULER_ENABLED=true` to opt in. The scheduler calls
+the same worker implementation used by the standalone development entrypoint;
+it does not create another Render service, process group or paid cron job.
+The worker refuses to start unless the engine reports `deployment_ready`
+durable storage; ephemeral SQLite is rejected with
+`worker_requires_durable_storage`. Workspace scope is mandatory: the explicit worker workspace setting takes
+precedence, then KDO's existing `DEFAULT_WORKSPACE_ID` is used. Tenant scope
+defaults to that workspace, matching the authenticated route's existing
+tenant-resolution rule. Worker identity is unique per Render instance/process. PostgreSQL leases, row locking and idempotency keys
+protect schedule dispatch and queue claims if KDO runs more than one instance.
+The scheduler is stopped gracefully during KDO shutdown. Pausing a worker stops
+both schedule dispatch and queue claims; resuming restores both. Pause/resume
+writes an actor and reason to durable worker-control state and appends audit
+evidence. The standalone `python -m services.kdo_system_testing_worker` remains
+available for local development only.
+
+Required environment:
+
+| Variable | Meaning |
+|---|---|
+| `KDO_SYSTEM_TESTING_SCHEDULER_ENABLED=true` | Explicit opt-in for KDO's in-process scheduler. |
+| `KDO_SYSTEM_TESTING_WORKER_TENANT_ID` | Optional tenant scope; defaults to the configured workspace id. |
+| `KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID` | Optional explicit workspace override; otherwise uses KDO's `DEFAULT_WORKSPACE_ID`. |
+| `KDO_SYSTEM_TESTING_STORAGE_BACKEND=postgres` | Explicitly selects PostgreSQL; a bare DSN is not auto-detected. |
+| `KDO_SYSTEM_TESTING_DATABASE_URL` | Dedicated durable PostgreSQL DSN. `KDO_ST_DSN`, `DATABASE_URL` and `SUPABASE_DB_URL` are explicit fallbacks. |
+| `KDO_SYSTEM_TESTING_WORKER_CONCURRENCY` | Bounded parallelism, 1–32. |
+| `KDO_SYSTEM_TESTING_WORKER_LEASE_SECONDS` | Lease duration, 5–3600. |
+| `KDO_SYSTEM_TESTING_WORKER_RUN_TIMEOUT_SECONDS` | Per-run timeout. |
+| `KDO_SYSTEM_TESTING_NOTIFY_EXTERNAL` | Optional `true` to forward failed/critical outcomes through the existing `NotifierService`. Off by default. |
+
+Operator routes: `GET /worker`, `POST /worker/pause`, `POST /worker/resume`,
+`GET /notifications`, and `GET|POST|PATCH|DELETE /schedules`.
+
+### Schedule and worker-control verification
+
+Local PostgreSQL tests cover create, update, list, enable/disable, claim,
+dispatch, defer, mark-dispatched, pause/resume, delete, concurrent
+`FOR UPDATE SKIP LOCKED` claim, store restart/recovery and migration 230 schema,
+index and RLS state. Cross-tenant and cross-workspace attempts are rejected at
+the store SQL boundary, not only by engine-local checks.
+
+## Director advisory and Command Center integration
+
+`POST /director/advisory` and MCP tool `kdo_testing_director_advisory` return
+verified findings with `authority: none`, `advisory_only: true`,
+`can_execute: false`, `can_authorize: false` and
+`can_change_production_flags: false`. The Director consumes only verified
+evidence; it cannot repair, deploy, call a provider or mutate production through
+this interface.
+
+The KDO-Control-plane System Testing Engine page renders this advisory in a
+read-only panel and also exposes it in the Director "Evidence & recommendation"
+tab. That companion change is a separate PR; this backend PR only exposes the
+authenticated advisory interface and documents the integration. The UI does not
+gain enqueue, execute, repair or certification authority.
+
+## Independent verification and certification gate
+
+`services/kdo_system_testing_verifier.py` re-reads persisted evidence instead
+of trusting a run summary. It checks chain integrity, run/test/component/
+environment/identity/version/time binding, required-test coverage, duplicate
+results, freshness and runner/verifier agreement. Outcomes are exactly `passed`,
+`failed`, `uncertain`, `not_tested`, `insufficient_evidence` and `blocked`.
+Certification `allowed` is true only for `passed`.
+
+Routes: `GET /runs/{run_id}/verify`, `POST /certify/verify` with
+`{"manifest": ...}`. `verify_manifest_without_engine` can check digest and
+authority claims offline. A manifest that claims execution authority
+(`authority != "none"`) fails closed.
+
 ## Honest limitations
 
 1. No live Supabase, Redis, provider or deployment is contacted.
-2. SQLite is a local durable store, not a multi-process production queue. No
-   shared database adapter is configured, so multi-instance deployments fail
-   closed for queued execution and certification.
+2. SQLite is a local durable store, not a multi-process production queue.
+   PostgreSQL (`KDO_ST_DSN`) is required for shared deployment; without it
+   multi-instance deployments fail closed for queued execution and
+   certification.
 3. The sandbox is a filesystem directory, not a container or VM boundary.
 4. The MCP adapter is an in-process JSON-RPC handler; transport is the host's
    responsibility.
-5. The engine does not prove tenant row isolation in the platform's own
-   database. It proves the testing engine's own scoping.
+5. The engine proves isolation of its own evidence and queue rows through
+   explicit tenant/workspace SQL predicates. It also verifies RLS enablement and
+   Supabase role grants when those roles exist, but it does not prove RLS
+   correctness in unrelated platform tables. `service_role` bypasses RLS by
+   design; least-privilege application credentials remain an operator duty.
 6. Live staging acceptance still requires an operator-run deployment with
    isolated credentials and retained evidence.
 7. No subsystem target is configured by default. A local run reports
-   `NOT_CONFIGURED` or `NOT_TESTED`; it never certifies a live KDO subsystem.
+   `NOT_CONFIGURED`, `NOT_TESTED` or `BLOCKED`; it never certifies a live KDO
+   subsystem. Registry contract adapters are explicitly labelled `contract` and
+   are not whole-KDO live verification.
 8. Live subsystem probes are a separate read-only surface and are not part of
    the deterministic certification manifest's pass count.
 

@@ -12,6 +12,14 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
+from ..evidence_verification import (
+    VERIFICATION_PROVENANCE_INDEPENDENT,
+    VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
+    VerificationAuthority,
+    VerificationContractError,
+    VerificationRecord,
+    verification_allows_completion,
+)
 from .store import MissionEventWrite, MissionRuntimeStore
 
 
@@ -97,10 +105,16 @@ class MissionTransition:
 class MissionStateMachine:
     """Pure transition validator and durable event command builder."""
 
-    def __init__(self, *, max_reasoning_rounds: int = 3) -> None:
+    def __init__(
+        self,
+        *,
+        max_reasoning_rounds: int = 3,
+        verification_authority: VerificationAuthority | None = None,
+    ) -> None:
         if not 1 <= int(max_reasoning_rounds) <= 10:
             raise ValueError("max_reasoning_rounds_out_of_range")
         self.max_reasoning_rounds = int(max_reasoning_rounds)
+        self.verification_authority = verification_authority
 
     @staticmethod
     def initial_state(task_ids: Sequence[str], *, max_tokens: int | None = None,
@@ -574,26 +588,78 @@ class MissionStateMachine:
             verification_ref = str(payload.get("verification_ref") or "").strip()
             if not command.evidence_refs and not verification_ref:
                 raise MissionTransitionRejected("task_verification_evidence_required")
-            if command.actor_type == "operator":
-                actor_id = str(command.actor_id or "").strip()
-                attested_by = str(payload.get("verification_attested_by") or "").strip()
-                if (
-                    not actor_id
-                    or actor_id != attested_by
-                    or payload.get("verification_provenance") != "operator_attested"
-                ):
-                    raise MissionTransitionRejected("task_verification_operator_attestation_invalid")
-                existing_result = task_results.get(task_id)
-                existing_result = existing_result if isinstance(existing_result, Mapping) else {}
-                task_results[task_id] = {
-                    **dict(existing_result),
-                    "verification_provenance": "operator_attested",
-                    "verification_ref": verification_ref[:500],
-                    "verification_attested_by": actor_id,
-                    "verified_at": str(payload.get("verified_at") or "")[:64],
-                }
-            elif command.actor_type not in {"director", "system"}:
+            if command.actor_type not in {"operator", "director", "system"}:
                 raise MissionTransitionRejected("task_verification_requires_trusted_actor")
+            actor_id = str(command.actor_id or "").strip()
+            if command.actor_type == "operator":
+                attested_by = str(payload.get("verification_attested_by") or "").strip()
+                if not actor_id or actor_id != attested_by:
+                    raise MissionTransitionRejected(
+                        "task_verification_operator_attestation_invalid"
+                    )
+            if payload.get("verification_provenance") != VERIFICATION_PROVENANCE_INDEPENDENT:
+                raise MissionTransitionRejected(
+                    "task_verification_requires_independent_verifier"
+                )
+            raw_record = payload.get("verification_record")
+            if not isinstance(raw_record, Mapping):
+                raise MissionTransitionRejected("task_verification_record_required")
+            try:
+                record = VerificationRecord.from_mapping(raw_record)
+            except VerificationContractError as exc:
+                raise MissionTransitionRejected(
+                    f"task_verification_record_invalid:{exc}"
+                ) from exc
+            if (
+                record.task_id != task_id
+                or record.mission_id != current.mission_id
+                or (
+                    current.workspace_id is not None
+                    and record.workspace_id != current.workspace_id
+                )
+            ):
+                raise MissionTransitionRejected("task_verification_record_identity_mismatch")
+            if not verification_allows_completion(record):
+                raise MissionTransitionRejected(
+                    "task_verification_requires_independent_verifier"
+                )
+            if str(payload.get("verification_verifier_id") or "") != record.verifier_id:
+                raise MissionTransitionRejected("task_verification_verifier_mismatch")
+            if payload.get("verification_independent") is not True:
+                raise MissionTransitionRejected("task_verification_independence_unproven")
+            existing_result = task_results.get(task_id)
+            existing_result = existing_result if isinstance(existing_result, Mapping) else {}
+            producer_id = str(
+                existing_result.get("engine_id")
+                or existing_result.get("agent_id")
+                or ""
+            ).strip()
+            if not producer_id or record.producer_id != producer_id:
+                raise MissionTransitionRejected("task_verification_producer_mismatch")
+            if actor_id and actor_id == producer_id:
+                raise MissionTransitionRejected(
+                    "task_verification_producer_cannot_verify_own_output"
+                )
+            if self.verification_authority is None:
+                raise MissionTransitionRejected(
+                    "task_verification_authority_unavailable"
+                )
+            if not self.verification_authority.completion_allowed(record):
+                raise MissionTransitionRejected(
+                    "task_verification_not_independently_issued"
+                )
+            task_results[task_id] = {
+                **dict(existing_result),
+                "verification_provenance": VERIFICATION_PROVENANCE_INDEPENDENT,
+                "verification_ref": verification_ref[:500],
+                "verification_attested_by": actor_id,
+                "verification_verifier_id": record.verifier_id,
+                "verification_producer_id": record.producer_id,
+                "verification_result": record.result,
+                "verification_independent": True,
+                "verification_record": record.to_dict(),
+                "verified_at": str(payload.get("verified_at") or "")[:64],
+            }
             task_status[task_id] = "verified"
             event_task_id = task_id
             next_phase = "verification"
@@ -612,10 +678,13 @@ class MissionStateMachine:
             if (
                 not actor_id
                 or actor_id != attested_by
-                or payload.get("verification_provenance") != "operator_attested_advisory"
+                or payload.get("verification_provenance")
+                != VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY
                 or not verification_ref
             ):
-                raise MissionTransitionRejected("advisory_verification_operator_attestation_invalid")
+                raise MissionTransitionRejected(
+                    "advisory_verification_operator_attestation_invalid"
+                )
             agent_id = self._require_text(payload, "agent_id")
             existing_result = task_results.get(task_id)
             existing_result = existing_result if isinstance(existing_result, Mapping) else {}
@@ -645,6 +714,53 @@ class MissionStateMachine:
                 or assignment.get("capability") != capability
             ):
                 raise MissionTransitionRejected("advisory_contribution_assignment_mismatch")
+            raw_record = payload.get("verification_record")
+            if not isinstance(raw_record, Mapping):
+                raise MissionTransitionRejected("advisory_verification_record_required")
+            try:
+                record = VerificationRecord.from_mapping(raw_record)
+            except VerificationContractError as exc:
+                raise MissionTransitionRejected(
+                    f"advisory_verification_record_invalid:{exc}"
+                ) from exc
+            if (
+                record.task_id != task_id
+                or record.mission_id != current.mission_id
+                or (
+                    current.workspace_id is not None
+                    and record.workspace_id != current.workspace_id
+                )
+            ):
+                raise MissionTransitionRejected(
+                    "advisory_verification_record_identity_mismatch"
+                )
+            if not verification_allows_completion(record):
+                raise MissionTransitionRejected(
+                    "advisory_verification_requires_independent_verifier"
+                )
+            if str(payload.get("verification_verifier_id") or "") != record.verifier_id:
+                raise MissionTransitionRejected("advisory_verification_verifier_mismatch")
+            if payload.get("verification_independent") is not True:
+                raise MissionTransitionRejected(
+                    "advisory_verification_independence_unproven"
+                )
+            producer_id = str(
+                contribution.get("engine_id") or contribution.get("agent_id") or ""
+            ).strip()
+            if not producer_id or record.producer_id != producer_id:
+                raise MissionTransitionRejected("advisory_verification_producer_mismatch")
+            if actor_id == producer_id:
+                raise MissionTransitionRejected(
+                    "advisory_verification_producer_cannot_verify_own_output"
+                )
+            if self.verification_authority is None:
+                raise MissionTransitionRejected(
+                    "advisory_verification_authority_unavailable"
+                )
+            if not self.verification_authority.completion_allowed(record):
+                raise MissionTransitionRejected(
+                    "advisory_verification_not_independently_issued"
+                )
             task_status[task_id] = "verified"
             task_results[task_id] = {
                 "engine_id": engine_id,
@@ -664,9 +780,14 @@ class MissionStateMachine:
                 "advisory": True,
                 "authority": "none",
                 "side_effect_class": "advisory_only",
-                "verification_provenance": "operator_attested_advisory",
+                "verification_provenance": VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
                 "verification_ref": verification_ref[:500],
                 "verification_attested_by": actor_id,
+                "verification_verifier_id": record.verifier_id,
+                "verification_producer_id": record.producer_id,
+                "verification_result": record.result,
+                "verification_independent": True,
+                "verification_record": record.to_dict(),
                 "agent_contributions": list(existing_result.get("agent_contributions") or []),
             }
             event_task_id = task_id

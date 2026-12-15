@@ -98,6 +98,22 @@ def _is_service_auth_only(path: str) -> bool:
     return path in SERVICE_AUTH_ONLY_EXACT
 
 
+def _is_director_session_renewal_transport(request: Request) -> bool:
+    """Allow only the exact machine-authenticated Director renewal POSTs.
+
+    The mounted Director handlers independently validate the registered key,
+    workspace/grants and DPoP proof. This bypasses only the outer human-token
+    middleware; it does not make the renewal handlers unauthenticated.
+    """
+    if str(getattr(request, "method", "") or "").upper() != "POST":
+        return False
+    path = str(getattr(getattr(request, "url", None), "path", "") or "")
+    return path in {
+        "/director/workload/session-renewal-nonce",
+        "/director/workload/session-renewal",
+    }
+
+
 def _is_director_dpop_workload_request(request: Request) -> bool:
     """Let only exact DPoP swarm routes reach the Director's workload verifier.
 
@@ -185,6 +201,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             request.method == "OPTIONS"
             or _is_public(path)
             or _is_service_auth_only(path)
+            or _is_director_session_renewal_transport(request)
             or _is_director_dpop_workload_request(request)
         ):
             response = await call_next(request)

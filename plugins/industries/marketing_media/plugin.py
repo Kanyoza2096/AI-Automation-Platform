@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class MarketingMediaPlugin(IndustryPlugin):
+    owner = "kdo.sector.marketing_media"
     pack_id = "marketing_media"
     pack_version = "1.1"
     display_name = "Marketing & Media"

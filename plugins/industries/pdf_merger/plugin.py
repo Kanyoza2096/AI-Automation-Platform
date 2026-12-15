@@ -17,6 +17,7 @@ logger = logging.getLogger("kanyoza.plugins.pdf_merger")
 
 
 class PDFMergerPlugin(IndustryPlugin):
+    owner = "kdo.sector.pdf_merger"
     pack_id = "pdf_merger"
     pack_version = "1.0"
     display_name = "PDF Document Processing"

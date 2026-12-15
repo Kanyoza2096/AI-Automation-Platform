@@ -78,7 +78,7 @@ class FakeGmail:
             self.messages[message_id] = {
                 "id": message_id,
                 "threadId": "thread-" + message_id,
-                "labelIds": ["CATEGORY_PROMOTIONS"],
+                "labelIds": ["INBOX", "CATEGORY_PROMOTIONS"],
                 "internalDate": str(int((datetime.now(timezone.utc) - timedelta(days=45)).timestamp() * 1000)),
                 "payload": {
                     "mimeType": "text/plain",

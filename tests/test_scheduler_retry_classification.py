@@ -230,7 +230,7 @@ def test_ineligible_stale_dead_letter_slot_returns_held_signal():
     assert signal == "STALE_HELD"
 
 
-def test_abandoned_created_scheduled_slot_uses_same_job_evidence_gated_recovery():
+def test_abandoned_created_scheduled_slot_is_archived_not_requeued():
     from types import SimpleNamespace
 
     from models.automation_job import JobStatus
@@ -244,14 +244,6 @@ def test_abandoned_created_scheduled_slot_uses_same_job_evidence_gated_recovery(
         brand_id="brand-a",
         workspace_id="workspace-a",
     )
-    recovered = SimpleNamespace(
-        id="row-created",
-        job_id="pub-created",
-        idempotency_key=original.idempotency_key,
-        status=JobStatus.QUEUED,
-        brand_id="brand-a",
-        workspace_id="workspace-a",
-    )
 
     class JobServiceStub:
         called = None
@@ -262,9 +254,9 @@ def test_abandoned_created_scheduled_slot_uses_same_job_evidence_gated_recovery(
             assert workspace_id == "workspace-a"
             return original
 
-        async def recover_unstarted_created_scheduled_job(self, **kwargs):
+        async def archive_abandoned_unstarted_job(self, **kwargs):
             self.called = kwargs
-            return recovered
+            return {"job_id": original.job_id, "archived": True}
 
     scheduler = BrandScheduler.__new__(BrandScheduler)
     scheduler.brand = SimpleNamespace(id="brand-a", name="Brand A")
@@ -279,13 +271,15 @@ def test_abandoned_created_scheduled_slot_uses_same_job_evidence_gated_recovery(
         source="scheduled",
     )
 
-    assert job is recovered
-    assert signal == original.idempotency_key
+    # Terminal slot: no job is returned, so no workflow can be started.
+    assert job is None
+    assert signal == "SLOT_TERMINAL"
     assert scheduler._job_service.called == {
         "job_id": "pub-created",
         "brand_id": "brand-a",
         "workspace_id": "workspace-a",
         "idempotency_key": original.idempotency_key,
+        "expected_status": JobStatus.CREATED,
     }
 
 
@@ -308,7 +302,7 @@ def test_created_slot_stays_held_when_recovery_has_no_proof():
         async def find_by_idempotency_key(self, *_args, **_kwargs):
             return existing
 
-        async def recover_unstarted_created_scheduled_job(self, **_kwargs):
+        async def archive_abandoned_unstarted_job(self, **_kwargs):
             return None
 
     scheduler = BrandScheduler.__new__(BrandScheduler)

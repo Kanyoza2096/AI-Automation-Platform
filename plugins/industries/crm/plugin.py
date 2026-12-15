@@ -9,6 +9,7 @@ logger = logging.getLogger("kanyoza.plugins.crm")
 
 
 class CRMPlugin(IndustryPlugin):
+    owner = "kdo.sector.crm"
     pack_id = "crm"
     pack_version = "1.1"
     display_name = "Customer Relationship Management"

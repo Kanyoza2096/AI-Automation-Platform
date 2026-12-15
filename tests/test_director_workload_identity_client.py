@@ -381,6 +381,183 @@ def test_director_workload_client_reads_optional_loopback_transport_from_environ
     assert client.transport_origin == "http://127.0.0.1:10000"
 
 
+def test_director_workload_client_defaults_to_director_mount():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        if path == "/director/workload/nonce":
+            return {
+                "nonce": "n",
+                "token_endpoint_uri": "https://kdo.example/director/workload/token",
+                "purpose": "issuance",
+            }
+        if path == "/director/workload/token":
+            return {
+                "access_token": "signed.jwt.token",
+                "token_type": "DPoP",
+                "expires_in": 300,
+                "scope": ["director:read", "director:swarm"],
+            }
+        raise AssertionError(path)
+
+    client._post = fake_post
+    assert client.mount_path == "/director"
+    assert client._access_token() == "signed.jwt.token"
+    assert calls == ["/director/workload/nonce", "/director/workload/token"]
+
+
+def test_director_workload_client_supports_alternate_mount_for_token_and_renewal():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+        mount_path="/api/director/",
+    )
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        if path == "/api/director/workload/nonce":
+            return {
+                "nonce": "n",
+                "token_endpoint_uri": "https://kdo.example/api/director/workload/token",
+                "purpose": "issuance",
+            }
+        if path == "/api/director/workload/token":
+            return {
+                "access_token": "signed.jwt.token",
+                "token_type": "DPoP",
+                "expires_in": 300,
+                "scope": ["director:read", "director:swarm"],
+            }
+        if path == "/api/director/workload/session-renewal-nonce":
+            return _renewal_challenge(
+                uri="https://kdo.example/api/director/workload/session-renewal"
+            )
+        if path == "/api/director/workload/session-renewal":
+            return _renewal_receipt()
+        raise AssertionError(path)
+
+    client._post = fake_post
+    assert client.mount_path == "/api/director"
+    assert client._access_token() == "signed.jwt.token"
+    client.renew_session()
+    assert calls == [
+        "/api/director/workload/nonce",
+        "/api/director/workload/token",
+        "/api/director/workload/session-renewal-nonce",
+        "/api/director/workload/session-renewal",
+    ]
+
+
+@pytest.mark.parametrize(
+    "token_endpoint_uri",
+    [
+        "http://kdo.example/api/director/workload/token",
+        "https://attacker.example/api/director/workload/token",
+        "https://kdo.example/director/workload/token",
+        "https://kdo.example/api/director/workload/token?x=1",
+        "https://kdo.example/api/director/other/token",
+    ],
+)
+def test_director_workload_client_rejects_foreign_token_endpoint_under_alternate_mount(
+    token_endpoint_uri,
+):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+        mount_path="/api/director",
+    )
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        if path == "/api/director/workload/nonce":
+            return {
+                "nonce": "n",
+                "token_endpoint_uri": token_endpoint_uri,
+                "purpose": "issuance",
+            }
+        raise AssertionError(path)
+
+    client._post = fake_post
+    with pytest.raises(DirectorWorkloadDispatchError, match="token_endpoint_untrusted"):
+        client._access_token()
+
+
+@pytest.mark.parametrize(
+    "renewal_uri",
+    [
+        "http://kdo.example/api/director/workload/session-renewal",
+        "https://attacker.example/api/director/workload/session-renewal",
+        "https://kdo.example/director/workload/session-renewal",
+        "https://kdo.example/api/director/workload/session-renewal?x=1",
+        "https://kdo.example/api/director/other/session-renewal",
+    ],
+)
+def test_director_workload_client_rejects_foreign_renewal_endpoint_under_alternate_mount(
+    renewal_uri,
+):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+        mount_path="/api/director",
+    )
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        if path == "/api/director/workload/session-renewal-nonce":
+            return _renewal_challenge(uri=renewal_uri)
+        raise AssertionError(path)
+
+    client._post = fake_post
+    with pytest.raises(
+        DirectorWorkloadDispatchError, match="session_renewal_endpoint_untrusted"
+    ):
+        client.renew_session()
+
+
+@pytest.mark.parametrize(
+    "mount_path",
+    [
+        "https://kdo.example/director",
+        "/director?token=unsafe",
+        "/director/../admin",
+        "/director//admin",
+        "/director path",
+        "/director\\admin",
+    ],
+)
+def test_director_workload_client_rejects_untrusted_mount_path(mount_path):
+    with pytest.raises(DirectorWorkloadDispatchError, match="mount_path_invalid"):
+        DirectorWorkloadClient(
+            origin="https://kdo.example",
+            workspace_id="workspace-a",
+            agent_id="director-agent-a",
+            private_key_b64=_seed_b64(),
+            mount_path=mount_path,
+        )
+
+
+def test_director_workload_client_reads_mount_path_from_environment(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", "https://kdo.example")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", "director-agent-a")
+    monkeypatch.setenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", _seed_b64())
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_MOUNT_PATH", "/api/director")
+
+    client = DirectorWorkloadClient.from_environment(workspace_id="workspace-a")
+
+    assert client.mount_path == "/api/director"
+
 
 def test_director_workload_wave_idempotency_is_stable_per_task_and_agent_batch():
     client = DirectorWorkloadClient(
@@ -409,7 +586,7 @@ def test_director_workload_wave_idempotency_is_stable_per_task_and_agent_batch()
         "correlation_id": "correlation-a",
         "request_id": "request-a",
         "task_dependencies": {"task-a": []},
-        "candidate_assignments": [],
+        "candidate_assignments": None,
         "complexity_score": 0.4,
     }
 
@@ -460,7 +637,7 @@ def test_director_workload_dispatch_skips_tasks_with_completed_contributions():
         correlation_id="correlation-a",
         request_id="request-a",
         task_dependencies={"task-a": [], "task-b": ["task-a"]},
-        candidate_assignments=[],
+        candidate_assignments=None,
         complexity_score=0.4,
     )
 
@@ -507,7 +684,7 @@ def test_director_workload_dispatch_does_not_run_dependent_task_without_active_p
             correlation_id="correlation-a",
             request_id="request-a",
             task_dependencies={"task-a": [], "task-b": ["task-a"]},
-            candidate_assignments=[],
+            candidate_assignments=None,
             complexity_score=0.4,
         )
 
@@ -540,9 +717,765 @@ def test_director_workload_dispatch_acknowledges_all_completed_mission_tasks():
         correlation_id="correlation-a",
         request_id="request-a",
         task_dependencies={"task-a": []},
-        candidate_assignments=[],
+        candidate_assignments=None,
         complexity_score=0.4,
     )
 
     assert result["status"] == "already_completed"
     assert result["worker_waves"] == []
+
+
+def _renewal_challenge(*, uri="https://kdo.example/director/workload/session-renewal"):
+    return {
+        "nonce": "renewal-once",
+        "purpose": "session_renewal",
+        "renewal_endpoint_uri": uri,
+        "session_ttl_seconds": 28800,
+    }
+
+
+def _renewal_receipt(**overrides):
+    from datetime import datetime, timedelta, timezone
+
+    receipt = {
+        "status": "active",
+        "workspace_id": "workspace-a",
+        "agent_id": "director-agent-a",
+        "session_id": "wds-new",
+        "environment": "production",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat(),
+        "key_expires_at": None,
+        "session_reused": False,
+        "granted_scopes": ["director:read", "director:dispatch", "director:swarm"],
+        "authority_added": False,
+        "renewal_source": "director_workload_self_renewal",
+    }
+    receipt.update(overrides)
+    return receipt
+
+
+def test_director_client_renews_only_after_no_active_session_and_retries_issuance_once():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append((path, dict(body), authorization, proof))
+        if path == "/director/workload/nonce" and sum(1 for c in calls if c[0] == path) == 1:
+            raise DirectorWorkloadDispatchError(
+                "director_workload_http_rejected:/director/workload/nonce:403:no_active_registered_workload_grant"
+            )
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            assert body["possession_proof"]
+            assert body["session_ttl_seconds"] == 28800
+            assert body["workspace_id"] == "workspace-a"
+            assert body["agent_id"] == "director-agent-a"
+            # The renewal proof is bound to the exact renewal URI, not a token.
+            _, claims, _ = body["possession_proof"].split(".")
+            decoded = json.loads(
+                base64.urlsafe_b64decode(claims + "=" * ((4 - len(claims) % 4) % 4))
+            )
+            assert decoded["htm"] == "POST"
+            assert decoded["htu"] == "https://kdo.example/director/workload/session-renewal"
+            assert "ath" not in decoded
+            return _renewal_receipt()
+        if path == "/director/workload/nonce":
+            return {
+                "nonce": "fresh-issuance",
+                "token_endpoint_uri": "https://kdo.example/director/workload/token",
+                "purpose": "issuance",
+            }
+        if path == "/director/workload/token":
+            assert body["requested_scopes"] == ["director:read", "director:swarm"]
+            return {
+                "access_token": "signed.jwt.token",
+                "token_type": "DPoP",
+                "expires_in": 300,
+                "scope": ["director:read", "director:swarm"],
+            }
+        raise AssertionError(path)
+
+    client._post = fake_post
+    assert client._access_token() == "signed.jwt.token"
+    paths = [call[0] for call in calls]
+    assert paths.count("/director/workload/session-renewal-nonce") == 1
+    assert paths.count("/director/workload/session-renewal") == 1
+    assert paths.count("/director/workload/nonce") == 2
+    assert paths.count("/director/workload/token") == 1
+
+
+def test_director_client_does_not_renew_for_unrelated_403():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        raise DirectorWorkloadDispatchError(
+            "director_workload_http_rejected:/director/workload/nonce:403:workload_scope_not_granted"
+        )
+
+    client._post = fake_post
+    with pytest.raises(DirectorWorkloadDispatchError):
+        client._access_token()
+    assert calls == ["/director/workload/nonce"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "director_workload_http_rejected:/director/workload/nonce:401:no_active_registered_workload_grant",
+        "director_workload_http_rejected:/director/workload/nonce:502:no_active_registered_workload_grant",
+        "director_workload_http_rejected:/director/workload/nonce:502:non_json_html_response",
+        "director_workload_http_rejected:/director/workload/nonce:403:no_active_registered_workload_grant_extra",
+    ],
+)
+def test_director_client_does_not_treat_gateway_401_403_502_as_expired_session(error):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        raise DirectorWorkloadDispatchError(error)
+
+    client._post = fake_post
+    with pytest.raises(DirectorWorkloadDispatchError):
+        client._access_token()
+    assert calls == ["/director/workload/nonce"]
+
+
+def test_director_client_renews_at_most_once_then_fails_closed():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        if path == "/director/workload/nonce":
+            raise DirectorWorkloadDispatchError(
+                "director_workload_http_rejected:/director/workload/nonce:403:no_active_registered_workload_grant"
+            )
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            return _renewal_receipt()
+        raise AssertionError(path)
+
+    client._post = fake_post
+    with pytest.raises(DirectorWorkloadDispatchError, match="no_active_registered_workload_grant"):
+        client._access_token()
+    assert calls.count("/director/workload/nonce") == 2
+    assert calls.count("/director/workload/session-renewal-nonce") == 1
+    assert calls.count("/director/workload/session-renewal") == 1
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://kdo.example/director/workload/session-renewal",
+        "https://attacker.example/director/workload/session-renewal",
+        "https://kdo.example/director/workload/session-renewal?x=1",
+        "https://kdo.example/other/workload/session-renewal",
+    ],
+)
+def test_director_client_rejects_untrusted_renewal_endpoint(uri):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        if path == "/director/workload/nonce":
+            raise DirectorWorkloadDispatchError(
+                "director_workload_http_rejected:/director/workload/nonce:403:no_active_registered_workload_grant"
+            )
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge(uri=uri)
+        raise AssertionError(path)
+
+    client._post = fake_post
+    with pytest.raises(DirectorWorkloadDispatchError, match="renewal_endpoint_untrusted"):
+        client._access_token()
+    assert "/director/workload/session-renewal" not in calls
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"workspace_id": "workspace-b"},
+        {"agent_id": "director-other"},
+        {"granted_scopes": ["director:read", "director:swarm", "director:publish"]},
+        {"granted_scopes": ["director:read", "director:swarm"]},
+        {"authority_added": True},
+        {"status": "inactive"},
+        {"session_id": ""},
+        {"environment": ""},
+        {"key_expires_at": "2099-01-01T00:00:00+00:00"},
+        {"expires_at": None},
+        {"expires_at": "not-a-timestamp"},
+        {"expires_at": "2000-01-01T00:00:00+00:00"},
+        {"renewal_source": "other"},
+        {"session_reused": "yes"},
+    ],
+)
+def test_director_client_rejects_invalid_renewal_response(overrides):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        if path == "/director/workload/nonce":
+            raise DirectorWorkloadDispatchError(
+                "director_workload_http_rejected:/director/workload/nonce:403:no_active_registered_workload_grant"
+            )
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            return _renewal_receipt(**overrides)
+        raise AssertionError(path)
+
+    client._post = fake_post
+    with pytest.raises(DirectorWorkloadDispatchError, match="renewal_response_invalid"):
+        client._access_token()
+
+
+def test_director_client_cached_token_after_expiry_renews_once_and_retries_resource_nonce():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    client._token = "cached.jwt.token"
+    client._token_expires_at = 10**12
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append((path, authorization, proof))
+        if path == "/director/workload/resource-nonce":
+            if sum(1 for c in calls if c[0] == path) == 1:
+                raise DirectorWorkloadDispatchError(
+                    "director_workload_http_rejected:/director/workload/resource-nonce:403:no_active_registered_workload_grant"
+                )
+            return {"nonce": "resource-nonce", "purpose": "resource"}
+        if path == "/director/workload/nonce":
+            if sum(1 for c in calls if c[0] == path) == 1:
+                raise DirectorWorkloadDispatchError(
+                    "director_workload_http_rejected:/director/workload/nonce:403:no_active_registered_workload_grant"
+                )
+            return {
+                "nonce": "issuance-nonce",
+                "token_endpoint_uri": "https://kdo.example/director/workload/token",
+                "purpose": "issuance",
+            }
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            return _renewal_receipt()
+        if path == "/director/workload/token":
+            return {
+                "access_token": "fresh.jwt.token",
+                "token_type": "DPoP",
+                "expires_in": 300,
+                "scope": ["director:read", "director:swarm"],
+            }
+        if path == "/director/missions/mission-a/orchestration/swarm/assess":
+            assert authorization == "DPoP fresh.jwt.token"
+            assert proof
+            return {"status": "accepted"}
+        raise AssertionError(path)
+
+    client._post = fake_post
+    result = client._authorized_post(
+        "/director/missions/mission-a/orchestration/swarm/assess", {"task_ids": ["t"]}
+    )
+    assert result == {"status": "accepted"}
+    paths = [call[0] for call in calls]
+    assert paths.count("/director/workload/session-renewal") == 1
+    assert paths.count("/director/workload/resource-nonce") == 2
+    assert paths.count("/director/workload/nonce") == 2
+
+
+def test_director_client_resource_nonce_second_expiry_fails_closed_without_endless_retry():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    client._token = "cached.jwt.token"
+    client._token_expires_at = 10**12
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        if path == "/director/workload/resource-nonce":
+            # Every resource-nonce attempt reports the expired session, even
+            # after the bounded renewal and token re-acquisition succeed.
+            raise DirectorWorkloadDispatchError(
+                "director_workload_http_rejected:/director/workload/resource-nonce:403:no_active_registered_workload_grant"
+            )
+        if path == "/director/workload/nonce":
+            if sum(1 for c in calls if c == path) == 1:
+                raise DirectorWorkloadDispatchError(
+                    "director_workload_http_rejected:/director/workload/nonce:403:no_active_registered_workload_grant"
+                )
+            return {
+                "nonce": "issuance-nonce",
+                "token_endpoint_uri": "https://kdo.example/director/workload/token",
+                "purpose": "issuance",
+            }
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            return _renewal_receipt()
+        if path == "/director/workload/token":
+            return {
+                "access_token": "fresh.jwt.token",
+                "token_type": "DPoP",
+                "expires_in": 300,
+                "scope": ["director:read", "director:swarm"],
+            }
+        raise AssertionError(path)
+
+    client._post = fake_post
+    with pytest.raises(DirectorWorkloadDispatchError, match="no_active_registered_workload_grant"):
+        client._authorized_post("/director/missions/m/swarm/assess", {})
+    # One bounded renewal; the second resource-nonce rejection is final.
+    assert calls.count("/director/workload/session-renewal") == 1
+    assert calls.count("/director/workload/nonce") == 2
+    assert calls.count("/director/workload/resource-nonce") == 2
+    assert "/director/missions/m/swarm/assess" not in calls
+
+
+# ── Proactive Director workload session renewal ───────────────────────────────
+import random as _random
+import threading as _threading
+import time as _time
+
+from services.director_workload_identity_client import (
+    DirectorWorkloadSessionManager,
+    get_director_workload_session_manager,
+    stop_director_workload_session_managers,
+)
+
+
+class _FakeSessionClient:
+    def __init__(self, expiry, *, next_expiry=None, fail=None, renew_delay=0.0):
+        self.session_expires_at = expiry
+        self.next_expiry = next_expiry
+        self.fail = fail
+        self.renew_delay = renew_delay
+        self.renew_calls = 0
+        self._lock = _threading.Lock()
+
+    def renew_session(self):
+        with self._lock:
+            self.renew_calls += 1
+        if self.renew_delay:
+            _time.sleep(self.renew_delay)
+        if self.fail is not None:
+            raise self.fail
+        if self.next_expiry is not None:
+            self.session_expires_at = self.next_expiry
+
+
+def _manager(client, **kwargs):
+    kwargs.setdefault("random_source", _random.Random(0))
+    return DirectorWorkloadSessionManager(client, **kwargs)
+
+
+def test_session_manager_renews_proactively_before_expiry():
+    now = 1_800_000_000.0
+    expiry = now + 8 * 3600
+    client = _FakeSessionClient(expiry, next_expiry=expiry + 8 * 3600)
+    manager = _manager(client)
+    # Outside the window: no renewal.
+    assert manager.ensure_session(now=now) is False
+    assert client.renew_calls == 0
+    # Inside the renewal window, but before expiry: proactive renewal.
+    assert manager.ensure_session(now=expiry - 120) is True
+    assert client.renew_calls == 1
+    assert manager.status()["last_outcome"] == "renewed"
+
+
+def test_session_manager_schedule_is_before_expiry_and_jittered():
+    now = 1_800_000_000.0
+    expiry = now + 8 * 3600
+    manager_a = _manager(_FakeSessionClient(expiry), renewal_window_seconds=1800, random_source=_random.Random(1))
+    manager_b = _manager(_FakeSessionClient(expiry), renewal_window_seconds=1800, random_source=_random.Random(2))
+    manager_a.ensure_session(now=now)
+    manager_b.ensure_session(now=now)
+    assert expiry - 1800 <= manager_a._renew_at < expiry
+    assert expiry - 1800 <= manager_b._renew_at < expiry
+    assert manager_a._renew_at != manager_b._renew_at
+
+
+def test_session_manager_does_not_renew_without_known_expiry():
+    client = _FakeSessionClient(None)
+    manager = _manager(client)
+    assert manager.ensure_session(now=1_800_000_000.0) is False
+    assert client.renew_calls == 0
+    assert manager.status()["last_outcome"] == "no_session_expiry_known"
+
+
+def test_session_manager_recovers_an_already_expired_session():
+    now = 1_800_000_000.0
+    client = _FakeSessionClient(now - 5, next_expiry=now + 8 * 3600)
+    manager = _manager(client)
+    assert manager.ensure_session(now=now) is True
+    assert client.renew_calls == 1
+
+
+def test_session_manager_serializes_concurrent_renewals():
+    now = 1_800_000_000.0
+    expiry = now - 1
+    client = _FakeSessionClient(expiry, next_expiry=now + 8 * 3600, renew_delay=0.05)
+    manager = _manager(client)
+    results = []
+    barrier = _threading.Barrier(8)
+
+    def worker():
+        barrier.wait()
+        results.append(manager.ensure_session(now=now))
+
+    threads = [_threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+    assert client.renew_calls == 1
+    assert results.count(True) == 1
+
+
+def test_session_manager_backs_off_after_transient_failure_without_tight_loop():
+    now = 1_800_000_000.0
+    expiry = now - 1
+    client = _FakeSessionClient(
+        expiry, fail=DirectorWorkloadDispatchError(
+            "director_workload_endpoint_unavailable:/director/workload/session-renewal:URLError"
+        )
+    )
+    manager = _manager(client, min_backoff_seconds=30, max_backoff_seconds=900)
+    assert manager.ensure_session(now=now) is False
+    assert client.renew_calls == 1
+    status = manager.status()
+    assert status["consecutive_failures"] == 1
+    assert status["last_outcome"].startswith("renewal_failed:")
+    # A second call before the backoff elapses must not retry.
+    assert manager.ensure_session(now=now + 1) is False
+    assert client.renew_calls == 1
+    # After the backoff, exactly one more attempt; the delay grows.
+    retry_at = manager._next_attempt_at
+    assert manager.ensure_session(now=retry_at + 1) is False
+    assert client.renew_calls == 2
+    assert manager._next_attempt_at > retry_at
+
+
+def test_session_manager_revoked_identity_or_key_fails_closed_with_backoff():
+    now = 1_800_000_000.0
+    client = _FakeSessionClient(
+        now - 1,
+        fail=DirectorWorkloadDispatchError(
+            "director_workload_http_rejected:/director/workload/session-renewal:403:director_session_renewal_rejected"
+        ),
+    )
+    manager = _manager(client)
+    assert manager.ensure_session(now=now) is False
+    status = manager.status()
+    assert status["last_outcome"] == "renewal_failed:director_session_renewal_rejected"
+    assert status["consecutive_failures"] == 1
+    assert status["next_attempt_at"] is not None
+
+
+def test_session_manager_shutdown_stops_background_thread():
+    now = 1_800_000_000.0
+    client = _FakeSessionClient(now + 8 * 3600)
+    manager = _manager(client)
+    manager.clock = lambda: now
+    manager.start()
+    try:
+        assert manager.status()["running"] is True
+    finally:
+        manager.stop(timeout=2)
+    assert manager.status()["running"] is False
+    assert client.renew_calls == 0
+
+
+def test_session_manager_run_exits_on_preexisting_stop_event():
+    manager = _manager(_FakeSessionClient(1_800_000_000.0 + 60))
+    stop = _threading.Event()
+    stop.set()
+    manager.run(stop_event=stop)
+    assert manager.client.renew_calls == 0
+
+
+def test_session_manager_status_exposes_only_safe_fields():
+    now = 1_800_000_000.0
+    manager = _manager(_FakeSessionClient(now + 3600))
+    status = manager.status()
+    assert set(status) == {
+        "session_expires_at", "renew_at", "renewal_window_seconds",
+        "consecutive_failures", "next_attempt_at", "last_renewed_at",
+        "last_outcome", "running",
+    }
+    serialized = json.dumps(status)
+    assert "access_token" not in serialized
+    assert "possession_proof" not in serialized
+    assert "private" not in serialized.lower()
+
+
+def test_get_session_manager_reuses_standard_client_across_dispatches(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PROACTIVE_RENEWAL_ENABLED", "false")
+    stop_director_workload_session_managers()
+    created = []
+
+    class StandardClient(_FakeSessionClient):
+        def __init__(self):
+            super().__init__(1_800_000_000.0 + 8 * 3600)
+            self.origin = "https://kdo.example"
+            self.workspace_id = "workspace-a"
+            self.agent_id = "director-a"
+            self.public_jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+
+    class Factory:
+        @classmethod
+        def from_environment(cls, *, workspace_id):
+            assert workspace_id == "workspace-a"
+            client = StandardClient()
+            created.append(client)
+            return client
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.DirectorWorkloadClient", Factory
+    )
+    try:
+        first = get_director_workload_session_manager(workspace_id="workspace-a")
+        second = get_director_workload_session_manager(workspace_id="workspace-a")
+        assert first is second
+        assert first.client is second.client
+        assert len(created) == 1
+    finally:
+        stop_director_workload_session_managers()
+
+
+
+def test_session_manager_starts_by_default_and_shutdown_hook_stops_it(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PROACTIVE_RENEWAL_ENABLED", "true")
+    stop_director_workload_session_managers()
+
+    class StandardClient(_FakeSessionClient):
+        def __init__(self):
+            super().__init__(_time.time() + 8 * 3600)
+            self.origin = "https://kdo.example"
+            self.workspace_id = "workspace-a"
+            self.agent_id = "director-a"
+            self.public_jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+
+    class Factory:
+        @classmethod
+        def from_environment(cls, *, workspace_id):
+            assert workspace_id == "workspace-a"
+            return StandardClient()
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.DirectorWorkloadClient", Factory
+    )
+    try:
+        manager = get_director_workload_session_manager(workspace_id="workspace-a")
+        assert manager.status()["running"] is True
+        stop_director_workload_session_managers(timeout=2)
+        assert manager.status()["running"] is False
+    finally:
+        stop_director_workload_session_managers()
+
+    # The real dispatch caller obtains the manager lazily (which starts it)
+    # and drives an immediate due-session check before dispatch.
+    processor = (
+        Path(__file__).resolve().parents[1]
+        / "services" / "director" / "scheduled_mission_processor.py"
+    ).read_text(encoding="utf-8")
+    assert "get_director_workload_session_manager(workspace_id=workspace_id)" in processor
+    assert "await asyncio.to_thread(manager.ensure_session)" in processor
+
+    # Application lifespan shutdown must stop the process-level managers.
+    main = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    lifespan = main[main.index("async def lifespan("):main.index("def create_app()")]
+    assert "from services.director_workload_identity_client import (" in lifespan
+    assert "stop_director_workload_session_managers, timeout=5.0" in lifespan
+
+
+def test_client_observes_session_expiry_from_token_and_renewal_responses():
+    from datetime import datetime, timedelta, timezone
+
+    observed = []
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+        session_observer=observed.append,
+    )
+    now = datetime.now(timezone.utc)
+    token_expiry = (now + timedelta(hours=1)).isoformat()
+    renewal_expiry = (now + timedelta(hours=8)).isoformat()
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        if path == "/director/workload/nonce":
+            return {
+                "nonce": "n",
+                "token_endpoint_uri": "https://kdo.example/director/workload/token",
+                "purpose": "issuance",
+            }
+        if path == "/director/workload/token":
+            return {
+                "access_token": "signed.jwt.token",
+                "token_type": "DPoP",
+                "expires_in": 300,
+                "scope": ["director:read", "director:swarm"],
+                "session_expires_at": token_expiry,
+            }
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            receipt = _renewal_receipt()
+            receipt["expires_at"] = renewal_expiry
+            return receipt
+        raise AssertionError(path)
+
+    client._post = fake_post
+    client._access_token()
+    expected_token = datetime.fromisoformat(token_expiry).timestamp()
+    assert client.session_expires_at == expected_token
+    assert observed == [expected_token]
+    client.renew_session()
+    expected_renewal = datetime.fromisoformat(renewal_expiry).timestamp()
+    assert client.session_expires_at == expected_renewal
+    assert observed[-1] == expected_renewal
+
+
+def test_client_records_only_sanitized_renewal_receipt_fields():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    assert client.last_renewal_receipt is None
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            return _renewal_receipt(session_reused=True)
+        raise AssertionError(path)
+
+    client._post = fake_post
+    client.renew_session()
+    receipt = client.last_renewal_receipt
+    assert set(receipt) == {
+        "session_id",
+        "expires_at",
+        "environment",
+        "session_reused",
+        "renewal_source",
+    }
+    assert receipt["session_id"] == "wds-new"
+    assert receipt["session_reused"] is True
+    assert receipt["renewal_source"] == "director_workload_self_renewal"
+    assert receipt["expires_at"] == client.session_expires_at
+
+
+def test_peek_session_manager_never_creates_or_starts_a_manager():
+    from services.director_workload_identity_client import (
+        peek_director_workload_session_manager,
+        stop_director_workload_session_managers,
+    )
+
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    stop_director_workload_session_managers()
+    try:
+        assert (
+            peek_director_workload_session_manager(
+                workspace_id="workspace-a", client=client
+            )
+            is None
+        )
+        manager = get_director_workload_session_manager(
+            workspace_id="workspace-a", client=client, start=False
+        )
+        assert (
+            peek_director_workload_session_manager(
+                workspace_id="workspace-a", client=client
+            )
+            is manager
+        )
+        # A different workspace never reuses another workspace's manager.
+        assert (
+            peek_director_workload_session_manager(
+                workspace_id="workspace-b", client=client
+            )
+            is None
+        )
+        assert manager.status()["running"] is False
+    finally:
+        stop_director_workload_session_managers()
+
+
+def test_session_manager_advancing_expiry_schedules_far_future_wakeup():
+    now = 1_800_000_000.0
+    expiry = now + 120
+    client = _FakeSessionClient(expiry, next_expiry=now + 8 * 3600)
+    manager = _manager(client)
+    assert manager.ensure_session(now=now) is False
+    assert manager.ensure_session(now=expiry) is True
+    # A renewed session must move the renewal schedule with the new expiry;
+    # the thread only wakes at the bounded idle poll interval.
+    assert manager._renew_at is not None
+    assert manager._renew_at > expiry + 6 * 3600
+    assert manager.next_wakeup_delay(now=expiry + 1) == manager.max_sleep_seconds
+
+
+def test_session_manager_next_wakeup_does_not_busy_loop_during_min_interval():
+    now = 1_800_000_000.0
+    client = _FakeSessionClient(now - 1, next_expiry=now + 60)
+    manager = _manager(client, min_renewal_interval_seconds=60)
+    # Already expired -> renews once at `now`, producing a short new session.
+    assert manager.ensure_session(now=now) is True
+    # The new schedule may be inside the minimum interval; the next wakeup must
+    # wait for the interval instead of polling every second.
+    delay = manager.next_wakeup_delay(now=now + 1)
+    assert delay >= 30

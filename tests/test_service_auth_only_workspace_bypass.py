@@ -55,3 +55,26 @@ def test_registered_workload_exchange_routes_bypass_human_auth_exactly():
     assert '"/director/workload/keys"' not in middleware
     assert '"/director/workload/sessions/renew"' not in middleware
     assert '"/director/workload/"' not in middleware
+
+
+def test_director_session_renewal_transport_bypasses_human_middleware_only_for_exact_posts():
+    middleware = (ROOT / "middleware/request_context_middleware.py").read_text()
+
+    helper_start = middleware.index("def _is_director_session_renewal_transport(")
+    helper_end = middleware.index("\ndef _is_director_dpop_workload_request(", helper_start)
+    helper = middleware[helper_start:helper_end]
+
+    assert '"/director/workload/session-renewal-nonce"' in helper
+    assert '"/director/workload/session-renewal"' in helper
+    assert 'getattr(request, "method", "")' in helper
+    assert '!= "POST"' in helper
+    assert "or _is_director_session_renewal_transport(request)" in middleware
+
+    # This is an outer middleware bypass only. The route handlers remain
+    # responsible for registered-key validation and key-possession/DPoP proof.
+    api = (ROOT / "services/director/workload_identity_api.py").read_text()
+    assert 'async def director_session_renewal_nonce(' in api
+    assert 'async def director_session_renewal(' in api
+    assert "_director_renewal_thumbprint(body, request)" in api
+    assert 'purpose="session_renewal"' in api
+
