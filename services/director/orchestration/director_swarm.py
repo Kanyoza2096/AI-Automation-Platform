@@ -140,6 +140,15 @@ def _agent_snapshot(agents: Mapping[str, Any]) -> list[dict[str, Any]]:
                 _bounded_text(value, 200)
                 for value in (contribution.get("limitations") or [])[:4]
             ],
+            "evidence": [
+                {
+                    "ref": _bounded_text(source.get("ref"), 240),
+                    "title": _bounded_text(source.get("title"), 120),
+                    "url": _bounded_text(source.get("url"), 240),
+                }
+                for source in (contribution.get("evidence") or [])[:4]
+                if isinstance(source, Mapping) and source.get("ref")
+            ],
         })
     return output
 
