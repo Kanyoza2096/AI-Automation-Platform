@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.director.workspace_mission_budget import (
+    MissionBudgetReservation,
     WorkspaceMissionBudgetReservations,
 )
 
@@ -64,7 +65,7 @@ async def test_reserve_fails_closed_when_workspace_capacity_is_exhausted():
 
 
 @pytest.mark.asyncio
-async def test_uncertain_or_completed_reservation_is_not_reissued():
+async def test_uncertain_reservation_is_not_reissued():
     db = _FakeDb([{
         "reserved": False,
         "status": "uncertain",
@@ -82,7 +83,6 @@ async def test_uncertain_or_completed_reservation_is_not_reissued():
 async def test_finalize_requires_positive_database_receipt():
     db = _FakeDb([{"finalized": True, "status": "completed"}])
     store = WorkspaceMissionBudgetReservations(db=db, workspace_id="workspace-a")
-    from services.director.workspace_mission_budget import MissionBudgetReservation
     reservation = MissionBudgetReservation(
         workspace_id="workspace-a",
         mission_id="mission-a",
