@@ -1541,8 +1541,10 @@ def create_app(director: Director, *, redis_client=None):
             or plan.get("brand_id") != str(plan.get("brand_id") or "").strip()):
             raise HTTPException(409, "Persisted mission plan fingerprint or identity is invalid")
         task_ids = plan.get("canonical_task_ids")
+        snapshot_task_ids = getattr(snapshot, "task_ids", None)
         if (not isinstance(task_ids, list) or not task_ids or len(task_ids) > 50
-            or task_ids != (mission or {}).get("task_ids") or task_ids != state.get("task_ids")):
+            or task_ids != (mission or {}).get("task_ids")
+            or (snapshot_task_ids is not None and task_ids != list(snapshot_task_ids))):
             raise HTTPException(409, "Persisted mission task manifest does not match runtime state")
 
         trigger_source = str(plan.get("trigger_source") or "").strip().lower()
