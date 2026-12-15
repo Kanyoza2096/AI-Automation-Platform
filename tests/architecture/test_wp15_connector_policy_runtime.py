@@ -44,3 +44,23 @@ def test_enabled_runtime_builds_database_resolver_from_server_catalog(monkeypatc
 
     assert isinstance(resolver, DatabaseConnectorPolicyResolver)
     assert resolver._catalog["facebook"].version == "1.1.0"
+
+
+
+def test_action_kernel_factory_opts_in_facebook_message_only_when_enabled(monkeypatch):
+    from services.action_kernel import build_default_action_kernel
+
+    monkeypatch.delenv(CONNECTOR_GOVERNANCE_ENV, raising=False)
+    disabled = build_default_action_kernel(db=object(), allow_in_memory=True)
+    disabled_contract = disabled._contracts["facebook_message"]
+    assert disabled.connector_authorizer is None
+    assert disabled_contract.connector_key is None
+    assert disabled_contract.connector_action is None
+
+    monkeypatch.setenv(CONNECTOR_GOVERNANCE_ENV, "true")
+    enabled = build_default_action_kernel(db=object(), allow_in_memory=True)
+    enabled_contract = enabled._contracts["facebook_message"]
+    from services.director.connector_governance import DatabaseConnectorPolicyResolver
+    assert isinstance(enabled.connector_authorizer, DatabaseConnectorPolicyResolver)
+    assert enabled_contract.connector_key == "facebook"
+    assert enabled_contract.connector_action == "send_message"
