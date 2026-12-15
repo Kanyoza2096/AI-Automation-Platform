@@ -821,6 +821,20 @@ class ScheduledMissionProposalProcessor:
             "workspace_id": request["workspace_id"],
             "brand_id": request["brand_id"],
             "correlation_id": request["correlation_id"],
+            **({
+                "source_job": {
+                    "source_type": "scheduled_automation_job",
+                    "workspace_id": request["workspace_id"],
+                    "brand_id": request["brand_id"],
+                    "automation_job_id": request["automation_job_id"],
+                    "scheduler_job_id": request["job_id"],
+                    "automation_job_idempotency_key": request["automation_job_idempotency_key"],
+                    "idempotency_key": request["idempotency_key"],
+                    "request_id": request["request_id"],
+                    "correlation_id": request["correlation_id"],
+                    "request_fingerprint": request["request_fingerprint"],
+                }
+            } if request.get("trigger_source") == "scheduled" else {}),
             "trigger_source": str(request.get("trigger_source") or "scheduled"),
             **({"scheduled_slot": dict(request["scheduled_slot"])} if isinstance(request.get("scheduled_slot"), Mapping) else {}),
             "platform": request["platform"],
