@@ -222,3 +222,33 @@ async def drain_expired_unstarted_scheduled_jobs(
         if int(result.get("scanned_count") or 0) <= 0:
             break
     return {**totals, "reason_counts": reasons, "drained": not has_more}
+
+
+async def drain_unrestorable_held_publish_jobs(
+    *, job_service: Any, batch_size: int = DEFAULT_BATCH_SIZE, max_batches: int = DEFAULT_MAX_BATCHES,
+) -> dict[str, Any]:
+    """Archive stale publish checkpoints only when durable evidence proves no dispatch occurred."""
+    totals = {"batches": 0, "scanned": 0, "archived": 0, "protected": 0}
+    reasons: dict[str, int] = {}
+    has_more = True
+    while has_more and totals["batches"] < max(1, int(max_batches)):
+        result = await _run_recovery_rpc(
+            job_service=job_service,
+            rpc_name="sweep_unrestorable_held_publish_jobs",
+            params={"p_batch_size": _bounded_batch_size(batch_size)},
+        )
+        totals["batches"] += 1
+        totals["scanned"] += int(result.get("scanned_count") or 0)
+        totals["archived"] += int(result.get("archived_count") or 0)
+        totals["protected"] += int(result.get("protected_count") or 0)
+        batch_reasons = result.get("reason_counts")
+        if isinstance(batch_reasons, dict):
+            for reason, count in batch_reasons.items():
+                try:
+                    reasons[str(reason)] = reasons.get(str(reason), 0) + int(count)
+                except (TypeError, ValueError):
+                    continue
+        has_more = bool(result.get("has_more"))
+        if int(result.get("scanned_count") or 0) <= 0:
+            break
+    return {**totals, "reason_counts": reasons, "drained": not has_more}
