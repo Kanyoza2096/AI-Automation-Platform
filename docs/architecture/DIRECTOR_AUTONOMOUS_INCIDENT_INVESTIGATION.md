@@ -28,8 +28,11 @@ the existing guarded provider-recovery executor. That executor requires a live
 successful gateway probe and a transactional database recheck before queueing
 any eligible retry. It does **not** grant generic repair authority. Specialists
 remain read-only, and mission tasks remain `approval_required`.
-No service restart, shell command, deployment, environment change, database
-mutation, job replay, or publishing action is available through this workflow.
+No generic service restart, shell command, deployment, environment change,
+arbitrary database mutation, publication replay, or publishing action is
+available through this workflow. The sole automatic state-changing exception
+is the pre-existing provider-availability retry RPC, which requires a fresh
+successful gateway probe and rechecks job eligibility transactionally.
 
 All other incident classes currently have no general remediation executor in
 this path. If investigation finds no supported exact-class executor, Director
