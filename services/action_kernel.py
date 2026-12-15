@@ -1704,6 +1704,9 @@ def build_default_action_kernel(
             promoted["object_id"] = object_id
         return promoted
 
+    if connector_authorizer is None:
+        from services.director.connector_policy_runtime import build_connector_policy_resolver
+        connector_authorizer = build_connector_policy_resolver(db)
     kernel = ActionKernel(
         db, allow_in_memory=allow_in_memory,
         connector_authorizer=connector_authorizer,
@@ -1988,12 +1991,17 @@ def build_default_action_kernel(
             "recipient_id": recipient,
         }
 
+    facebook_connector_binding = (
+        {"connector_key": "facebook", "connector_action": "send_message"}
+        if connector_authorizer is not None else {}
+    )
     kernel.register(
         ActionContract(
             "facebook_message",
             risk_level="medium",
             required_parameters=("social_account_id", "recipient_id", "message"),
             handler=facebook_message,
+            **facebook_connector_binding,
         )
     )
 
