@@ -77,7 +77,8 @@ class BrandKnowledgeBaseMissionAdapter:
         )
 
         repository = KnowledgeRepository(supabase_client=self._repository_client)
-        selector = TopicSelector(
+        selector = await asyncio.to_thread(
+            TopicSelector,
             brand=brand,
             knowledge_repo=repository,
             knowledge_base_only=True,
