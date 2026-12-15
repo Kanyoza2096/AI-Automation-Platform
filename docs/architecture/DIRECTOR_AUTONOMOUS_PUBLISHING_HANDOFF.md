@@ -1,6 +1,10 @@
 # Director Autonomous Publishing Handoff
 
-Status: implementation contract; not enabled in production.
+Status: implementation is on the draft PR branch; not enabled in production.
+
+Branch implementation now includes the separate `director:publish_handoff` capability and audited grant route, mission-specific `/orchestration/publish/handoff` endpoint, manual/scheduled durable trigger-receipt checks, plan fingerprint and KB evidence validation, brand publication/schedule/rate checks, a Redis brand admission lock, and canonical DecisionGate/outbox handoff. Migration `230_director_manual_mission_receipt_lookup.sql` must be applied before manual-trigger handoffs can pass their durable receipt check.
+
+The grant has not been activated in production. The branch has not been merged or deployed, no production policy/identity was changed, and no post was published. CI and staging verification remain required.
 
 ## Product contract
 
@@ -44,15 +48,15 @@ A failed check creates no publish decision and no external side effect. It produ
 
 ## Durable handoff and idempotency
 
-The backend handoff must atomically (or via a durable transactional/outbox protocol) persist:
-- mission and trigger receipt identifiers;
+The backend handoff uses an ordered DecisionGate-plus-durable-outbox protocol to persist:
+- mission and verified trigger receipt identifiers;
 - workspace, brand, platform, and canonical task/evidence references;
-- content digest and exact action parameters;
+- content digest and exact action parameters in the DecisionGate record;
 - bounded DecisionGate decision id;
-- deterministic idempotency key;
-- outbox state and audit correlation.
+- deterministic mission idempotency key;
+- outbox payload, state, and correlation.
 
-A replay with the same mission/item/idempotency key returns the existing handoff. A conflicting payload under the same key is rejected. The worker never mints a missing decision. The provider is invoked only through the canonical Action Kernel/outbox path. Unknown provider outcome transitions to reconciliation/uncertain, not a second publish attempt.
+A replay with the same mission/item/idempotency key returns the existing handoff. The canonical outbox uses a deterministic item ID and preserves the Director evidence envelope. The worker never mints a missing decision. A decision without a successfully enqueued outbox item cannot cause a provider side effect. The provider is invoked only through the canonical Action Kernel/outbox path. Unknown provider outcome transitions to reconciliation/uncertain, not a second publish attempt.
 
 ## Required implementation sequence
 
