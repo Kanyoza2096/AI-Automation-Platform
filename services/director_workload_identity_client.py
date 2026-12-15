@@ -146,6 +146,9 @@ class DirectorWorkloadClient:
         self.clock = clock
         self.session_observer = session_observer
         self.session_expires_at: float | None = None
+        # Sanitized description of the last accepted renewal receipt. It is
+        # kept in memory for operator diagnostics and never returned verbatim.
+        self.last_renewal_receipt: dict[str, Any] | None = None
         self._lock = threading.Lock()
         self._token: str | None = None
         self._token_expires_at = 0
@@ -411,6 +414,13 @@ class DirectorWorkloadClient:
         self._token = None
         self._token_expires_at = 0
         self._observe_session_expiry(expiry)
+        self.last_renewal_receipt = {
+            "session_id": str(result["session_id"]),
+            "expires_at": expiry,
+            "environment": str(result["environment"]),
+            "session_reused": bool(result["session_reused"]),
+            "renewal_source": str(result["renewal_source"]),
+        }
 
     def renew_session(self) -> None:
         """Public, lock-serialized session renewal for the proactive scheduler."""
@@ -888,6 +898,24 @@ def get_director_workload_session_manager(
     return manager
 
 
+def peek_director_workload_session_manager(
+    *,
+    workspace_id: str,
+    client: DirectorWorkloadClient,
+) -> DirectorWorkloadSessionManager | None:
+    """Return the cached manager for one identity without creating or starting one."""
+    origin = getattr(client, "origin", None)
+    agent_id = getattr(client, "agent_id", None)
+    public_jwk = getattr(client, "public_jwk", None)
+    key_x = public_jwk.get("x") if isinstance(public_jwk, Mapping) else None
+    if not (origin and agent_id and key_x):
+        return None
+    with _MANAGER_LOCK:
+        return _MANAGERS.get(
+            (str(origin), str(workspace_id), str(agent_id), str(key_x))
+        )
+
+
 def stop_director_workload_session_managers(*, timeout: float = 5.0) -> None:
     """Stop and clear all process-level managers (host shutdown hook)."""
     with _MANAGER_LOCK:
@@ -902,5 +930,6 @@ __all__ = [
     "DirectorWorkloadDispatchError",
     "DirectorWorkloadSessionManager",
     "get_director_workload_session_manager",
+    "peek_director_workload_session_manager",
     "stop_director_workload_session_managers",
 ]

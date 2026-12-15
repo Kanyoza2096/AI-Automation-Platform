@@ -1382,6 +1382,79 @@ def test_client_observes_session_expiry_from_token_and_renewal_responses():
     assert observed[-1] == expected_renewal
 
 
+def test_client_records_only_sanitized_renewal_receipt_fields():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    assert client.last_renewal_receipt is None
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            return _renewal_receipt(session_reused=True)
+        raise AssertionError(path)
+
+    client._post = fake_post
+    client.renew_session()
+    receipt = client.last_renewal_receipt
+    assert set(receipt) == {
+        "session_id",
+        "expires_at",
+        "environment",
+        "session_reused",
+        "renewal_source",
+    }
+    assert receipt["session_id"] == "wds-new"
+    assert receipt["session_reused"] is True
+    assert receipt["renewal_source"] == "director_workload_self_renewal"
+    assert receipt["expires_at"] == client.session_expires_at
+
+
+def test_peek_session_manager_never_creates_or_starts_a_manager():
+    from services.director_workload_identity_client import (
+        peek_director_workload_session_manager,
+        stop_director_workload_session_managers,
+    )
+
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    stop_director_workload_session_managers()
+    try:
+        assert (
+            peek_director_workload_session_manager(
+                workspace_id="workspace-a", client=client
+            )
+            is None
+        )
+        manager = get_director_workload_session_manager(
+            workspace_id="workspace-a", client=client, start=False
+        )
+        assert (
+            peek_director_workload_session_manager(
+                workspace_id="workspace-a", client=client
+            )
+            is manager
+        )
+        # A different workspace never reuses another workspace's manager.
+        assert (
+            peek_director_workload_session_manager(
+                workspace_id="workspace-b", client=client
+            )
+            is None
+        )
+        assert manager.status()["running"] is False
+    finally:
+        stop_director_workload_session_managers()
+
+
 def test_session_manager_advancing_expiry_schedules_far_future_wakeup():
     now = 1_800_000_000.0
     expiry = now + 120

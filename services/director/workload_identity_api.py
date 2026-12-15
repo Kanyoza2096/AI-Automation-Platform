@@ -8,6 +8,7 @@ remain unavailable to autonomous workloads.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -49,6 +50,10 @@ from services.v71_19_agent_registry_postgres_repository import (
 
 
 logger = logging.getLogger("kanyoza.director.workload_identity_api")
+
+# Upper bound for one operator probe request. The probe client applies its own
+# per-socket timeout; this only bounds how long the HTTP request may wait.
+DIRECTOR_WORKLOAD_PROBE_REQUEST_TIMEOUT_SECONDS = 25.0
 
 
 def _safe_workload_rejection_code(exc: WorkloadIdentityError) -> str:
@@ -377,6 +382,22 @@ def _live_grant(runtime: Mapping[str, Any], workspace: str, agent: str, thumbpri
     return grant
 
 
+def _probe_failure_response(reason: str, status_code: int) -> JSONResponse:
+    """Return a bounded probe failure without registry or exception detail."""
+    return JSONResponse(
+        {
+            "status": "unavailable" if status_code == 503 else "failed",
+            "probe": "director_workload_session_renewal",
+            "reason": reason,
+            "renewal_attempted": False,
+            "renewal_succeeded": False,
+            "authority_added": False,
+            "dispatch_triggered": False,
+        },
+        status_code=status_code,
+    )
+
+
 def _normalize_workload_route_path(path: str, root_path: str) -> str:
     """Normalize mounted and unmounted ASGI paths to the Director-local route."""
     root = str(root_path or "").rstrip("/")
@@ -506,6 +527,90 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "renewed_by": actor,
             "authority_added": False,
         }
+
+    @router.post("/workload/session-renewal-probe")
+    async def director_session_renewal_probe(request: Request):
+        """Operator-only, no-dispatch live probe of the signed renewal path.
+
+        The route accepts no workspace, agent, scope or key input. It uses the
+        verified operator workspace plus the server-configured Director
+        identity, and runs the real client/manager renewal in a worker thread so
+        the self-call can be served by this same event loop.
+        """
+        from .workload_session_probe import (
+            DirectorWorkloadProbeConfigurationError,
+            configured_probe_workspace,
+            probe_enabled,
+            run_director_workload_session_renewal_probe,
+        )
+
+        await require_auth_context(request)
+        workspace, actor = _human_workspace_operator(request)
+        if not probe_enabled():
+            raise HTTPException(503, "Director workload session probe is disabled")
+        configured_workspace = configured_probe_workspace()
+        if configured_workspace is not None and configured_workspace != workspace:
+            raise HTTPException(
+                403, "Director workload session probe workspace mismatch"
+            )
+        agent_id = os.getenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", "").strip()
+        if not agent_id:
+            raise HTTPException(503, "Director workload agent identity is not configured")
+        try:
+            identity = _registry_for_request(request).get_agent_identity(
+                workspace_id=workspace, agent_id=agent_id
+            )
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Agent identity registry is unavailable") from exc
+        except Exception as exc:
+            logger.warning(
+                "director_workload_session_probe_identity_check_failed error_type=%s",
+                type(exc).__name__,
+            )
+            raise HTTPException(503, "Agent identity registry is unavailable") from exc
+        if not isinstance(identity, dict):
+            raise HTTPException(
+                403, "Configured Director identity is not registered in this workspace"
+            )
+
+        logger.info(
+            "director_workload_session_renewal_probe_invoked workspace_id=%s actor_id=%s",
+            workspace,
+            actor[:128],
+        )
+        try:
+            result = await asyncio.wait_for(
+                asyncio.to_thread(
+                    run_director_workload_session_renewal_probe,
+                    workspace_id=workspace,
+                ),
+                timeout=DIRECTOR_WORKLOAD_PROBE_REQUEST_TIMEOUT_SECONDS,
+            )
+        except DirectorWorkloadProbeConfigurationError as exc:
+            reason = str(exc)
+            if not re.fullmatch(r"[a-z0-9_:]{1,160}", reason):
+                reason = "probe_configuration_invalid"
+            logger.warning(
+                "director_workload_session_probe_unavailable workspace_id=%s reason=%s",
+                workspace,
+                reason,
+            )
+            return _probe_failure_response(reason, 503)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "director_workload_session_probe_timeout workspace_id=%s", workspace
+            )
+            return _probe_failure_response("probe_timeout", 504)
+        except Exception as exc:
+            logger.warning(
+                "director_workload_session_probe_error workspace_id=%s error_type=%s",
+                workspace,
+                type(exc).__name__,
+            )
+            return _probe_failure_response("probe_unexpected_error", 502)
+        return JSONResponse(
+            result, status_code=200 if result["status"] != "failed" else 502
+        )
 
     @router.post("/workload/engineering/session-renewal-nonce")
     async def engineering_session_renewal_nonce(
