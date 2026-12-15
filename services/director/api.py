@@ -1791,14 +1791,17 @@ def create_app(director: Director, *, redis_client=None):
         if used_today is None: used_today = len(usage_rows)
         if int(used_today) >= max_posts:
             raise HTTPException(409, "Brand daily publishing limit has been reached")
-        if usage_rows and min_interval:
+        if min_interval:
+            from datetime import timedelta
+            cutoff = (datetime.now(timezone.utc) - timedelta(minutes=min_interval)).isoformat()
             try:
-                latest_created = datetime.fromisoformat(str(usage_rows[0]["created_at"]).replace("Z", "+00:00"))
-                if latest_created.tzinfo is None: latest_created = latest_created.replace(tzinfo=timezone.utc)
-                elapsed_minutes = (datetime.now(timezone.utc) - latest_created.astimezone(timezone.utc)).total_seconds() / 60
+                recent_usage = await asyncio.to_thread(lambda: outbox_db.table("publish_outbox").select("id,created_at,status")
+                    .eq("workspace_id", workspace_id).eq("brand_id", brand_id)
+                    .in_("status", active_outbox_statuses).gte("created_at", cutoff)
+                    .order("created_at", desc=True).limit(1).execute())
             except Exception as exc:
-                raise HTTPException(503, "Latest brand publish timestamp is invalid") from exc
-            if elapsed_minutes < min_interval:
+                raise HTTPException(503, "Recent brand publish evidence is unavailable") from exc
+            if getattr(recent_usage, "data", None):
                 raise HTTPException(409, "Brand minimum publishing interval has not elapsed")
 
 
