@@ -396,6 +396,8 @@ class MultiOrganisationPlatform:
         grantor_session_id: str,
         ttl_seconds: int = 3600,
     ) -> CrossTenantGrant:
+        if self._require_durable and self._organisation_store is None:
+            raise MultiOrganisationError("durable_cross_tenant_grant_store_unavailable")
         if isinstance(ttl_seconds, bool) or not 60 <= ttl_seconds <= 7 * 24 * 3600:
             raise MultiOrganisationError("cross_tenant_grant_ttl_invalid")
         if (source_tenant_id, source_workspace_id) == (target_tenant_id, target_workspace_id):
