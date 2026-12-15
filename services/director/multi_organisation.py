@@ -183,6 +183,49 @@ class SQLiteMultiOrganisationStore:
                 self._db.rollback()
                 raise MultiOrganisationError("cross_tenant_grant_id_collision") from exc
 
+
+    def put_grant_and_audit(self, grant: CrossTenantGrant, event: dict[str, Any]) -> None:
+        payload = {"grant_id": grant.grant_id, "source_tenant_id": grant.source_tenant_id,
+                   "source_workspace_id": grant.source_workspace_id, "target_tenant_id": grant.target_tenant_id,
+                   "target_workspace_id": grant.target_workspace_id, "resource_type": grant.resource_type,
+                   "resource_id": grant.resource_id, "granted_by": grant.granted_by, "reason": grant.reason,
+                   "expires_at": grant.expires_at.isoformat(), "revoked": grant.revoked}
+        encoded, fingerprint = self._seal(payload)
+        event_id = uuid.uuid4().hex
+        audit_encoded, audit_fingerprint = self._seal(event)
+        with self._lock, self._db:
+            self._db.execute("INSERT INTO organisation_grants VALUES (?, ?, ?)",
+                             (grant.grant_id, encoded, fingerprint))
+            self._db.execute(
+                "INSERT INTO organisation_audit (event_id, payload, fingerprint) VALUES (?, ?, ?)",
+                (event_id, audit_encoded, audit_fingerprint),
+            )
+
+    def revoke_grant_and_audit(self, grant_id: str, event: dict[str, Any]) -> CrossTenantGrant | None:
+        with self._lock:
+            grant = self.get_grant(grant_id)
+            if grant is None:
+                return None
+            revoked = CrossTenantGrant(**{**grant.__dict__, "revoked": True})
+            payload = {"grant_id": revoked.grant_id, "source_tenant_id": revoked.source_tenant_id,
+                       "source_workspace_id": revoked.source_workspace_id, "target_tenant_id": revoked.target_tenant_id,
+                       "target_workspace_id": revoked.target_workspace_id, "resource_type": revoked.resource_type,
+                       "resource_id": revoked.resource_id, "granted_by": revoked.granted_by, "reason": revoked.reason,
+                       "expires_at": revoked.expires_at.isoformat(), "revoked": True}
+            encoded, fingerprint = self._seal(payload)
+            event_id = uuid.uuid4().hex
+            audit_encoded, audit_fingerprint = self._seal(event)
+            with self._db:
+                self._db.execute(
+                    "UPDATE organisation_grants SET payload=?, fingerprint=? WHERE grant_id=?",
+                    (encoded, fingerprint, str(grant_id)),
+                )
+                self._db.execute(
+                    "INSERT INTO organisation_audit (event_id, payload, fingerprint) VALUES (?, ?, ?)",
+                    (event_id, audit_encoded, audit_fingerprint),
+                )
+            return revoked
+
     def get_grant(self, grant_id: str) -> CrossTenantGrant | None:
         with self._lock:
             row = self._db.execute("SELECT payload, fingerprint FROM organisation_grants WHERE grant_id=?",
@@ -440,20 +483,19 @@ class MultiOrganisationPlatform:
             reason=reason,
             expires_at=current + timedelta(seconds=ttl_seconds),
         )
+        grant_event = {
+            "event": "organisation.cross_tenant_granted",
+            "grant_id": grant.grant_id,
+            "source_tenant_id": source_tenant_id,
+            "target_tenant_id": target_tenant_id,
+            "resource_id": resource_id,
+            "granted_by": grant.granted_by,
+        }
         if self._organisation_store is not None:
-            self._organisation_store.put_grant(grant)
+            self._organisation_store.put_grant_and_audit(grant, grant_event)
         else:
             self._grants[grant.grant_id] = grant
-        self._record_audit(
-            {
-                "event": "organisation.cross_tenant_granted",
-                "grant_id": grant.grant_id,
-                "source_tenant_id": source_tenant_id,
-                "target_tenant_id": target_tenant_id,
-                "resource_id": resource_id,
-                "granted_by": grant.granted_by,
-            }
-        )
+            self._record_audit(grant_event)
         return grant
 
     def authorize_cross_tenant(
@@ -511,23 +553,23 @@ class MultiOrganisationPlatform:
         return grant
 
     def revoke_cross_tenant(self, grant_id: str) -> CrossTenantGrant:
-        grant = (
-            self._organisation_store.revoke_grant(str(grant_id))
-            if self._organisation_store is not None
-            else self._grants.get(str(grant_id))
-        )
-        if grant is None:
-            raise MultiOrganisationError("cross_tenant_grant_not_found")
-        if self._organisation_store is None:
-            grant = CrossTenantGrant(**{**grant.__dict__, "revoked": True})
-            self._grants[grant_id] = grant
-        revoked = grant
-        self._record_audit(
-            {
-                "event": "organisation.cross_tenant_revoked",
-                "grant_id": grant_id,
-            }
-        )
+        revoke_event = {
+            "event": "organisation.cross_tenant_revoked",
+            "grant_id": grant_id,
+        }
+        if self._organisation_store is not None:
+            revoked = self._organisation_store.revoke_grant_and_audit(
+                str(grant_id), revoke_event
+            )
+            if revoked is None:
+                raise MultiOrganisationError("cross_tenant_grant_not_found")
+        else:
+            grant = self._grants.get(str(grant_id))
+            if grant is None:
+                raise MultiOrganisationError("cross_tenant_grant_not_found")
+            revoked = CrossTenantGrant(**{**grant.__dict__, "revoked": True})
+            self._grants[grant_id] = revoked
+            self._record_audit(revoke_event)
         return revoked
 
     def reserve(
