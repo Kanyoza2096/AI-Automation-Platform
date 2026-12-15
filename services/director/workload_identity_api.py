@@ -1594,7 +1594,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or grant.environment != environment
                 or grant.agent_status != "active" or grant.session_status != "active"
                 or not {"director:read", "director:dispatch"}.issubset(grant.granted_scopes)
-                or not grant.granted_scopes.issubset(allowed_director_scopes)
+                or not grant.granted_scopes.issubset(set(identity.declared_capabilities))
             ):
                 raise HTTPException(403, "Runtime Director key has no matching active least-privilege grant")
             session_id = grant.session_id
