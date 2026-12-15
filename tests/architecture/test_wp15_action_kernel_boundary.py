@@ -118,6 +118,7 @@ async def test_connector_boundary_uses_authenticated_requester_and_contract_risk
         assert executor.calls == 1
         assert len(calls) == 1
         assert "_kdo_connector_requester" not in calls[0][0]
+        assert "_kdo_connector_requester" not in calls[0][1].parameters
         assert len(observed) == 1
         assert observed[0].requested_by == "authenticated-operator-7"
         assert observed[0].workspace_id == "workspace-wp15"
