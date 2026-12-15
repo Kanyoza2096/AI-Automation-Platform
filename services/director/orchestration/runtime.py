@@ -863,7 +863,7 @@ class MissionOrchestrationRuntime:
                     "status": status,
                     "engine_id": str(result.get("engine_id") or "")[:100],
                     "capability": str(result.get("capability") or "")[:120],
-                    "summary": str(result.get("summary") or "")[:400],
+                    "summary": str(result.get("summary") or "")[:4000],
                     "findings": list(raw_findings[:2]) if isinstance(raw_findings, (list, tuple)) else [],
                     "recommendations": list(raw_recommendations[:1]) if isinstance(raw_recommendations, (list, tuple)) else [],
                     "limitations": list(raw_limitations[:1]) if isinstance(raw_limitations, (list, tuple)) else [],
