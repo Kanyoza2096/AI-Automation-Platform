@@ -80,7 +80,7 @@ async def run_failed_job_sweep_once() -> dict:
 
 
 async def run_failed_job_sweep_drain() -> dict:
-    """Drain the FAILED backlog through repeated bounded batches."""
+    """Run independent bounded lifecycle-recovery operations in one scheduler cycle."""
     global _drain_cursor
     from services.failed_job_sweep import (
         drain_failed_automation_jobs,
@@ -89,32 +89,67 @@ async def run_failed_job_sweep_drain() -> dict:
     )
 
     job_service = _service_role_job_service()
-    stale_result = await mark_expired_active_automation_jobs_stale(
-        job_service=job_service, stale_minutes=15, batch_size=BATCH_SIZE,
-    )
-    result = await drain_failed_automation_jobs(
-        job_service=job_service,
-        batch_size=BATCH_SIZE,
-        max_batches=MAX_BATCHES_PER_DRAIN,
-        max_rows=MAX_ROWS_PER_DRAIN,
-        after=_drain_cursor,
-    )
-    _drain_cursor = result.get("cursor")
-    unstarted_result = await drain_expired_unstarted_scheduled_jobs(
-        job_service=job_service,
-        batch_size=BATCH_SIZE,
-        min_age_minutes=360,
-        max_batches=MAX_BATCHES_PER_DRAIN,
-    )
+    operation_errors: dict[str, str] = {}
+
+    # One failing recovery lane must not prevent the other lanes from running.
+    stale_result: dict = {}
+    try:
+        stale_result = await mark_expired_active_automation_jobs_stale(
+            job_service=job_service, stale_minutes=15, batch_size=BATCH_SIZE,
+        )
+    except Exception as exc:
+        operation_errors["mark_expired_active"] = type(exc).__name__
+        logger.exception(
+            "autonomous_active_job_stale_detection_failed",
+            extra={"event": "autonomous_active_job_stale_detection_failed", "error_class": type(exc).__name__},
+        )
+
+    try:
+        result = await drain_failed_automation_jobs(
+            job_service=job_service,
+            batch_size=BATCH_SIZE,
+            max_batches=MAX_BATCHES_PER_DRAIN,
+            max_rows=MAX_ROWS_PER_DRAIN,
+            after=_drain_cursor,
+        )
+        _drain_cursor = result.get("cursor")
+    except Exception as exc:
+        operation_errors["failed_jobs"] = type(exc).__name__
+        logger.exception(
+            "autonomous_failed_job_sweep_failed",
+            extra={"event": "autonomous_failed_job_sweep_failed", "error_class": type(exc).__name__},
+        )
+        result = {
+            "batches": 0, "scanned": 0, "requeued": 0, "archived": 0,
+            "protected": 0, "reason_counts": {}, "cursor": _drain_cursor,
+            "drained": False,
+        }
+
+    unstarted_result: dict = {}
+    try:
+        unstarted_result = await drain_expired_unstarted_scheduled_jobs(
+            job_service=job_service,
+            batch_size=BATCH_SIZE,
+            min_age_minutes=360,
+            max_batches=MAX_BATCHES_PER_DRAIN,
+        )
+    except Exception as exc:
+        operation_errors["unstarted_scheduled"] = type(exc).__name__
+        logger.exception(
+            "autonomous_unstarted_job_recovery_failed",
+            extra={"event": "autonomous_unstarted_job_recovery_failed", "error_class": type(exc).__name__},
+        )
+
     result["active_jobs_marked_stale"] = int(stale_result.get("marked_stale_count") or 0)
     result["unstarted_archived"] = int(unstarted_result.get("archived") or 0)
     result["unstarted_protected"] = int(unstarted_result.get("protected") or 0)
     result["unstarted_drained"] = bool(unstarted_result.get("drained"))
     result["lifecycle_reason_counts"] = unstarted_result.get("reason_counts") or {}
+    result["operation_errors"] = operation_errors
     logger.info(
-        "autonomous_failed_job_sweep_drain_completed",
+        "autonomous_job_lifecycle_recovery_completed",
         extra={
-            "event": "autonomous_failed_job_sweep_drain_completed",
+            "event": "autonomous_job_lifecycle_recovery_completed",
             "batches": int(result.get("batches") or 0),
             "scanned_count": int(result.get("scanned") or 0),
             "requeued_count": int(result.get("requeued") or 0),
@@ -127,6 +162,7 @@ async def run_failed_job_sweep_drain() -> dict:
             "unstarted_protected": int(result.get("unstarted_protected") or 0),
             "unstarted_drained": bool(result.get("unstarted_drained")),
             "lifecycle_reason_counts": result.get("lifecycle_reason_counts") or {},
+            "operation_errors": operation_errors,
         },
     )
     return result
