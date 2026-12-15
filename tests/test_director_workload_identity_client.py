@@ -1528,6 +1528,8 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
         calls.append((path, dict(body)))
         if path.endswith("/swarm/assess"):
             return assessments.pop(0)
+        if path.endswith("/advisory/finalize"):
+            return {"status": "partial", "phase": "review"}
         return {"status": "completed", "results": [{"status": "completed"}]}
 
     client._authorized_post = fake_authorized_post
