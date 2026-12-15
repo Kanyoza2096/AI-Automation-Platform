@@ -157,8 +157,8 @@ class DataFlowMicroOrganism:
                             healed = await self.auto_heal(blockage)
                             if healed:
                                 logger.info("🦠 DFMO: Auto-healed %s", blockage.location)
-                        # Hand off to Reliability (always for severe+, soft for others)
-                        await self._handoff_reliability(blockage, snapshot)
+                        # Reliability Engine is retired; circulation monitoring
+                        # and its bounded Director-mediated auto-heal remain active.
                 else:
                     logger.info(
                         "🦠 DFMO: Circulation healthy — infra=%.1f%% schema=%.1f%% workflow=%.1f%% flow=%.1f%% probe_ack=%s",
@@ -771,40 +771,6 @@ class DataFlowMicroOrganism:
             logger.warning("DFMO: Auto-heal failed: %s", exc)
         return False
 
-
-    async def _handoff_reliability(self, blockage: BlockageReport, snapshot: CirculationSnapshot) -> None:
-        try:
-            from services.reliability import get_reliability_engine, init_reliability_engine
-            rel = get_reliability_engine()
-            if rel is None:
-                try:
-                    rel = await init_reliability_engine(container=self._container)
-                except Exception:
-                    return
-            if rel is None:
-                return
-            severity = "medium"
-            if blockage.severity in (BlockageSeverity.SEVERE, BlockageSeverity.CRITICAL):
-                severity = "high"
-            elif blockage.severity == BlockageSeverity.MILD:
-                severity = "low"
-            await rel.handle_signal(
-                symptom=f"DFMO blockage: {blockage.location} — {blockage.description}",
-                source="dfmo",
-                component=blockage.location,
-                severity=severity,
-                evidence_extra={
-                    "blockage_id": blockage.id,
-                    "resolution": blockage.resolution,
-                    "flow_score": snapshot.flow_score,
-                    "infrastructure_score": snapshot.infrastructure_score,
-                    "event_schema_score": snapshot.event_schema_score,
-                    "auto_healable": blockage.auto_healable,
-                    "healed": blockage.healed,
-                },
-            )
-        except Exception as exc:
-            logger.debug("DFMO reliability handoff skipped: %s", exc)
 
     def note_legacy_event(self) -> None:
         """Called optionally when Nerve sees unscoped events."""
