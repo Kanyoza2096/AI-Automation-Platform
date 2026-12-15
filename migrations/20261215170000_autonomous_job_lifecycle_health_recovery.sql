@@ -215,7 +215,7 @@ BEGIN
     FOR v_job IN
         SELECT *
           FROM public.automation_jobs
-         WHERE status IN ('RUNNING', 'GENERATING', 'RENDERING', 'PUBLISHING')
+         WHERE status IN ('RUNNING', 'GENERATING', 'VALIDATING', 'RENDERING', 'PUBLISHING')
            AND updated_at < now() - make_interval(mins => v_age)
          ORDER BY updated_at ASC, id ASC
          LIMIT v_limit
