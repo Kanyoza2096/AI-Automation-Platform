@@ -32,7 +32,6 @@ class ConnectorInvocation:
     requested_by: str
     idempotency_key: str
     payload_hash: str
-    risk: str = "low"
 
     def __post_init__(self) -> None:
         for name in (
@@ -49,8 +48,6 @@ class ConnectorInvocation:
             object.__setattr__(self, name, value)
         if not str(self.payload_hash or "").startswith("sha256:"):
             raise ConnectorGovernanceError("connector_payload_hash_must_be_sha256")
-        if self.risk not in {"low", "medium", "high", "critical"}:
-            raise ConnectorGovernanceError("connector_risk_invalid")
 
 
 @dataclass(frozen=True)
@@ -207,7 +204,6 @@ class ConnectorGovernance:
                 invocation.action,
                 invocation.requested_by,
                 invocation.payload_hash,
-                invocation.risk,
             )
         )
 
