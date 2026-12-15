@@ -10,7 +10,10 @@ from services.director.multi_organisation import (
     MultiOrganisationError,
     MultiOrganisationPlatform,
 )
-from services.director.resource_governor import ResourceLimits, ResourceRequest
+from services.director.resource_governor import ResourceGovernor, ResourceLimits, ResourceRequest
+from services.director.tenant_boundary import DirectorTenantBoundary, IdentityAccessVerifier
+from services.director.multi_organisation import SQLiteMultiOrganisationStore
+from services.v82_tenant_workspace_isolation import TenantWorkspaceIsolation
 from services.v83_identity_access_hardening import IdentityAccessHardening
 
 
@@ -363,4 +366,103 @@ def test_multi_organisation_defaults_to_durable_fail_closed_mode():
         match="durable_identity_and_isolation_authorities_required",
     ):
         MultiOrganisationPlatform()
+
+
+
+def test_durable_cross_tenant_grant_survives_restart_and_revocation(tmp_path, monkeypatch):
+    integrity_key = "test-integrity-key-that-is-at-least-32-bytes"
+    monkeypatch.setenv("KDO_ISOLATION_INTEGRITY_KEY", integrity_key)
+    identity_path = str(tmp_path / "identity.sqlite")
+    isolation_path = str(tmp_path / "isolation.sqlite")
+    organisation_path = str(tmp_path / "organisation.sqlite")
+
+    authority = IdentityAccessHardening(identity_path)
+    for principal_id, tenant_id, workspace_id in (
+        ("principal-a", "tenant-a", "ws-a"),
+        ("principal-b", "tenant-b", "ws-b"),
+    ):
+        authority.register_identity(principal_id, tenant_id, workspace_id)
+        authority.open_session(
+            f"session-{principal_id[-1]}", principal_id, tenant_id,
+            workspace_id, SESSION_EXPIRY,
+        )
+
+    isolation = TenantWorkspaceIsolation(isolation_path)
+    boundary = DirectorTenantBoundary(
+        isolation, identity_verifier=IdentityAccessVerifier(authority), now=lambda: NOW
+    )
+    store = SQLiteMultiOrganisationStore(organisation_path, integrity_key)
+    subject = MultiOrganisationPlatform(
+        boundary=boundary, identity_authority=authority, now=lambda: NOW,
+        require_durable=True, governor=ResourceGovernor(), organisation_store=store,
+    )
+    subject.register(tenant_id="tenant-a", workspace_id="ws-a", policy_version="v1")
+    subject.register(tenant_id="tenant-b", workspace_id="ws-b", policy_version="v1")
+    subject.bind_resource(
+        tenant_id="tenant-b", workspace_id="ws-b", actor_id="actor-b",
+        principal_id="principal-b", session_id="session-b",
+        resource_type="mission", resource_id="mission-shared",
+    )
+    grant = subject.grant_cross_tenant(
+        source_tenant_id="tenant-a", source_workspace_id="ws-a",
+        target_tenant_id="tenant-b", target_workspace_id="ws-b",
+        resource_type="mission", resource_id="mission-shared",
+        granted_by="actor-a", reason="approved shared audit",
+        grantor_actor_id="actor-a", grantor_principal_id="principal-a",
+        grantor_session_id="session-a", ttl_seconds=3600,
+    )
+    assert subject.audit[-1]["event"] == "organisation.cross_tenant_granted"
+
+    store.close()
+    isolation.close()
+    authority.close()
+
+    authority2 = IdentityAccessHardening(identity_path)
+    isolation2 = TenantWorkspaceIsolation(isolation_path)
+    boundary2 = DirectorTenantBoundary(
+        isolation2, identity_verifier=IdentityAccessVerifier(authority2), now=lambda: NOW
+    )
+    store2 = SQLiteMultiOrganisationStore(organisation_path, integrity_key)
+    restarted = MultiOrganisationPlatform(
+        boundary=boundary2, identity_authority=authority2, now=lambda: NOW,
+        require_durable=True, governor=ResourceGovernor(), organisation_store=store2,
+    )
+    assert restarted.authorize_cross_tenant(
+        grant.grant_id, actor_id="actor-a", principal_id="principal-a",
+        session_id="session-a",
+    ) == grant
+    assert restarted.audit[-1]["event"] == "organisation.cross_tenant_access"
+
+    revoked = restarted.revoke_cross_tenant(grant.grant_id)
+    assert revoked.revoked is True
+    store2.close()
+    store3 = SQLiteMultiOrganisationStore(organisation_path, integrity_key)
+    persisted_revocation = store3.get_grant(grant.grant_id)
+    assert persisted_revocation is not None and persisted_revocation.revoked is True
+    store3.close()
+    isolation2.close()
+    authority2.close()
+
+
+def test_durable_organisation_store_detects_grant_tampering(tmp_path):
+    import sqlite3
+
+    store_path = str(tmp_path / "tamper.sqlite")
+    store = SQLiteMultiOrganisationStore(
+        store_path, "test-integrity-key-that-is-at-least-32-bytes"
+    )
+    store.put_tenant(
+        __import__("services.director.multi_organisation", fromlist=["TenantWorkspace"]).TenantWorkspace(
+            "tenant-a", "ws-a", "v1"
+        )
+    )
+    with sqlite3.connect(store_path) as db:
+        db.execute(
+            "UPDATE organisation_tenants SET payload=? WHERE workspace_id=?",
+            ('{"tenant_id":"tenant-b","workspace_id":"ws-a","policy_version":"v1","enabled":true}', "ws-a"),
+        )
+        db.commit()
+    with pytest.raises(MultiOrganisationError, match="durable_organisation_record_integrity_failed"):
+        store.list_tenants()
+    store.close()
 
