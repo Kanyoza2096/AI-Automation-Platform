@@ -169,6 +169,7 @@ class SupabaseOrganisationalIntelligenceStore:
         metadata = {
             "wp13_record_type": _RECORD_TYPE_MEMORY,
             "schema_version": record.schema_version,
+            "record_kind": record.kind,
             "tenant_id": record.tenant_id,
             "mission_id": record.mission_id,
             "task_id": record.task_id,
@@ -206,8 +207,7 @@ class SupabaseOrganisationalIntelligenceStore:
             return existing
         return record
 
-    @staticmethod
-    def _memory_from_row(decoded: Mapping[str, Any]) -> MemoryRecord:
+    def _memory_from_row(self, decoded: Mapping[str, Any]) -> MemoryRecord:
         obj = decoded["agent_memory"]
         metadata = decoded["metadata"]
         if metadata.get("wp13_record_type") != _RECORD_TYPE_MEMORY:
@@ -217,10 +217,10 @@ class SupabaseOrganisationalIntelligenceStore:
         content_hash = "sha256:" + hashlib.sha256(obj.content.encode("utf-8")).hexdigest()
         if metadata.get("content_hash") != content_hash:
             raise OrganisationalIntelligenceError("wp13_memory_content_hash_mismatch")
-        kind = next((key for key, value in _KIND_MAP.items() if value == obj.kind.value), None)
-        if kind is None:
+        kind = str(metadata.get("record_kind") or "")
+        if kind not in _KIND_MAP or _KIND_MAP[kind] != obj.kind.value:
             raise OrganisationalIntelligenceError("wp13_memory_kind_invalid")
-        return MemoryRecord(
+        record = MemoryRecord(
             record_id=obj.memory_id,
             tenant_id=str(metadata["tenant_id"]),
             workspace_id=obj.workspace_id,
@@ -234,6 +234,11 @@ class SupabaseOrganisationalIntelligenceStore:
             created_at=obj.created_at,
             supersedes=obj.supersedes_memory_id,
         )
+        self._validate_evidence(
+            record.evidence_refs, workspace_id=record.workspace_id,
+            mission_id=record.mission_id, task_id=record.task_id, record_kind="memory"
+        )
+        return record
 
     def read_memory(
         self, *, record_id: str, tenant_id: str, workspace_id: str
@@ -337,14 +342,13 @@ class SupabaseOrganisationalIntelligenceStore:
             return existing
         return outcome
 
-    @staticmethod
-    def _goal_from_row(decoded: Mapping[str, Any]) -> GoalOutcome:
+    def _goal_from_row(self, decoded: Mapping[str, Any]) -> GoalOutcome:
         metadata = decoded["metadata"]
         if metadata.get("wp13_record_type") != _RECORD_TYPE_GOAL:
             raise OrganisationalIntelligenceError("wp13_goal_record_type_mismatch")
         obj = decoded["agent_memory"]
         try:
-            return GoalOutcome(
+            outcome = GoalOutcome(
                 goal_id=str(metadata["goal_id"]),
                 tenant_id=str(metadata["tenant_id"]),
                 workspace_id=obj.workspace_id,
@@ -357,6 +361,13 @@ class SupabaseOrganisationalIntelligenceStore:
                 verified=bool(metadata["verified"]),
                 recorded_at=str(metadata["recorded_at"]),
             )
+            self._validate_evidence(
+                outcome.evidence_refs, workspace_id=outcome.workspace_id,
+                mission_id=outcome.mission_id, task_id=outcome.task_id, record_kind="goal"
+            )
+            return outcome
+        except OrganisationalIntelligenceError:
+            raise
         except Exception as exc:
             raise OrganisationalIntelligenceError("wp13_goal_record_invalid") from exc
 
