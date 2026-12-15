@@ -554,6 +554,21 @@ def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(mo
             )
             return {"id": task_id, "workspace_id": workspace_id, "status": "completed"}
 
+        async def get_source_automation_job(
+            self, *, automation_job_id, workspace_id, brand_id, idempotency_key
+        ):
+            assert (automation_job_id, workspace_id, brand_id, idempotency_key) == (
+                "automation-job-a", "ws-a", "brand-a", "scheduled-content:brand-a-slot-a"
+            )
+            return {
+                "id": automation_job_id,
+                "job_id": "scheduler-job-a",
+                "status": "DELEGATED",
+                "platform_post_id": None,
+                "result": {"director_delegation": {"status": "received", "request_id": "request-a"}},
+                "updated_at": "2026-12-15T10:01:00Z",
+            }
+
         async def get_workspace_mission_plan(self, *, workspace_id, plan_id):
             assert workspace_id == "ws-a"
             assert plan_id == "wplan-owned"
@@ -611,6 +626,9 @@ def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(mo
         {"task_id": "task-canonical", "status": "completed"}
     ]
     assert "not proof" in body["task_execution"]["note"]
+    assert body["source_job_state"]["status"] == "DELEGATED"
+    assert body["source_job_state"]["director_delegation"]["request_id"] == "request-a"
+    assert body["source_job_reconciliation"] == "mission_tasks_completed_job_still_delegated"
     assert body["task_ids"] == ["task-canonical"]
     assert body["execution_authority_granted"] is False
     assert body["external_action_authority_granted"] is False
