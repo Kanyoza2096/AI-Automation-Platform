@@ -200,6 +200,20 @@ def test_manual_trigger_receipt_lookup_is_exact_read_only_and_service_role_only(
     assert "UPDATE public.director_scheduled_mission_requests" not in migration
 
 
+def test_publish_handoff_audit_event_is_allowed_without_granting_authority():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "231_director_publish_handoff_audit_event.sql"
+    ).read_text(encoding="utf-8")
+    assert "director_publish_handoff_authority_granted" in migration
+    assert "director_swarm_authority_granted" in migration
+    assert "ALTER TABLE public.agent_workload_identity_audit" in migration
+    assert "INSERT INTO" not in migration and "UPDATE public.agent_identities" not in migration
+
+
 def test_manual_inbox_migration_is_separate_from_automation_job_binding():
     from pathlib import Path
 
