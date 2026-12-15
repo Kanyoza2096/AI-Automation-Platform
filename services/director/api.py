@@ -3109,6 +3109,15 @@ def create_app(director: Director, *, redis_client=None):
                 }
             if current.status in {"completed", "partial", "failed", "cancelled"}:
                 raise HTTPException(409, "Mission is not accepting task verification")
+            hydration = await _wp13_hydrate_task_evidence(
+                runtime,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                verification=body.verification,
+            )
+            if hydration is None or not hydration.connected:
+                raise HTTPException(503, "Trusted canonical task evidence source is unavailable")
             snapshot = await runtime.verify_task(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
@@ -3560,6 +3569,11 @@ def create_app(director: Director, *, redis_client=None):
         workspace_id = await _require_workspace_mission(request)
         _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
+        hydration = await _wp13_hydrate_task_evidence(
+            runtime, workspace_id=workspace_id, mission_id=mission_id, task_id=body.task_id
+        )
+        if hydration is None or not hydration.connected:
+            raise HTTPException(503, "Trusted canonical task evidence source is unavailable")
         _wp13_require_trusted_source(runtime)
         from .organisational_intelligence import build_memory_record
         try:
@@ -3610,8 +3624,9 @@ def create_app(director: Director, *, redis_client=None):
         await _require_auth(request, credentials)
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
-        _wp13_require_trusted_source(runtime)
         await _wp13_assert_mission_scope(runtime, mission_id=mission_id, workspace_id=workspace_id)
+        await _wp13_hydrate_mission_evidence(runtime, workspace_id=workspace_id, mission_id=mission_id)
+        _wp13_require_trusted_source(runtime)
         if kind is not None and kind not in {"context", "goal", "knowledge", "outcome"}:
             raise HTTPException(422, "Invalid organisational memory kind")
         try:
@@ -3645,8 +3660,9 @@ def create_app(director: Director, *, redis_client=None):
         await _require_auth(request, credentials)
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
-        _wp13_require_trusted_source(runtime)
         await _wp13_assert_mission_scope(runtime, mission_id=mission_id, workspace_id=workspace_id)
+        await _wp13_hydrate_mission_evidence(runtime, workspace_id=workspace_id, mission_id=mission_id)
+        _wp13_require_trusted_source(runtime)
         try:
             record = await _wp13_store(runtime).read_memory(
                 record_id=record_id,
@@ -3682,6 +3698,11 @@ def create_app(director: Director, *, redis_client=None):
         workspace_id = await _require_workspace_mission(request)
         _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
+        hydration = await _wp13_hydrate_task_evidence(
+            runtime, workspace_id=workspace_id, mission_id=mission_id, task_id=body.task_id
+        )
+        if hydration is None or not hydration.connected:
+            raise HTTPException(503, "Trusted canonical task evidence source is unavailable")
         _wp13_require_trusted_source(runtime)
         from .organisational_intelligence import GoalOutcome
         try:
@@ -3747,8 +3768,9 @@ def create_app(director: Director, *, redis_client=None):
         await _require_auth(request, credentials)
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
-        _wp13_require_trusted_source(runtime)
         await _wp13_assert_mission_scope(runtime, mission_id=mission_id, workspace_id=workspace_id)
+        await _wp13_hydrate_mission_evidence(runtime, workspace_id=workspace_id, mission_id=mission_id)
+        _wp13_require_trusted_source(runtime)
         try:
             outcomes = await _wp13_store(runtime).list_goals(
                 tenant_id=_wp13_tenant_id(request, workspace_id),
@@ -3830,6 +3852,15 @@ def create_app(director: Director, *, redis_client=None):
                 }
             if current.status in {"completed", "partial", "failed", "cancelled"}:
                 raise HTTPException(409, "Mission is not accepting advisory verification")
+            hydration = await _wp13_hydrate_task_evidence(
+                runtime,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                verification=body.verification,
+            )
+            if hydration is None or not hydration.connected:
+                raise HTTPException(503, "Trusted canonical task evidence source is unavailable")
             snapshot = await runtime.promote_advisory_task(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
