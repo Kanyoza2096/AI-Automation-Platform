@@ -616,6 +616,23 @@ async def test_manual_request_replay_stays_review_only_when_policy_does_not_auth
 async def test_auto_admitted_mission_uses_director_workload_client_when_explicitly_enabled(monkeypatch):
     from services.director import workspace_mission_admission_store as admission_module
     from services import director_workload_identity_client as client_module
+    from services.director import workspace_mission_budget as budget_module
+
+    budget_calls = []
+
+    class FakeBudget:
+        def __init__(self, *, db, workspace_id):
+            assert workspace_id == "workspace-a"
+
+        async def reserve(self, *, mission_id, estimated_tokens):
+            budget_calls.append(("reserve", mission_id, estimated_tokens))
+            return SimpleNamespace(status="reserved", claim_token="claim-a")
+
+        async def finalize(self, reservation, *, outcome):
+            budget_calls.append(("finalize", reservation.claim_token, outcome))
+            return True
+
+    monkeypatch.setattr(budget_module, "WorkspaceMissionBudgetReservations", FakeBudget)
 
     admission_calls = []
     dispatch_calls = []
@@ -672,6 +689,10 @@ async def test_auto_admitted_mission_uses_director_workload_client_when_explicit
         action_type="manual_content_research",
     ) is True
     assert admission_calls[0]["action_type"] == "manual_content_research"
+    assert budget_calls == [
+        ("reserve", "mission-a", 1000),
+        ("finalize", "claim-a", "completed"),
+    ]
     assert dispatch_calls == [{
         "mission_id": "mission-a",
         "task_ids": ["task-a", "task-b"],
@@ -720,6 +741,23 @@ async def test_auto_admitted_mission_does_not_dispatch_when_feature_flag_is_off(
 @pytest.mark.asyncio
 async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monkeypatch, mission_status):
     from services import director_workload_identity_client as client_module
+    from services.director import workspace_mission_budget as budget_module
+
+    budget_calls = []
+
+    class FakeBudget:
+        def __init__(self, *, db, workspace_id):
+            assert workspace_id == "workspace-a"
+
+        async def reserve(self, *, mission_id, estimated_tokens):
+            budget_calls.append(("reserve", mission_id, estimated_tokens))
+            return SimpleNamespace(status="reserved", claim_token="claim-replay")
+
+        async def finalize(self, reservation, *, outcome):
+            budget_calls.append(("finalize", reservation.claim_token, outcome))
+            return True
+
+    monkeypatch.setattr(budget_module, "WorkspaceMissionBudgetReservations", FakeBudget)
 
     request = _request()
     dispatch_calls = []
@@ -774,6 +812,10 @@ async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monk
 
     assert await processor.process(request) is True
     assert client.rpc_calls == []
+    assert budget_calls == [
+        ("reserve", "mission-a", 1000),
+        ("finalize", "claim-replay", "completed"),
+    ]
     assert dispatch_calls == [{
         "mission_id": "mission-a",
         "task_ids": ["task-canonical-research", "task-canonical-draft"],
@@ -943,3 +985,52 @@ async def test_terminal_admitted_mission_replay_is_acknowledged_without_dispatch
     assert await processor.process(request) is True
     assert dispatch_calls == []
     assert client.rpc_calls == []
+
+
+@pytest.mark.asyncio
+async def test_workload_dispatch_fails_closed_when_durable_mission_budget_is_unavailable(monkeypatch):
+    from services.director import workspace_mission_budget as budget_module
+
+    class DenyBudget:
+        def __init__(self, *, db, workspace_id):
+            assert workspace_id == "workspace-a"
+
+        async def reserve(self, *, mission_id, estimated_tokens):
+            assert mission_id == "mission-a"
+            assert estimated_tokens == 500
+            raise RuntimeError("director_mission_budget_capacity_exceeded")
+
+    monkeypatch.setattr(
+        budget_module, "WorkspaceMissionBudgetReservations", DenyBudget
+    )
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", "mission-a")
+
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=object(),
+    )
+    result = await processor._dispatch_admitted_mission(
+        workspace_id="workspace-a",
+        mission_id="mission-a",
+        task_ids=["task-a"],
+        proposal={
+            "proposal_id": "proposal-a",
+            "request_id": "request-a",
+            "correlation_id": "correlation-a",
+            "tasks": [{"task_id": "proposal-task-a", "depends_on": []}],
+            "swarm_preview": {
+                "complexity_score": 0.2,
+                "candidates": [{
+                    "agent_id": "runtime-agent-a",
+                    "task_id": "proposal-task-a",
+                    "engine_id": "content_intelligence",
+                    "capability": "research.analyze",
+                    "role": "Researcher",
+                    "priority": 1,
+                    "estimated_tokens": 500,
+                }],
+            },
+        },
+    )
+    assert result is False

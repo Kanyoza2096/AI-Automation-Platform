@@ -593,7 +593,37 @@ class ScheduledMissionProposalProcessor:
                 "priority": int(item["priority"]),
                 "estimated_tokens": int(item["estimated_tokens"]),
             })
+        budget_store = None
+        reservation = None
+        dispatch_started = False
         try:
+            # Candidate agent IDs are deterministic mission-local runtime actors,
+            # not durable workforce principals. Bound their aggregate estimated
+            # token demand against the workspace's durable admission-policy ceiling.
+            from .workspace_mission_budget import WorkspaceMissionBudgetReservations
+            estimated_dispatch_tokens = sum(
+                int(item["estimated_tokens"]) for item in candidate_assignments
+            )
+            budget_store = WorkspaceMissionBudgetReservations(
+                db=self.supabase, workspace_id=workspace_id
+            )
+            reservation = await budget_store.reserve(
+                mission_id=mission,
+                estimated_tokens=estimated_dispatch_tokens,
+            )
+            if reservation.status == "completed":
+                log.info(
+                    "Director mission dispatch already completed under budget reservation mission_id=%s",
+                    mission,
+                )
+                return True
+            if reservation.status != "reserved":
+                log.warning(
+                    "Director workload dispatch held by mission budget state mission_id=%s status=%s",
+                    mission, reservation.status or "unknown",
+                )
+                return False
+
             from services.director_workload_identity_client import (
                 get_director_workload_session_manager,
             )
@@ -603,6 +633,7 @@ class ScheduledMissionProposalProcessor:
             # an already-expired session still recovers through the client's
             # bounded one-time renewal path.
             await asyncio.to_thread(manager.ensure_session)
+            dispatch_started = True
             dispatch = await asyncio.to_thread(
                 manager.client.dispatch_mission,
                 mission_id=mission,
@@ -621,14 +652,46 @@ class ScheduledMissionProposalProcessor:
             )
             if not isinstance(dispatch, Mapping) or not dispatch.get("worker_waves"):
                 raise RuntimeError("director_workload_dispatch_receipt_missing_worker_wave")
+            worker_waves = [
+                item for item in (dispatch.get("worker_waves") or [])
+                if isinstance(item, Mapping)
+            ]
+            if worker_waves and all(
+                str(item.get("status") or "").lower() == "completed"
+                for item in worker_waves
+            ):
+                finalized = await budget_store.finalize(
+                    reservation, outcome="completed"
+                )
+                if not finalized:
+                    log.error(
+                        "Director mission budget completion reconciliation required mission_id=%s",
+                        mission,
+                    )
+            else:
+                log.info(
+                    "Director mission budget remains reserved pending worker-wave completion mission_id=%s",
+                    mission,
+                )
             log.info(
-                "Director workload dispatch receipt mission_id=%s status=%s waves=%s",
+                "Director workload dispatch receipt mission_id=%s status=%s waves=%s estimated_tokens=%s",
                 mission,
                 str(dispatch.get("status") or "unknown"),
-                len(dispatch.get("worker_waves") or []),
+                len(worker_waves),
+                estimated_dispatch_tokens,
             )
             return True
         except Exception as dispatch_exc:
+            # If no dispatch request was sent, the reservation is safe to release.
+            # Once the network handoff starts, preserve capacity for reconciliation.
+            if reservation is not None and budget_store is not None and not dispatch_started:
+                try:
+                    await budget_store.finalize(reservation, outcome="released")
+                except Exception:
+                    log.error(
+                        "Director mission budget release reconciliation required mission_id=%s",
+                        mission,
+                    )
             # Admission remains durable. Return retryable so the existing
             # inbox/event lease can retry this idempotent dispatch handoff.
             # The workload client emits deliberately sanitized, stable error
