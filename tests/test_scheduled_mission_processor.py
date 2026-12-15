@@ -985,3 +985,52 @@ async def test_terminal_admitted_mission_replay_is_acknowledged_without_dispatch
     assert await processor.process(request) is True
     assert dispatch_calls == []
     assert client.rpc_calls == []
+
+
+@pytest.mark.asyncio
+async def test_workload_dispatch_fails_closed_when_durable_mission_budget_is_unavailable(monkeypatch):
+    from services.director import workspace_mission_budget as budget_module
+
+    class DenyBudget:
+        def __init__(self, *, db, workspace_id):
+            assert workspace_id == "workspace-a"
+
+        async def reserve(self, *, mission_id, estimated_tokens):
+            assert mission_id == "mission-a"
+            assert estimated_tokens == 500
+            raise RuntimeError("director_mission_budget_capacity_exceeded")
+
+    monkeypatch.setattr(
+        budget_module, "WorkspaceMissionBudgetReservations", DenyBudget
+    )
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", "mission-a")
+
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=object(),
+    )
+    result = await processor._dispatch_admitted_mission(
+        workspace_id="workspace-a",
+        mission_id="mission-a",
+        task_ids=["task-a"],
+        proposal={
+            "proposal_id": "proposal-a",
+            "request_id": "request-a",
+            "correlation_id": "correlation-a",
+            "tasks": [{"task_id": "proposal-task-a", "depends_on": []}],
+            "swarm_preview": {
+                "complexity_score": 0.2,
+                "candidates": [{
+                    "agent_id": "runtime-agent-a",
+                    "task_id": "proposal-task-a",
+                    "engine_id": "content_intelligence",
+                    "capability": "research.analyze",
+                    "role": "Researcher",
+                    "priority": 1,
+                    "estimated_tokens": 500,
+                }],
+            },
+        },
+    )
+    assert result is False
