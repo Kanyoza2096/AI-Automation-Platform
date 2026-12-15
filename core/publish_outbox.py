@@ -560,6 +560,7 @@ class PublishOutbox:
             or handoff.get("trigger_source") not in {"manual", "scheduled"}
             or not re.fullmatch(r"[0-9a-f]{64}", str(handoff.get("plan_fingerprint") or ""))
             or not str(handoff.get("mission_id") or "").strip()
+            or not str(handoff.get("workspace_plan_id") or "").strip()
             or not str(handoff.get("draft_task_id") or "").strip()
             or not str(handoff.get("knowledge_task_id") or "").strip()
             or not str(handoff.get("director_agent_id") or "").strip()):
