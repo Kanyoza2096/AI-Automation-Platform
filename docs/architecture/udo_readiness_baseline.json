@@ -282,12 +282,13 @@
       "resolution_evidence": {
         "assessed_on": "2026-12-15",
         "branch": "fix/udo-phase1-runtime-acceptance",
-        "base_commit": "a63fdbb12a144dca6fb75fd0c8ae87480b81ea53",
+        "base_commit": "7d7369e9bca6759fa4a2ab2d238d30c6c24dbdcd",
         "runs": [
           "python -m pytest -q tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate -> 2 passed",
           "python -m pytest -q tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py -> passed (inside the 451-test swarm-focused file set)"
         ],
-        "scope": "local repository tests on the named branch; not staging or runtime evidence"
+        "scope": "local repository tests on the named branch; not staging or runtime evidence",
+        "rebase_note": "Branch rebased onto staging 7d7369e9 on 2026-12-15 with no conflicts; the recorded runs were re-executed on the rebased branch and the diff is unchanged."
       }
     },
     {
@@ -305,12 +306,13 @@
       "resolution_evidence": {
         "assessed_on": "2026-12-15",
         "branch": "fix/udo-phase1-runtime-acceptance",
-        "base_commit": "a63fdbb12a144dca6fb75fd0c8ae87480b81ea53",
+        "base_commit": "7d7369e9bca6759fa4a2ab2d238d30c6c24dbdcd",
         "runs": [
           "python -m pytest -q tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate -> 2 passed",
           "python -m pytest -q tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py -> passed (inside the 451-test swarm-focused file set)"
         ],
-        "scope": "local repository tests on the named branch; not staging or runtime evidence"
+        "scope": "local repository tests on the named branch; not staging or runtime evidence",
+        "rebase_note": "Branch rebased onto staging 7d7369e9 on 2026-12-15 with no conflicts; the recorded runs were re-executed on the rebased branch and the diff is unchanged."
       }
     },
     {
@@ -401,20 +403,44 @@
       "id": "LOCAL-PHASE1-BRANCH-01",
       "command": "python -m pytest -q -p no:warnings tests/director tests/test_director_*.py",
       "result": "1499 passed, 20 skipped, 6 subtests passed",
-      "scope": "local repository tests on branch fix/udo-phase1-runtime-acceptance at a63fdbb12a144dca6fb75fd0c8ae87480b81ea53 plus the Phase 1 fixes",
+      "scope": "local repository tests on branch fix/udo-phase1-runtime-acceptance rebased onto staging 7d7369e9bca6759fa4a2ab2d238d30c6c24dbdcd (originally a63fdbb12a144dca6fb75fd0c8ae87480b81ea53)",
       "skips": "PostgreSQL-DSN-gated Director suites (engine capacity, task dependency atomicity, worker-wave concurrency, admission, strategic-plan revision, supervisory integration)"
     },
     {
       "id": "LOCAL-PHASE1-SWARM-01",
-      "command": "python -m pytest -q [CI-shaped director-swarm-focused-tests file set, including tests/director/test_workspace_scoped_hydration_contract.py]",
-      "result": "451 passed, 6 subtests passed",
-      "scope": "local repository tests; not staging or runtime proof"
+      "command": "python -m pytest -q [CI-shaped director-swarm-focused-tests swarm-focused file set, including tests/director/test_workspace_scoped_hydration_contract.py], replayed both as the workflow's 29 per-step invocations and as one invocation over the same 38 files",
+      "result": "385 passed, 6 subtests passed, 0 failed (per-step replay); 505 passed, 6 subtests passed (single invocation)",
+      "scope": "local repository tests on the rebased branch; not staging or runtime proof"
     },
     {
       "id": "LOCAL-PHASE1-PLANNER-01",
       "command": "python -m pytest -q tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate",
       "result": "2 passed",
       "scope": "local repository tests; retires REG-001 and REG-002 at repository level"
+    },
+    {
+      "id": "CI-49533750686",
+      "workflow_run_id": 49533750686,
+      "workflow": "Director Swarm Focused Tests",
+      "head_commit": "976b1d291093f45c51bcbc1a96c7fef0e4a1bc6d",
+      "result": "success",
+      "detail": "All jobs passed, including swarm-focused (which now runs tests/director/test_workspace_scoped_hydration_contract.py) and the four disposable-PostgreSQL jobs: worker-wave concurrency, engine capacity, task-dependency atomicity, strategic-plan revision.",
+      "scope": "GitHub Actions on the PR head; branch-head CI, not deployed-runtime evidence"
+    },
+    {
+      "id": "CI-49533750992",
+      "workflow_run_id": 49533750992,
+      "workflow": "Cross-Subsystem Event Lifecycle Tests",
+      "head_commit": "976b1d291093f45c51bcbc1a96c7fef0e4a1bc6d",
+      "result": "success",
+      "scope": "GitHub Actions on the PR head; branch-head CI, not deployed-runtime evidence"
+    },
+    {
+      "id": "LOCAL-PHASE1-REBASE-01",
+      "command": "python -m pytest -q -p no:warnings tests/director tests/test_director_*.py",
+      "result": "1499 passed, 20 skipped, 6 subtests passed",
+      "scope": "local repository tests on the rebased branch head (base staging 7d7369e9bca6759fa4a2ab2d238d30c6c24dbdcd); not staging or runtime proof",
+      "skips": "PostgreSQL-DSN-gated Director suites (engine capacity, task dependency atomicity, worker-wave concurrency, admission, strategic-plan revision, supervisory integration)"
     }
   ],
   "evidence_policy": {
@@ -430,7 +456,7 @@
   "phase1_evidence_checkpoint": {
     "assessed_on": "2026-12-15",
     "branch": "fix/udo-phase1-runtime-acceptance",
-    "base_commit": "a63fdbb12a144dca6fb75fd0c8ae87480b81ea53",
+    "base_commit": "7d7369e9bca6759fa4a2ab2d238d30c6c24dbdcd",
     "roadmap_checklist_source": "docs/architecture/KDO_SWARM_MISSION_ROADMAP.md \u00a73 (Phase 1 \u2014 Swarm Runtime foundation)",
     "method": "Every Phase 1 checklist bullet re-verified against current branch source and tests; historical verdicts treated as claims, not evidence.",
     "fixed_gaps": [
@@ -495,9 +521,11 @@
       },
       {
         "id": "P1-BLOCKED-POSTGRES-LOCAL",
-        "status": "UNVERIFIED",
+        "status": "RESOLVED",
         "item": "Local execution of the PostgreSQL persistence/restart, engine-capacity, task-dependency and worker-wave concurrency suites.",
-        "evidence_required": "CI run identifiers for the PostgreSQL jobs on the PR head, or a disposable local PostgreSQL DSN with captured pass counts."
+        "evidence_required": "Retained as CI-only evidence; rerun the same jobs on any later head before merge.",
+        "resolution": "Director Swarm Focused Tests run 49533750686 passed all four PostgreSQL jobs on head 976b1d2; no local PostgreSQL DSN was available, so no local run exists.",
+        "scope": "ci_only"
       },
       {
         "id": "P1-BLOCKED-SIGN-OFF",
@@ -510,6 +538,41 @@
       "phase1": "NOT PASSED",
       "owner_sign_off": "PENDING",
       "note": "Code and test progress on this branch is not runtime acceptance."
+    },
+    "ci_evidence": {
+      "head_commit": "976b1d291093f45c51bcbc1a96c7fef0e4a1bc6d",
+      "runs": [
+        {
+          "workflow": "Director Swarm Focused Tests",
+          "run_id": 49533750686,
+          "result": "success"
+        },
+        {
+          "workflow": "Cross-Subsystem Event Lifecycle Tests",
+          "run_id": 49533750992,
+          "result": "success"
+        },
+        {
+          "workflow": "UDO Readiness Baseline",
+          "run_id": 49533750656,
+          "result": "success"
+        }
+      ],
+      "note": "Branch-head CI only. No deployed-runtime, staging or production evidence."
+    },
+    "rebase": {
+      "rebased_on": "2026-12-15",
+      "previous_base_commit": "a63fdbb12a144dca6fb75fd0c8ae87480b81ea53",
+      "previous_branch_head": "2588e23076362d93d3d602821133160429f46efd",
+      "staging_commit_folded_in": "7d7369e9bca6759fa4a2ab2d238d30c6c24dbdcd",
+      "conflicts": "none; the four Phase 1 commits touch no file changed by 7d7369e9 and the branch diff is byte-identical before and after the rebase",
+      "reverified_locally": [
+        "tests/director/test_workspace_scoped_hydration_contract.py + tests/test_director_mission_health.py + tests/test_director_mission_runtime.py -> 181 passed",
+        "tests/director + tests/test_director_*.py -> 1499 passed, 20 skipped, 6 subtests passed",
+        "CI-shaped swarm-focused step commands replayed as the workflow runs them -> 385 passed, 6 subtests passed, 0 failed; same 38 files in one invocation -> 505 passed, 6 subtests passed",
+        "staging-introduced intelligence tests + route-wiring audit -> 47 passed"
+      ],
+      "current_head_ci": "Recorded in PR #773's body; branch-head CI is not deployed-runtime evidence."
     }
   }
 }
