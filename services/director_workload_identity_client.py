@@ -626,6 +626,7 @@ class DirectorWorkloadClient:
                     )
                 agents_by_task[task_id].append(agent_id)
 
+            round_wave_start = len(waves)
             for task_id in ordered_tasks:
                 task_agents = agents_by_task[task_id]
                 if not task_agents:
@@ -652,6 +653,21 @@ class DirectorWorkloadClient:
                     )
                     waves.append(wave)
                     dispatched_agent_ids.update(batch)
+
+            round_waves = waves[round_wave_start:]
+            uncertain_wave = any(
+                str(wave.get("status") or "").lower() in {"needs_reconciliation", "outcome_unknown", "unknown"}
+                or any(
+                    isinstance(item, Mapping)
+                    and str(item.get("status") or "").lower() in {"outcome_unknown", "timeout"}
+                    for item in (wave.get("results") or [])
+                )
+                for wave in round_waves
+                if isinstance(wave, Mapping)
+            )
+            if uncertain_wave:
+                stop_reason = "uncertain_worker_wave_requires_reconciliation"
+                break
 
             if round_index >= self.MAX_FOLLOW_UP_ASSESSMENTS:
                 stop_reason = "follow_up_limit_reached"
