@@ -222,3 +222,59 @@ def test_connector_high_risk_approval_rejects_decision_consumed_for_another_inte
     )
 
     assert DecisionGateConnectorApprovalAuthority(Gate(), invocation).get("decision-wp15") is None
+
+
+
+def test_database_resolver_uses_consumed_decision_gate_approval_for_high_risk_action():
+    from core.decision_gate import DecisionSource
+
+    db = _db()
+    db.rows["integration_connections"]["granted_capabilities"] = ["delete"]
+    db.rows["connector_certification_registry"]["connector_version"] = "v1"
+    contract = ConnectorContract(
+        connector_key="facebook",
+        provider="meta",
+        version="v1",
+        capabilities=("delete",),
+        outbound_actions=("delete",),
+        risk_by_action={"delete": "high"},
+        certified=False,
+    )
+    decision = SimpleNamespace(
+        approved=True,
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="workspace-wp15",
+        action_name="facebook_delete",
+        metadata={
+            "consumption_key": "act-delete",
+            "consumed_workspace_id": "workspace-wp15",
+            "consumed_action": "facebook_delete",
+            "decision_binding": {"approved_by": "verified-owner"},
+        },
+    )
+
+    class Gate:
+        def get(self, decision_id, *, fresh=False):
+            assert fresh is True
+            return decision if decision_id == "decision-delete" else None
+
+    invocation = ConnectorInvocation(
+        invocation_id="act-delete",
+        workspace_id="workspace-wp15",
+        connector_key="facebook",
+        action="delete",
+        requested_by="authenticated-operator",
+        idempotency_key="delete-idem",
+        payload_hash="sha256:" + ("c" * 64),
+        risk="high",
+        approval_ids=("decision-delete",),
+        decision_action="facebook_delete",
+    )
+    resolver = DatabaseConnectorPolicyResolver(
+        db, contract_catalog={"facebook": contract}, decision_gate=Gate()
+    )
+
+    result = resolver(invocation)
+
+    assert result.allowed is True
+    assert result.execution_authority_granted is False
