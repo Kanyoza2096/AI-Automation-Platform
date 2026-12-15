@@ -82,7 +82,6 @@ async def test_uncertain_or_completed_reservation_is_not_reissued():
 async def test_finalize_requires_positive_database_receipt():
     db = _FakeDb([{"finalized": True, "status": "completed"}])
     store = WorkspaceMissionBudgetReservations(db=db, workspace_id="workspace-a")
-    reservation = await store.reserve if False else None
     from services.director.workspace_mission_budget import MissionBudgetReservation
     reservation = MissionBudgetReservation(
         workspace_id="workspace-a",
