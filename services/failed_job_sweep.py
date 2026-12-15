@@ -160,3 +160,65 @@ async def drain_failed_automation_jobs(
         "cursor": None if drained else cursor,
         "drained": drained,
     }
+
+
+async def _run_recovery_rpc(*, job_service: Any, rpc_name: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Execute one service-role recovery RPC and validate its envelope."""
+    client = job_service._require_client()
+    response = await asyncio.to_thread(
+        lambda: client.rpc(rpc_name, params).execute()
+    )
+    data = getattr(response, "data", None)
+    if isinstance(data, list) and data:
+        data = data[0]
+    if not isinstance(data, dict) or data.get("status") != "completed":
+        raise RuntimeError(f"{rpc_name}_returned_unexpected_result")
+    return data
+
+
+async def mark_expired_active_automation_jobs_stale(
+    *, job_service: Any, stale_minutes: int = 15, batch_size: int = DEFAULT_BATCH_SIZE,
+) -> dict[str, Any]:
+    """Move only heartbeat-expired active workers to STALE; never delete/retry."""
+    return await _run_recovery_rpc(
+        job_service=job_service,
+        rpc_name="mark_expired_active_automation_jobs_stale",
+        params={
+            "p_stale_minutes": max(15, min(int(stale_minutes), 1440)),
+            "p_batch_size": _bounded_batch_size(batch_size),
+        },
+    )
+
+
+async def drain_expired_unstarted_scheduled_jobs(
+    *, job_service: Any, batch_size: int = DEFAULT_BATCH_SIZE,
+    min_age_minutes: int = 360, max_batches: int = DEFAULT_MAX_BATCHES,
+) -> dict[str, Any]:
+    """Archive expired scheduled jobs only when durable evidence proves they never started."""
+    totals = {"batches": 0, "scanned": 0, "archived": 0, "protected": 0}
+    reasons: dict[str, int] = {}
+    has_more = True
+    while has_more and totals["batches"] < max(1, int(max_batches)):
+        result = await _run_recovery_rpc(
+            job_service=job_service,
+            rpc_name="sweep_expired_unstarted_scheduled_jobs",
+            params={
+                "p_batch_size": _bounded_batch_size(batch_size),
+                "p_min_age_minutes": max(60, min(int(min_age_minutes), 10080)),
+            },
+        )
+        totals["batches"] += 1
+        totals["scanned"] += int(result.get("scanned_count") or 0)
+        totals["archived"] += int(result.get("archived_count") or 0)
+        totals["protected"] += int(result.get("protected_count") or 0)
+        batch_reasons = result.get("reason_counts")
+        if isinstance(batch_reasons, dict):
+            for reason, count in batch_reasons.items():
+                try:
+                    reasons[str(reason)] = reasons.get(str(reason), 0) + int(count)
+                except (TypeError, ValueError):
+                    continue
+        has_more = bool(result.get("has_more"))
+        if int(result.get("scanned_count") or 0) <= 0:
+            break
+    return {**totals, "reason_counts": reasons, "drained": not has_more}
