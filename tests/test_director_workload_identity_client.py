@@ -683,19 +683,22 @@ def test_director_workload_dispatch_does_not_run_dependent_task_without_active_p
         raise AssertionError("Dependent task must not be dispatched without its prerequisite")
 
     client._authorized_post = fake_authorized_post
-    with pytest.raises(
-        DirectorWorkloadDispatchError,
-        match="task_without_active_specialist",
-    ):
-        client.dispatch_mission(
-            mission_id="mission-a",
-            task_ids=["task-a", "task-b"],
-            correlation_id="correlation-a",
-            request_id="request-a",
-            task_dependencies={"task-a": [], "task-b": ["task-a"]},
-            candidate_assignments=None,
-            complexity_score=0.4,
-        )
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-a", "task-b"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-a": [], "task-b": ["task-a"]},
+        candidate_assignments=None,
+        complexity_score=0.4,
+    )
+
+    assert result["status"] == "blocked_no_active_specialist"
+    assert result["stop_reason"] == "director_workload_task_without_active_specialist"
+    assert result["blocked_task_ids"] == ["task-a"]
+    assert result["worker_waves"] == []
+    assert result["external_actions_permitted"] is False
+    assert result["canonical_task_state_changed"] is False
 
 
 def test_director_workload_dispatch_acknowledges_all_completed_mission_tasks():
