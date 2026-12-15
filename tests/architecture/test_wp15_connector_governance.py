@@ -121,11 +121,11 @@ def test_undeclared_action_and_ungranted_capability_are_denied():
 def test_high_risk_action_requires_approval():
     authority = AdmissionAuthority()
     governance = _governance(authority=authority)
-    denied = governance.authorize(_invocation(action="delete"))
+    denied = governance.authorize(_invocation(action="delete", risk="high"))
     request = _invocation(
         invocation_id="inv-2",
         action="delete",
-            risk="high",
+        risk="high",
         idempotency_key="idem-2",
     )
     approval = _approval(authority, request)
