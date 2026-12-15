@@ -847,16 +847,9 @@ class PostgresAgentRegistryRepository:
                     scope = json.loads(scope)
                 normalized.append((capability, effect, scope))
             expected = {
-                ("director:read", "allow", json.dumps({"environment": env}, sort_keys=True)),
-                ("director:dispatch", "allow", json.dumps({"environment": env}, sort_keys=True)),
+                (capability, "allow", json.dumps({"environment": env}, sort_keys=True))
+                for capability in identity.declared_capabilities
             }
-            if set(identity.declared_capabilities) == {
-                "director:read", "director:dispatch", "director:swarm"
-            }:
-                expected.add((
-                    "director:swarm", "allow",
-                    json.dumps({"environment": env}, sort_keys=True),
-                ))
             actual = {
                 (capability, effect, json.dumps(scope, sort_keys=True))
                 for capability, effect, scope in normalized
