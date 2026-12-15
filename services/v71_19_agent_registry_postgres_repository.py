@@ -468,12 +468,11 @@ class PostgresAgentRegistryRepository:
         actor, why, env = str(actor_id or "").strip(), str(reason or "").strip(), str(environment or "").strip()
         expected = str(expected_fingerprint or "").strip()
         base = {"director:read", "director:dispatch"}
-        allowed_previous = (base, base | {"director:swarm"})
         target = set(identity.declared_capabilities)
         if not all((workspace, agent, actor, why, env, expected)):
             raise ValueError("workspace, agent, actor, reason, environment and fingerprint are required")
         if (identity.agent_class != "director" or identity.status != AgentStatus.ACTIVE
-            or target not in (base | {"director:publish_handoff"}, base | {"director:swarm", "director:publish_handoff"})
+            or target != base | {"director:swarm", "director:publish_handoff"}
             or identity.identity_fingerprint != identity.fingerprint()
             or permission.workspace_id != workspace or permission.agent_id != agent
             or permission.capability != "director:publish_handoff"
@@ -821,7 +820,6 @@ class PostgresAgentRegistryRepository:
                 or set(identity.declared_capabilities) not in (
                     {"director:read", "director:dispatch"},
                     {"director:read", "director:dispatch", "director:swarm"},
-                    {"director:read", "director:dispatch", "director:publish_handoff"},
                     {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
                 )
                 or len(identity.declared_capabilities) not in (2, 3, 4)
