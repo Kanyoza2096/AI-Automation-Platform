@@ -61,6 +61,13 @@ class FacebookMissionTaskEvidenceSource:
         if not workspace or not mission or not task:
             raise ValueError("wp13_evidence_scope_required")
 
+        task_row = await runtime.store.get_workspace_task(
+            task_id=task,
+            workspace_id=workspace,
+            mission_id=mission,
+        )
+        if not isinstance(task_row, Mapping):
+            raise ValueError("wp13_canonical_task_not_found")
         snapshot = await runtime.load_snapshot(
             mission_id=mission, workspace_id=workspace
         )
