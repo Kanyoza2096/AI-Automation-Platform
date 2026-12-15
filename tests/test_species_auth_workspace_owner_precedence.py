@@ -127,6 +127,7 @@ def test_supabase_auth_identity_uses_validated_session_and_server_app_metadata()
     token = _jwt_with_claims({
         "sub": "auth-user-10",
         "session_id": "supabase-session-10",
+        "exp": 4102444800,
     })
 
     identity = SpeciesAuth()._validate_supabase_jwt(token, client)
@@ -161,6 +162,7 @@ def test_supabase_auth_identity_does_not_trust_user_metadata_for_tenant():
     token = _jwt_with_claims({
         "sub": "auth-user-11",
         "session_id": "supabase-session-11",
+        "exp": 4102444800,
     })
 
     identity = SpeciesAuth()._validate_supabase_jwt(token, client)
@@ -175,6 +177,7 @@ def test_supabase_session_claim_subject_must_match_validated_user():
     token = _jwt_with_claims({
         "sub": "different-user",
         "session_id": "supabase-session-12",
+        "exp": 4102444800,
     })
 
     assert SpeciesAuth._verified_supabase_session_claims(
