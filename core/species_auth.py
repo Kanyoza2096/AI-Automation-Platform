@@ -95,9 +95,9 @@ class AuthIdentity:
     platform_permissions: List[str] = field(default_factory=list)
     credential_purpose: str = "workspace_api"
     resource_constraints: dict = field(default_factory=dict)
+    error: str = ""
     tenant_id: Optional[str] = None
     session_id: Optional[str] = None
-    error: str = ""
 
     def has_permission(self, permission: str) -> bool:
         is_human_platform_grant = (
