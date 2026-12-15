@@ -43,7 +43,7 @@ def connection():
             root / "migrations/230_director_manual_mission_receipt_lookup.sql",
             root / "migrations/231_director_publish_handoff_audit_event.sql",
         ):
-            conn.execute(migration.read_text(encoding="utf-8"))
+            conn.execute(migration.read_text(encoding="utf-8"), prepare=False)
         yield conn
     finally:
         conn.execute("DROP TABLE IF EXISTS public.director_scheduled_mission_requests CASCADE")
