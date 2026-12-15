@@ -56,7 +56,7 @@ The backend handoff uses an ordered DecisionGate-plus-durable-outbox protocol to
 - deterministic mission idempotency key;
 - outbox payload, state, and correlation.
 
-A replay with the same mission/item/idempotency key returns the existing handoff. The canonical outbox uses a deterministic item ID and preserves the Director evidence envelope. The worker never mints a missing decision. A decision without a successfully enqueued outbox item cannot cause a provider side effect. The provider is invoked only through the canonical Action Kernel/outbox path. Unknown provider outcome transitions to reconciliation/uncertain, not a second publish attempt.
+A replay with the same mission/item/idempotency key returns the existing handoff. The canonical outbox uses a deterministic item ID and preserves the Director evidence envelope. The worker never mints a missing decision. Before Action Kernel execution, the outbox drainer recomputes the caption digest, verifies trusted `kdo-kb:` references, and checks the DecisionGate parameter digest against the exact persisted action parameters. A decision without a successfully enqueued outbox item cannot cause a provider side effect. The provider is invoked only through the canonical Action Kernel/outbox path. Unknown provider outcome transitions to reconciliation/uncertain, not a second publish attempt.
 
 ## Required implementation sequence
 
