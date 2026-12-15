@@ -156,7 +156,13 @@ def test_connector_high_risk_approval_is_revalidated_from_consumed_decision_gate
             "consumption_key": "act-wp15",
             "consumed_workspace_id": "workspace-wp15",
             "consumed_action": "facebook_delete",
-            "decision_binding": {"approved_by": "verified-owner"},
+            "decision_binding": {
+                "kind": "director_handoff",
+                "action_name": "facebook_delete",
+                "workspace_id": "workspace-wp15",
+                "director_approval_id": "director-approval-wp15",
+                "approved_by": "verified-owner",
+            },
         },
     )
 
