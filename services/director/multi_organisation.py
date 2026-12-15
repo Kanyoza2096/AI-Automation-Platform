@@ -7,6 +7,12 @@ and cross-tenant access requires an explicit, audited, expiring grant.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
+import os
+import sqlite3
+import threading
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -91,6 +97,135 @@ class CrossTenantGrant:
 
     def active(self, now: datetime) -> bool:
         return not self.revoked and now < self.expires_at
+
+
+
+class SQLiteMultiOrganisationStore:
+    """Durable, integrity-checked tenant, grant and audit storage."""
+
+    def __init__(self, db_path: str, integrity_key: str) -> None:
+        path = str(db_path or "").strip()
+        key = str(integrity_key or "").encode("utf-8")
+        if not path or path == ":memory:":
+            raise MultiOrganisationError("durable_organisation_store_path_required")
+        if len(key) < 32:
+            raise MultiOrganisationError("durable_organisation_integrity_key_too_short")
+        self.db_path = path
+        self.integrity_mode = "hmac_sha256"
+        self._key = key
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(path, check_same_thread=False, timeout=10)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.execute("PRAGMA busy_timeout=10000")
+        self._db.execute("""CREATE TABLE IF NOT EXISTS organisation_tenants (
+            tenant_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+            payload TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, workspace_id), UNIQUE (workspace_id)
+        )""")
+        self._db.execute("""CREATE TABLE IF NOT EXISTS organisation_grants (
+            grant_id TEXT PRIMARY KEY, payload TEXT NOT NULL, fingerprint TEXT NOT NULL
+        )""")
+        self._db.execute("""CREATE TABLE IF NOT EXISTS organisation_audit (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+            payload TEXT NOT NULL, fingerprint TEXT NOT NULL
+        )""")
+        self._db.commit()
+
+    def _seal(self, payload: dict[str, Any]) -> tuple[str, str]:
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        fingerprint = hmac.new(self._key, encoded.encode("utf-8"), hashlib.sha256).hexdigest()
+        return encoded, fingerprint
+
+    def _open(self, payload: str, fingerprint: str) -> dict[str, Any]:
+        expected = hmac.new(self._key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, str(fingerprint)):
+            raise MultiOrganisationError("durable_organisation_record_integrity_failed")
+        try:
+            value = json.loads(payload)
+        except (TypeError, ValueError) as exc:
+            raise MultiOrganisationError("durable_organisation_record_invalid") from exc
+        if not isinstance(value, dict):
+            raise MultiOrganisationError("durable_organisation_record_invalid")
+        return value
+
+    def put_tenant(self, tenant: TenantWorkspace) -> None:
+        payload = {"tenant_id": tenant.tenant_id, "workspace_id": tenant.workspace_id,
+                   "policy_version": tenant.policy_version, "enabled": tenant.enabled}
+        encoded, fingerprint = self._seal(payload)
+        with self._lock:
+            try:
+                self._db.execute("INSERT INTO organisation_tenants VALUES (?, ?, ?, ?)",
+                                 (tenant.tenant_id, tenant.workspace_id, encoded, fingerprint))
+                self._db.commit()
+            except sqlite3.IntegrityError as exc:
+                self._db.rollback()
+                raise MultiOrganisationError("tenant_workspace_already_registered_or_bound") from exc
+
+    def list_tenants(self) -> list[TenantWorkspace]:
+        with self._lock:
+            rows = self._db.execute("SELECT payload, fingerprint FROM organisation_tenants ORDER BY tenant_id, workspace_id").fetchall()
+        return [TenantWorkspace(**self._open(row["payload"], row["fingerprint"])) for row in rows]
+
+    def put_grant(self, grant: CrossTenantGrant) -> None:
+        payload = {"grant_id": grant.grant_id, "source_tenant_id": grant.source_tenant_id,
+                   "source_workspace_id": grant.source_workspace_id, "target_tenant_id": grant.target_tenant_id,
+                   "target_workspace_id": grant.target_workspace_id, "resource_type": grant.resource_type,
+                   "resource_id": grant.resource_id, "granted_by": grant.granted_by, "reason": grant.reason,
+                   "expires_at": grant.expires_at.isoformat(), "revoked": grant.revoked}
+        encoded, fingerprint = self._seal(payload)
+        with self._lock:
+            try:
+                self._db.execute("INSERT INTO organisation_grants VALUES (?, ?, ?)",
+                                 (grant.grant_id, encoded, fingerprint))
+                self._db.commit()
+            except sqlite3.IntegrityError as exc:
+                self._db.rollback()
+                raise MultiOrganisationError("cross_tenant_grant_id_collision") from exc
+
+    def get_grant(self, grant_id: str) -> CrossTenantGrant | None:
+        with self._lock:
+            row = self._db.execute("SELECT payload, fingerprint FROM organisation_grants WHERE grant_id=?",
+                                   (str(grant_id),)).fetchone()
+        if row is None:
+            return None
+        item = self._open(row["payload"], row["fingerprint"])
+        item["expires_at"] = datetime.fromisoformat(item["expires_at"])
+        return CrossTenantGrant(**item)
+
+    def revoke_grant(self, grant_id: str) -> CrossTenantGrant | None:
+        grant = self.get_grant(grant_id)
+        if grant is None:
+            return None
+        revoked = CrossTenantGrant(**{**grant.__dict__, "revoked": True})
+        payload = {"grant_id": revoked.grant_id, "source_tenant_id": revoked.source_tenant_id,
+                   "source_workspace_id": revoked.source_workspace_id, "target_tenant_id": revoked.target_tenant_id,
+                   "target_workspace_id": revoked.target_workspace_id, "resource_type": revoked.resource_type,
+                   "resource_id": revoked.resource_id, "granted_by": revoked.granted_by, "reason": revoked.reason,
+                   "expires_at": revoked.expires_at.isoformat(), "revoked": True}
+        encoded, fingerprint = self._seal(payload)
+        with self._lock:
+            self._db.execute("UPDATE organisation_grants SET payload=?, fingerprint=? WHERE grant_id=?",
+                             (encoded, fingerprint, str(grant_id)))
+            self._db.commit()
+        return revoked
+
+    def append_audit(self, event: dict[str, Any]) -> None:
+        event_id = uuid.uuid4().hex
+        encoded, fingerprint = self._seal(event)
+        with self._lock:
+            self._db.execute("INSERT INTO organisation_audit (event_id, payload, fingerprint) VALUES (?, ?, ?)",
+                             (event_id, encoded, fingerprint))
+            self._db.commit()
+
+    def list_audit(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT payload, fingerprint FROM organisation_audit ORDER BY sequence").fetchall()
+        return [self._open(row["payload"], row["fingerprint"]) for row in rows]
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
 
 
 class MultiOrganisationPlatform:
