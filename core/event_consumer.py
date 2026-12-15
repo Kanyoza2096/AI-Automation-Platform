@@ -738,8 +738,11 @@ class EventConsumer:
     ) -> bool:
         """Admit only repeated same-engine warnings as a read-only investigation."""
         engine = payload.get("engine")
-        if not isinstance(engine, str) or not engine.strip() or not self.supabase:
+        if not isinstance(engine, str) or not engine.strip():
             return True
+        if not self.supabase:
+            logger.error("Cannot qualify sustained engine warning without durable event history")
+            return False
         now = datetime.now(timezone.utc)
         try:
             cutoff = (now - timedelta(minutes=30)).isoformat()
@@ -789,6 +792,7 @@ class EventConsumer:
             parsed = now
         bucket = int(parsed.timestamp()) // 1800
         qualified = dict(payload)
+        qualified["message"] = "Repeated warning-level degradation observed across at least three events within 30 minutes."
         qualified["incident_id"] = f"sustained-warning:{engine.strip().lower()}:{str(source).strip().lower()}:{bucket}"
         logger.warning(
             "Director sustained degradation qualified engine=%s source=%s observations=%d window=30m",
