@@ -190,6 +190,8 @@ def run_director_workload_session_renewal_probe(
         renewal_error = "renewal_failed:" + _safe_code(exc)
         failure_context = _safe_failure_context(exc)
     status_after = manager.status()
+    if failure_context == "none":
+        failure_context = str(getattr(manager, "last_failure_context", "none") or "none")
     new_expiry = manager.session_expires_at
     duration_ms = int((time.monotonic() - started) * 1000)
 
