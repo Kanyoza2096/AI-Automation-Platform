@@ -646,6 +646,14 @@ class ScheduledMissionProposalProcessor:
                 "priority": int(item["priority"]),
                 "estimated_tokens": int(item["estimated_tokens"]),
             })
+        proposal_tasks = proposal.get("tasks") if isinstance(proposal.get("tasks"), list) else []
+        has_kb_content_path = (
+            any(isinstance(item, Mapping) and item.get("engine_id") == "knowledge_base"
+                and item.get("capability") == "knowledge.retrieve_brand_material" for item in proposal_tasks)
+            and any(isinstance(item, Mapping) and item.get("engine_id") == "content_drafting"
+                and item.get("capability") == "content.draft_text" for item in proposal_tasks)
+        )
+        publish_handoff = str(proposal.get("trigger_source") or "").strip().lower() in {"manual", "scheduled"} and has_kb_content_path
         try:
             from services.director_workload_identity_client import (
                 get_director_workload_session_manager,
@@ -664,6 +672,7 @@ class ScheduledMissionProposalProcessor:
                 request_id=str(proposal.get("request_id") or ""),
                 task_dependencies=task_dependencies,
                 candidate_assignments=candidate_assignments,
+                publish_handoff=publish_handoff,
                 complexity_score=(
                     float(preview.get("complexity_score"))
                     if isinstance(preview, Mapping)
@@ -697,6 +706,14 @@ class ScheduledMissionProposalProcessor:
                 # transient delivery failure. Stop replaying the same inbox
                 # event; preserve mission and worker evidence for reconciliation.
                 return True
+            if publish_handoff:
+                handoff_receipt = dispatch.get("publish_handoff") if isinstance(dispatch, Mapping) else None
+                log.info(
+                    "Director autonomous publish handoff receipt mission_id=%s status=%s reason=%s",
+                    mission,
+                    str(handoff_receipt.get("status") or "missing") if isinstance(handoff_receipt, Mapping) else "missing",
+                    str(handoff_receipt.get("reason") or "none") if isinstance(handoff_receipt, Mapping) else "receipt_missing",
+                )
             log.info(
                 "Director workload dispatch receipt mission_id=%s status=%s waves=%s follow_up_rounds=%s stop_reason=%s",
                 mission,
