@@ -257,10 +257,6 @@ async def dispatch_engine_alert_investigation(
         "engine": incident["engine"],
         "source": incident["source"],
         "message": incident["message"],
-        "specialists": [
-            {"engine_id": item["engine_id"], "capability": item["capability"]}
-            for item in specialist_specs
-        ],
         "automatic_remediation_allowed": False,
     }, sort_keys=True, separators=(",", ":"))
     # The mission identity is derived from the incident fingerprint; the
@@ -389,6 +385,44 @@ async def dispatch_engine_alert_investigation(
     ]
     if active:
         raise RuntimeError("director_incident_specialists_pending")
+    recovery_result: dict[str, Any] = {
+        "status": "not_applicable",
+        "reason": "no_exact_allowlisted_executor_for_incident_class",
+    }
+    # One existing exact-class executor is already independently guarded:
+    # provider availability recovery. Invoke it only after the corresponding
+    # read-only specialist completed; its live provider probe and transactional
+    # RPC recheck remain mandatory and this code grants no additional authority.
+    provider_task_ids = {
+        task_id for spec, task_id in admitted_specs
+        if spec["engine_id"] == "automation_job_diagnostics"
+        and spec["inputs"].get("failure_category") == "provider_availability"
+    }
+    provider_diagnosis_complete = bool(provider_task_ids) and any(
+        (agent or {}).get("task_id") in provider_task_ids
+        and (agent or {}).get("status") == "completed"
+        and (agent or {}).get("engine_id") == "automation_job_diagnostics"
+        for agent in agents.values()
+    )
+    if provider_diagnosis_complete:
+        provider_job_ids = list(dict.fromkeys(
+            job_id
+            for task_id in provider_task_ids
+            for job_id in task_inputs.get(task_id, {}).get("job_ids", [])
+        ))[:8]
+        if provider_job_ids:
+            from services.governed_provider_recovery import (
+                recover_provider_availability_jobs,
+            )
+            from services.job_service import JobService
+
+            recovery_result = await recover_provider_availability_jobs(
+                job_ids=provider_job_ids,
+                recovery_key_prefix=incident["correlation_id"],
+                job_service=JobService(supabase_client=supabase_client),
+                max_jobs=8,
+            )
+
     if agents and all(
         (item or {}).get("status") in {"completed", "failed", "terminated"}
         for item in agents.values()
@@ -399,6 +433,9 @@ async def dispatch_engine_alert_investigation(
             idempotency_key=f"incident-investigation-complete:{incident['mission_id']}",
             correlation_id=incident["correlation_id"],
         )
+        snapshot = await runtime.load_snapshot(
+            mission_id=incident["mission_id"], workspace_id=None
+        )
 
     return {
         "accepted": True,
@@ -408,7 +445,7 @@ async def dispatch_engine_alert_investigation(
         "specialists_executed_this_delivery": executed_count,
         "replayed": bool(admitted.get("replayed")),
         "status": snapshot.status,
-        "recovery_execution": "not_attempted_no_generic_incident_executor",
+        "recovery_execution": recovery_result,
     }
 
 
