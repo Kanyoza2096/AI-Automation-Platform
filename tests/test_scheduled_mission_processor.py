@@ -385,8 +385,8 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
         "assignments": [
             {
                 "task_id": research_id,
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
                 "role": "Evidence researcher",
                 "priority": 10,
                 "estimated_tokens": 1000,
@@ -421,7 +421,7 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
         def describe(self):
             return [
                 {
-                    "engine_id": "content_intelligence",
+                    "engine_id": "knowledge_base",
                     "capabilities": ["research.analyze"],
                     "scope_type": "workspace",
                     "authority": "none",
@@ -442,7 +442,7 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
 
         def get(self, engine_id):
             capabilities = {
-                "content_intelligence": {"research.analyze"},
+                "knowledge_base": {"knowledge.retrieve_brand_material"},
                 "condition_engine": {"calculate_brand_health"},
             }
             return SimpleNamespace(capabilities=capabilities[engine_id])
@@ -508,7 +508,7 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
                             "max_estimated_tokens": 12000,
                             "max_tasks": 5,
                             "allowed_specialists": [
-                                {"engine_id": "content_intelligence", "capability": "research.analyze"},
+                                {"engine_id": "knowledge_base", "capability": "knowledge.retrieve_brand_material"},
                                 {"engine_id": "condition_engine", "capability": "calculate_brand_health"},
                             ],
                         },
