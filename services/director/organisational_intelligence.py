@@ -45,8 +45,9 @@ class MemoryRecord:
     record_id: str
     tenant_id: str
     workspace_id: str
+    mission_id: str
+    task_id: str
     kind: str
-    content: str
     content_hash: str
     evidence_refs: tuple[str, ...]
     verified: bool
@@ -55,7 +56,7 @@ class MemoryRecord:
     schema_version: str = MEMORY_SCHEMA
 
     def __post_init__(self) -> None:
-        for name in ("record_id", "tenant_id", "workspace_id", "content"):
+        for name in ("record_id", "tenant_id", "workspace_id", "mission_id", "task_id", "content"):
             _text(getattr(self, name), f"memory_{name}")
         if self.kind not in MEMORY_KINDS:
             raise OrganisationalIntelligenceError("memory_kind_invalid")
@@ -75,6 +76,8 @@ class MemoryRecord:
             "record_id": self.record_id,
             "tenant_id": self.tenant_id,
             "workspace_id": self.workspace_id,
+            "mission_id": self.mission_id,
+            "task_id": self.task_id,
             "kind": self.kind,
             "content": self.content,
             "content_hash": self.content_hash,
@@ -91,6 +94,8 @@ class GoalOutcome:
     goal_id: str
     tenant_id: str
     workspace_id: str
+    mission_id: str
+    task_id: str
     metric: str
     target: float
     actual: float
@@ -100,7 +105,7 @@ class GoalOutcome:
     schema_version: str = GOAL_SCHEMA
 
     def __post_init__(self) -> None:
-        for name in ("goal_id", "tenant_id", "workspace_id", "metric"):
+        for name in ("goal_id", "tenant_id", "workspace_id", "mission_id", "task_id", "metric"):
             _text(getattr(self, name), f"goal_{name}")
         for name in ("target", "actual"):
             value = getattr(self, name)
@@ -123,6 +128,8 @@ class GoalOutcome:
             "goal_id": self.goal_id,
             "tenant_id": self.tenant_id,
             "workspace_id": self.workspace_id,
+            "mission_id": self.mission_id,
+            "task_id": self.task_id,
             "metric": self.metric,
             "target": self.target,
             "actual": self.actual,
@@ -141,14 +148,16 @@ class OrganisationalIntelligence:
         self._evidence_registry = evidence_registry
 
     def _validate_evidence(
-        self, refs: tuple[str, ...], *, workspace_id: str, kind: str
+        self, refs: tuple[str, ...], *, workspace_id: str, mission_id: str, task_id: str, kind: str
     ) -> None:
         if self._evidence_registry is None:
             raise OrganisationalIntelligenceError(
                 f"{kind}_verification_authority_unavailable"
             )
         try:
-            self._evidence_registry.validate_refs(refs, workspace_id=workspace_id)
+            self._evidence_registry.validate_refs(
+                refs, workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
+            )
         except EvidenceContractError as exc:
             raise OrganisationalIntelligenceError(
                 f"{kind}_evidence_invalid:{exc}"
@@ -160,7 +169,11 @@ class OrganisationalIntelligence:
         if not record.verified:
             raise OrganisationalIntelligenceError("memory_write_requires_verified_evidence")
         self._validate_evidence(
-            record.evidence_refs, workspace_id=record.workspace_id, kind="memory"
+            record.evidence_refs,
+            workspace_id=record.workspace_id,
+            mission_id=record.mission_id,
+            task_id=record.task_id,
+            kind="memory",
         )
         existing = self._records.get(record.record_id)
         if existing is not None:
@@ -203,7 +216,11 @@ class OrganisationalIntelligence:
         if not outcome.verified:
             raise OrganisationalIntelligenceError("goal_write_requires_verified_evidence")
         self._validate_evidence(
-            outcome.evidence_refs, workspace_id=outcome.workspace_id, kind="goal"
+            outcome.evidence_refs,
+            workspace_id=outcome.workspace_id,
+            mission_id=outcome.mission_id,
+            task_id=outcome.task_id,
+            kind="goal",
         )
         existing = self._goals.get(outcome.goal_id)
         if existing is not None:
@@ -236,14 +253,16 @@ class PersistentOrganisationalIntelligence:
         self._evidence_registry = evidence_registry
 
     def _validate_evidence(
-        self, refs: tuple[str, ...], *, workspace_id: str, kind: str
+        self, refs: tuple[str, ...], *, workspace_id: str, mission_id: str, task_id: str, kind: str
     ) -> None:
         if self._evidence_registry is None:
             raise OrganisationalIntelligenceError(
                 f"{kind}_verification_authority_unavailable"
             )
         try:
-            self._evidence_registry.validate_refs(refs, workspace_id=workspace_id)
+            self._evidence_registry.validate_refs(
+                refs, workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
+            )
         except EvidenceContractError as exc:
             raise OrganisationalIntelligenceError(
                 f"{kind}_evidence_invalid:{exc}"
@@ -255,6 +274,8 @@ class PersistentOrganisationalIntelligence:
             record_id=str(payload.get("record_id") or ""),
             tenant_id=str(payload.get("tenant_id") or ""),
             workspace_id=str(payload.get("workspace_id") or ""),
+            mission_id=str(payload.get("mission_id") or ""),
+            task_id=str(payload.get("task_id") or ""),
             kind=str(payload.get("kind") or ""),
             content=str(payload.get("content") or ""),
             content_hash=str(payload.get("content_hash") or ""),
@@ -271,6 +292,8 @@ class PersistentOrganisationalIntelligence:
             goal_id=str(payload.get("goal_id") or ""),
             tenant_id=str(payload.get("tenant_id") or ""),
             workspace_id=str(payload.get("workspace_id") or ""),
+            mission_id=str(payload.get("mission_id") or ""),
+            task_id=str(payload.get("task_id") or ""),
             metric=str(payload.get("metric") or ""),
             target=payload.get("target"),
             actual=payload.get("actual"),
@@ -288,7 +311,11 @@ class PersistentOrganisationalIntelligence:
                 "memory_write_requires_verified_evidence"
             )
         self._validate_evidence(
-            record.evidence_refs, workspace_id=record.workspace_id, kind="memory"
+            record.evidence_refs,
+            workspace_id=record.workspace_id,
+            mission_id=record.mission_id,
+            task_id=record.task_id,
+            kind="memory",
         )
         if record.supersedes:
             prior = await self._store.get_memory(
@@ -356,6 +383,8 @@ class PersistentOrganisationalIntelligence:
         self._validate_evidence(
             outcome.evidence_refs,
             workspace_id=outcome.workspace_id,
+            mission_id=outcome.mission_id,
+            task_id=outcome.task_id,
             kind="goal",
         )
         try:
@@ -391,8 +420,9 @@ def build_memory_record(
     record_id: str,
     tenant_id: str,
     workspace_id: str,
+    mission_id: str,
+    task_id: str,
     kind: str,
-    content: str,
     evidence_refs: tuple[str, ...],
     verified: bool,
     supersedes: str | None = None,
@@ -401,6 +431,8 @@ def build_memory_record(
         record_id=record_id,
         tenant_id=tenant_id,
         workspace_id=workspace_id,
+        mission_id=mission_id,
+        task_id=task_id,
         kind=kind,
         content=content,
         content_hash="sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest(),
