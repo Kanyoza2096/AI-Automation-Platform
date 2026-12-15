@@ -2421,8 +2421,6 @@ def test_director_mission_editorial_draft_staging_is_human_scoped_and_idempotent
 
 
 def test_director_mission_editorial_draft_requires_completed_kb_evidence(monkeypatch):
-    from services.director.api import HTTPException
-
     monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
     app = _workspace_context_app(monkeypatch, workspace_id="ws-a", role="owner")
     app.state.director_mission_runtime = _editorial_draft_test_runtime(
