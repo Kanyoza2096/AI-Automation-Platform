@@ -236,32 +236,19 @@ def test_workspace_rebinding_is_denied():
         )
 
 
-def test_high_risk_action_rejects_approval_without_explicit_scope():
-    from datetime import datetime, timedelta, timezone
-    from types import SimpleNamespace
-
-    class FakeAuthority:
-        def get(self, approval_id):
-            return SimpleNamespace(
-                workspace_id="ws-1",
-                subject_id="inv-2",
-                approved_by="approver-1",
-                revoked_at=None,
-                expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
-            )
-
-    governance = _governance(authority=FakeAuthority())
+def test_high_risk_policy_never_accepts_process_local_approval_objects():
+    governance = _governance()
     decision = governance.authorize(
         _invocation(
             invocation_id="inv-2",
             action="delete",
             idempotency_key="idem-2",
-            approval_ids=("approval-1",),
         )
     )
 
     assert decision.allowed is False
-    assert decision.reason == "connector_approval_invalid"
+    assert decision.reason == "connector_action_requires_canonical_decision_gate"
+    assert decision.requires_approval is True
 
 def test_observe_only_connection_cannot_authorize_outbound_action():
     governance = ConnectorGovernance()
