@@ -97,7 +97,7 @@ def validate_specialist_manifest(
     manifest: SpecialistManifest,
     *,
     runtime_version: str = RUNTIME_VERSION,
-    action_contracts: Mapping[str, Any] | set[str] | frozenset[str] = frozenset(),
+    action_contracts: Mapping[str, Any] | set[str] | frozenset[str] = {},
 ) -> SpecialistManifest:
     errors: list[str] = []
     if not isinstance(manifest, SpecialistManifest):
