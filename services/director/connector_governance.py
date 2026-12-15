@@ -485,6 +485,12 @@ class DatabaseConnectorPolicyResolver:
             )
             if not registry_row:
                 return ConnectorDecision(False, "connector_certification_not_registered", invocation.invocation_id)
+            if invocation.resource_id and (
+                str(registry_row.get("social_account_id") or "") != invocation.resource_id
+                or str(registry_row.get("brand_id") or "")
+                != str(connection_row.get("brand_id") or "")
+            ):
+                return ConnectorDecision(False, "connector_certification_resource_binding_mismatch", invocation.invocation_id)
 
             raw_capabilities = connection_row.get("granted_capabilities") or []
             if not isinstance(raw_capabilities, (list, tuple)) or any(
