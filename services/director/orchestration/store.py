@@ -249,6 +249,45 @@ class MissionRuntimeStore:
         )
         return self._payload(response)
 
+    async def admit_platform_incident_mission(
+        self,
+        *,
+        idempotency_key: str,
+        mission_id: str,
+        request_fingerprint: str,
+        correlation_id: str,
+        incident: Mapping[str, Any],
+        tasks: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Atomically admit a platform-scoped incident investigation mission.
+
+        Incident investigations have their own durable admission ledger and
+        lifecycle; they are not automation-job recovery missions.
+        """
+        if not idempotency_key or not mission_id or not correlation_id:
+            raise ValueError("platform_incident_admission_identity_required")
+        if len(request_fingerprint) != 64:
+            raise ValueError("platform_incident_fingerprint_must_be_sha256_hex")
+        if not isinstance(incident, Mapping) or not str(incident.get("incident_id") or "").strip():
+            raise ValueError("platform_incident_identity_required")
+        if not 1 <= len(tasks) <= 12:
+            raise ValueError("platform_incident_task_count_out_of_range")
+        params = {
+            "p_idempotency_key": idempotency_key,
+            "p_mission_id": mission_id,
+            "p_request_fingerprint": request_fingerprint,
+            "p_correlation_id": correlation_id,
+            "p_incident": safe(dict(incident)),
+            "p_tasks": safe(list(tasks)),
+        }
+        response = await self._execute(
+            "stage platform Director incident investigation mission",
+            lambda: self._store.supabase.rpc(
+                "stage_director_platform_incident_mission", params
+            ).execute(),
+        )
+        return self._payload(response)
+
     async def append_event(self, event: MissionEventWrite) -> dict[str, Any] | None:
         """Append one durable event and atomically advance mission version/state."""
         params = {
