@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Mapping, Sequence
 
 from services.business_integration_platform import (
     AutonomyMode,
@@ -23,36 +23,6 @@ class ConnectorGovernanceError(ValueError):
     pass
 
 
-class ConnectorApprovalAuthority(Protocol):
-    def get(self, approval_id: str) -> Any | None: ...
-
-
-def _approval_is_valid(
-    approval: Any,
-    *,
-    invocation: ConnectorInvocation,
-    now: datetime,
-) -> bool:
-    if approval is None:
-        return False
-    if str(getattr(approval, "workspace_id", "") or "").strip() != invocation.workspace_id:
-        return False
-    scope = getattr(approval, "scope", None)
-    if str(scope or "") != "sensitive_action":
-        return False
-    if str(getattr(approval, "subject_id", "") or "").strip() != invocation.invocation_id:
-        return False
-    approved_by = str(getattr(approval, "approved_by", "") or "").strip()
-    if not approved_by or approved_by == invocation.requested_by:
-        return False
-    if getattr(approval, "revoked_at", None) is not None:
-        return False
-    expires_at = getattr(approval, "expires_at", None)
-    if not isinstance(expires_at, datetime) or expires_at.tzinfo is None:
-        return False
-    return now < expires_at.astimezone(timezone.utc)
-
-
 @dataclass(frozen=True)
 class ConnectorInvocation:
     invocation_id: str
@@ -63,7 +33,6 @@ class ConnectorInvocation:
     idempotency_key: str
     payload_hash: str
     risk: str = "low"
-    approval_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
@@ -156,14 +125,11 @@ class ConnectorGovernance:
             raise ConnectorGovernanceError("connector_capability_not_granted")
         return ConnectorGovernance.classify_action_risk(contract, action)
 
-    def __init__(
-        self, *, approval_authority: ConnectorApprovalAuthority | None = None
-    ) -> None:
+    def __init__(self) -> None:
         self._contracts: dict[tuple[str, str], ConnectorContract] = {}
         self._connector_keys: set[str] = set()
         self._connections: dict[tuple[str, str], IntegrationConnection] = {}
         self._authorized: dict[tuple[str, str], tuple[ConnectorInvocation, str]] = {}
-        self._approval_authority = approval_authority
         self._audit: list[dict[str, Any]] = []
 
     def register(
@@ -184,18 +150,6 @@ class ConnectorGovernance:
         self._contracts[(connection.workspace_id, contract.connector_key)] = contract
         self._connector_keys.add(contract.connector_key)
         self._connections[key] = connection
-
-    def _valid_approval_ids(
-        self, invocation: ConnectorInvocation, *, now: datetime
-    ) -> tuple[str, ...]:
-        if self._approval_authority is None:
-            return ()
-        valid: list[str] = []
-        for approval_id in invocation.approval_ids:
-            approval = self._approval_authority.get(approval_id)
-            if _approval_is_valid(approval, invocation=invocation, now=now):
-                valid.append(str(approval_id))
-        return tuple(valid)
 
     def _evaluate(
         self,
@@ -235,27 +189,12 @@ class ConnectorGovernance:
         except ConnectorGovernanceError:
             return ConnectorDecision(False, "connector_action_risk_not_declared", invocation.invocation_id), ""
         if risk in {"high", "critical"}:
-            if not invocation.approval_ids:
-                return ConnectorDecision(
-                    False,
-                    "connector_action_requires_approval",
-                    invocation.invocation_id,
-                    requires_approval=True,
-                ), risk
-            if self._approval_authority is None:
-                return ConnectorDecision(
-                    False,
-                    "connector_approval_authority_unavailable",
-                    invocation.invocation_id,
-                    requires_approval=True,
-                ), risk
-            if not self._valid_approval_ids(invocation, now=now):
-                return ConnectorDecision(
-                    False,
-                    "connector_approval_invalid",
-                    invocation.invocation_id,
-                    requires_approval=True,
-                ), risk
+            return ConnectorDecision(
+                False,
+                "connector_action_requires_canonical_decision_gate",
+                invocation.invocation_id,
+                requires_approval=True,
+            ), risk
         return None, risk
 
     @staticmethod
