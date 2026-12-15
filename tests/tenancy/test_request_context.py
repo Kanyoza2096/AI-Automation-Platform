@@ -93,6 +93,7 @@ def test_bind_from_auth_identity():
         user_email="a@b.c",
         tenant_id="tenant-9",
         session_id="session-9",
+        session_expires_at="2099-01-01T00:00:00+00:00",
     )
     ctx = bind_from_auth_identity(identity, correlation_id="corr-1")
     assert get_request_context() is ctx
@@ -100,6 +101,7 @@ def test_bind_from_auth_identity():
     assert ctx.correlation_id == "corr-1"
     assert ctx.tenant_id == "tenant-9"
     assert ctx.session_id == "session-9"
+    assert ctx.session_expires_at == "2099-01-01T00:00:00+00:00"
     clear_request_context()
 
 
