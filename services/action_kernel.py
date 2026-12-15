@@ -1387,7 +1387,7 @@ class ActionKernel:
         # Strip non-serializable refs before deepcopy, then reattach them for
         # the handler. Without this, a live container (with thread locks and
         # httpx sessions) breaks copy.deepcopy().
-        safe_params, container_ref = self._split_params(parameters)
+        safe_params, container_ref = self._split_params(supplied_parameters)
         params = copy.deepcopy(safe_params)
         self._reattach(params, container_ref)
 
