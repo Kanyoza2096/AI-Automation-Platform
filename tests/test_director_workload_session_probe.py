@@ -846,6 +846,25 @@ def test_probe_never_invokes_dispatch_or_the_mission_processor(monkeypatch, prob
     assert "swarm" not in code
 
 
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            "director_workload_http_rejected:/director/workload/session-renewal-nonce:403:request_rejected",
+            "path=/director/workload/session-renewal-nonce status=403 code=request_rejected",
+        ),
+        (
+            "director_workload_http_rejected:/director/workload/session-renewal:401:workload_credential_or_proof_rejected",
+            "path=/director/workload/session-renewal status=401 code=workload_credential_or_proof_rejected",
+        ),
+        ("some arbitrary exception containing secret material", "unclassified"),
+    ],
+)
+def test_safe_failure_context_reports_only_renewal_route_status_and_code(error, expected):
+    exc = RuntimeError(error)
+    assert probe_module._safe_failure_context(exc) == expected
+
+
 def test_probe_response_and_logs_never_contain_secret_material(
     monkeypatch, probe_env, caplog
 ):
