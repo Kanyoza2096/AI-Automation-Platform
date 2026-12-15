@@ -3456,10 +3456,10 @@ class MissionOrchestrationRuntime:
     ) -> MissionRuntimeSnapshot:
         """Close a read-only advisory mission without approving its canonical tasks.
 
-        Recovery diagnosis tasks intentionally remain approval_required. Once
-        every specialist is terminal and collaboration has no outstanding
-        questions/disagreements, the Director records a partial outcome for
-        human review rather than falsely marking those tasks verified.
+        Workspace proposal tasks may remain planned; recovery tasks remain
+        approval_required. Once every specialist is terminal and collaboration
+        has no outstanding questions/disagreements, the Director records a
+        partial outcome for human review rather than marking tasks verified.
         """
         current = await self.load_snapshot(
             mission_id=mission_id, workspace_id=workspace_id
@@ -3488,8 +3488,11 @@ class MissionOrchestrationRuntime:
         ):
             raise MissionTransitionRejected("advisory_mission_has_unresolved_collaboration")
         task_status = dict(state.get("task_status") or {})
-        if any(task_status.get(task_id, "approval_required") != "approval_required"
-               for task_id in current.task_ids):
+        if any(
+            task_status.get(task_id, "approval_required")
+            not in {"approval_required", "planned"}
+            for task_id in current.task_ids
+        ):
             raise MissionTransitionRejected("advisory_mission_task_authority_changed")
         return await self._commit(
             current,
