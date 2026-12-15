@@ -1302,6 +1302,29 @@ def create_app(director: Director, *, redis_client=None):
                 or not isinstance(plan.get("plan_fingerprint"), str)
             ):
                 raise HTTPException(409, "Persisted workspace plan identity is invalid")
+            source_job = payload.get("source_job")
+            if source_job is not None:
+                required_source_fields = {
+                    "source_type", "workspace_id", "brand_id", "automation_job_id",
+                    "scheduler_job_id", "automation_job_idempotency_key", "idempotency_key",
+                    "request_id", "correlation_id", "request_fingerprint",
+                }
+                if (
+                    not isinstance(source_job, Mapping)
+                    or set(source_job) != required_source_fields
+                    or any(not isinstance(source_job.get(key), str) or not source_job[key].strip()
+                           for key in required_source_fields)
+                    or source_job.get("source_type") != "scheduled_automation_job"
+                    or source_job.get("workspace_id") != workspace_id
+                    or source_job.get("brand_id") != payload.get("brand_id")
+                    or source_job.get("request_id") != payload.get("request_id")
+                    or source_job.get("correlation_id") != payload.get("correlation_id")
+                    or source_job.get("idempotency_key") != (
+                        "scheduled-content:" + source_job.get("automation_job_idempotency_key", "")
+                    )
+                    or not re.fullmatch(r"[0-9a-f]{64}", source_job.get("request_fingerprint", ""))
+                ):
+                    raise HTTPException(409, "Persisted source job correlation is invalid")
             task_ids = payload.get("canonical_task_ids")
             mission_task_ids = mission.get("task_ids") or []
             if (
@@ -1322,6 +1345,7 @@ def create_app(director: Director, *, redis_client=None):
                 "plan_fingerprint": plan.get("plan_fingerprint"),
                 "objective": payload.get("objective") or plan.get("objective"),
                 "expected_outcome": payload.get("expected_outcome"),
+                "source_job": dict(source_job) if isinstance(source_job, Mapping) else None,
                 "task_ids": [str(item) for item in task_ids],
                 "task_count": len(task_ids),
                 "execution_started": payload.get("execution_started"),
