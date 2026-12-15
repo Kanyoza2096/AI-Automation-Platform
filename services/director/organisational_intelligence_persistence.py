@@ -274,6 +274,7 @@ class MissionEventOrganisationalIntelligenceStore:
             payload.get("schema_version") != GOAL_SCHEMA
             or payload.get("verified") is not True
             or payload.get("execution_authority_granted") is not False
+            or payload.get("achieved") is not outcome.achieved
         ):
             raise OrganisationalIntelligenceError("wp13_goal_event_contract_invalid")
         self._validate_evidence(
