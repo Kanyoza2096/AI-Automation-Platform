@@ -16,7 +16,7 @@ async def test_manual_content_dispatch_uses_exact_brand_rollout_allowlist(
     dispatch_calls = []
 
     class FakeClient:
-        def dispatch_mission(self, **kwargs):
+        async def dispatch_mission(self, **kwargs):
             dispatch_calls.append(kwargs)
             return {"status": "dispatched", "worker_waves": [{"status": "completed"}]}
 
