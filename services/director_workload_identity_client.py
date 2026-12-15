@@ -527,7 +527,7 @@ class DirectorWorkloadClient:
         try:
             return self._authorized_post(
                 self._endpoint(f"/missions/{mission}/orchestration/publish/handoff"),
-                {"correlation_id": str(correlation_id or "")[:128]},
+                {},
                 requested_scopes=("director:read", "director:dispatch", "director:swarm", "director:publish_handoff"),
             )
         except DirectorWorkloadDispatchError as exc:
