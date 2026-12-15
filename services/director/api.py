@@ -1507,7 +1507,7 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(409, "Only a finalized advisory mission in review can enter the publish handoff")
         state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
         if (state.get("authority") != "none" or state.get("advisory_only") is not True
-            or state.get("execution_authority_granted") is not False
+            or state.get("execution_authority_granted", False) is not False
             or state.get("external_actions_authorized") is not False):
             raise HTTPException(409, "Mission state is not an advisory-only publish candidate")
 
@@ -1572,9 +1572,14 @@ def create_app(director: Director, *, redis_client=None):
                 )
             except Exception as exc:
                 raise HTTPException(503, "Scheduled source-job receipt is temporarily unavailable") from exc
+            source_result = source_record.get("result") if isinstance(source_record, Mapping) else None
+            source_result = source_result if isinstance(source_result, Mapping) else {}
+            delegation = source_result.get("director_delegation")
             if (not isinstance(source_record, Mapping) or source_record.get("status") != "DELEGATED"
                 or str(source_record.get("id") or "") != source_job["automation_job_id"]
-                or str(source_record.get("job_id") or "") != source_job["scheduler_job_id"]):
+                or str(source_record.get("job_id") or "") != source_job["scheduler_job_id"]
+                or not isinstance(delegation, Mapping)
+                or delegation.get("request_id") != source_job["request_id"]):
                 raise HTTPException(409, "Scheduled source job is not durably delegated to this mission")
             automation_job_id = source_job["automation_job_id"]
         elif trigger_source == "manual":
