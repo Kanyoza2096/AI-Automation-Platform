@@ -1622,6 +1622,12 @@ def create_app(director: Director, *, redis_client=None):
                 or durable_receipt.get("request_id") != plan.get("request_id")
                 or durable_receipt.get("idempotency_key") != manual_receipt["idempotency_key"]
                 or durable_receipt.get("request_fingerprint") != manual_receipt["request_fingerprint"]
+                or durable_payload.get("request_id") != manual_receipt["request_id"]
+                or durable_payload.get("workspace_id") != workspace_id
+                or durable_payload.get("brand_id") != plan.get("brand_id")
+                or durable_payload.get("idempotency_key") != manual_receipt["idempotency_key"]
+                or durable_payload.get("request_fingerprint") != manual_receipt["request_fingerprint"]
+                or durable_payload.get("trigger_source") != "manual"
                 or durable_payload.get("correlation_id") != manual_receipt["correlation_id"]
                 or durable_payload.get("platform") != manual_receipt["platform"]):
                 raise HTTPException(409, "Durable manual trigger receipt does not match this mission")
