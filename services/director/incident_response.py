@@ -402,6 +402,8 @@ async def dispatch_engine_alert_investigation(
         (agent or {}).get("task_id") in provider_task_ids
         and (agent or {}).get("status") == "completed"
         and (agent or {}).get("engine_id") == "automation_job_diagnostics"
+        and ((agent or {}).get("contribution") or {}).get("status") == "completed"
+        and bool(((agent or {}).get("contribution") or {}).get("evidence"))
         for agent in agents.values()
     )
     if provider_diagnosis_complete:
@@ -427,11 +429,33 @@ async def dispatch_engine_alert_investigation(
         (item or {}).get("status") in {"completed", "failed", "terminated"}
         for item in agents.values()
     ):
+        if recovery_result.get("status") == "completed":
+            queued_count = len(recovery_result.get("queued") or [])
+            decision = (
+                f"Director completed read-only investigation and invoked the existing "
+                f"guarded provider-availability executor. It staged {queued_count} bounded "
+                "retry request(s) after a successful live provider probe and transactional "
+                "eligibility recheck. This is a queued recovery, not proof of service recovery; "
+                "subsequent job execution and health evidence must verify the outcome."
+            )
+        elif recovery_result.get("status") == "deferred":
+            decision = (
+                "Director completed investigation but the existing provider-recovery guard "
+                "deferred action because its live health precondition was not satisfied. "
+                "No job state was changed."
+            )
+        else:
+            decision = (
+                "Director completed read-only investigation. No tested, allowlisted executor "
+                "matches this incident class, so no repair was attempted. Findings and the "
+                "safest next step remain recorded for continued diagnosis."
+            )
         await runtime.finalize_advisory_mission(
             mission_id=incident["mission_id"],
             workspace_id=None,
             idempotency_key=f"incident-investigation-complete:{incident['mission_id']}",
             correlation_id=incident["correlation_id"],
+            reason=decision,
         )
         snapshot = await runtime.load_snapshot(
             mission_id=incident["mission_id"], workspace_id=None
