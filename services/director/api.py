@@ -3537,8 +3537,12 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             raise HTTPException(409, "Evidence references are not independently verified") from exc
         expected_refs = set(str(item) for item in evidence_refs)
+        required_hashes = {
+            expected_content_hash,
+            *(item.content_hash for item in verified.evidence),
+        }
         bound = any(
-            expected_content_hash in set(item.checked_evidence_hashes)
+            required_hashes.issubset(set(item.checked_evidence_hashes))
             and expected_refs.issubset(set(item.evidence_refs))
             for item in verified.verifications
         )
