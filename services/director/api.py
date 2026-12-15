@@ -1457,7 +1457,7 @@ def create_app(director: Director, *, redis_client=None):
             "execution_authority_granted": False,
             "publish_authorized": False,
             "idempotent_key": draft_id,
-            "editorial_inbox": "/api/v1/posts?state=draft",
+            "editorial_inbox": "/posts?state=draft",
         }
 
     @app.get("/platform/incidents")
