@@ -2314,8 +2314,8 @@ def _editorial_draft_test_runtime(*, include_kb_evidence=True):
                     "authority": "none",
                     "side_effect_class": "advisory_only",
                     "summary": (
-                        "KB_TOPIC: Reliability objectives\\n"
-                        "KB_SOURCE_MATERIAL:\\nInternal knowledge material"
+                        "KB_TOPIC: Reliability objectives\n"
+                        "KB_SOURCE_MATERIAL:\nInternal knowledge material"
                     ),
                     "evidence": kb_evidence,
                 },
@@ -2411,6 +2411,7 @@ def test_director_mission_editorial_draft_staging_is_human_scoped_and_idempotent
     assert body["draft"]["workspace_id"] == "ws-a"
     assert body["draft"]["brand_id"] == "brand-a"
     assert body["draft"]["topic"] == "Reliability objectives"
+    assert body["draft"]["channel"] == "facebook"
     assert body["draft"]["editorial_review"]["status"] == "pending"
     assert body["draft"]["approval_granted"] is False
     assert body["draft"]["publish_authorized"] is False
