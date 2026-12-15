@@ -70,6 +70,12 @@ BEGIN
     v_has_existing := FOUND;
     IF v_has_existing THEN
         IF v_existing.status IN ('reserved', 'completed', 'uncertain') THEN
+            IF v_existing.estimated_tokens <> p_estimated_tokens THEN
+                RETURN jsonb_build_object(
+                    'reserved', false, 'status', v_existing.status,
+                    'error', 'director_mission_budget_replay_mismatch'
+                );
+            END IF;
             RETURN jsonb_build_object(
                 'reserved', v_existing.status = 'reserved',
                 'replayed', true, 'status', v_existing.status,
