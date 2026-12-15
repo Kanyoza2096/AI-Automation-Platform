@@ -1,27 +1,33 @@
+"""Unit contract for the bounded failed-job sweep and its startup drain."""
+
 from types import SimpleNamespace
 
 import pytest
 
-from services.failed_job_sweep import sweep_failed_automation_jobs
+from services.failed_job_sweep import (
+    drain_failed_automation_jobs,
+    sweep_failed_automation_jobs,
+)
 
 
 class _RPC:
     def __init__(self, response):
         self.response = response
-        self.calls = []
 
     def execute(self):
         return SimpleNamespace(data=self.response)
 
 
 class _Client:
-    def __init__(self, response):
-        self.rpc_call = _RPC(response)
+    def __init__(self, responses):
+        self._responses = list(responses)
         self.calls = []
 
     def rpc(self, name, params):
-        self.calls.append((name, params))
-        return self.rpc_call
+        self.calls.append((name, dict(params)))
+        if not self._responses:
+            raise AssertionError("unexpected extra sweep call")
+        return _RPC(self._responses.pop(0))
 
 
 class _JobService:
@@ -32,30 +38,70 @@ class _JobService:
         return self.client
 
 
+def _batch(**overrides):
+    data = {
+        "status": "completed",
+        "requeued": [],
+        "archived_and_removed": [],
+        "protected_for_publish_reconciliation": [],
+        "requeued_count": 0,
+        "archived_count": 0,
+        "protected_count": 0,
+        "scanned_count": 0,
+        "has_more": False,
+        "next_cursor": None,
+        "reason_counts": {},
+    }
+    data.update(overrides)
+    return data
+
+
 @pytest.mark.asyncio
 async def test_sweep_uses_transactional_rpc_and_caps_batch_size():
-    client = _Client([{
-        "status": "completed",
-        "requeued": ["job-a"],
-        "archived_and_removed": ["job-b"],
-        "protected_for_publish_reconciliation": ["job-c"],
-        "requeued_count": 1,
-        "archived_count": 1,
-        "protected_count": 1,
-    }])
+    client = _Client([_batch(requeued_count=1, archived_count=1, protected_count=1, scanned_count=3)])
 
     result = await sweep_failed_automation_jobs(
         job_service=_JobService(client),
         batch_size=1000,
     )
 
-    assert client.calls == [(
-        "sweep_failed_automation_jobs",
-        {"p_batch_size": 100},
-    )]
+    assert client.calls == [("sweep_failed_automation_jobs", {"p_batch_size": 100})]
     assert result["requeued_count"] == 1
     assert result["archived_count"] == 1
     assert result["protected_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_sweep_passes_forward_cursor_when_supplied():
+    client = _Client([_batch()])
+
+    await sweep_failed_automation_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+        after={"updated_at": "2026-01-01T00:00:00+00:00", "id": "job_1"},
+    )
+
+    assert client.calls == [(
+        "sweep_failed_automation_jobs",
+        {
+            "p_batch_size": 25,
+            "p_after_updated_at": "2026-01-01T00:00:00+00:00",
+            "p_after_id": "job_1",
+        },
+    )]
+
+
+@pytest.mark.asyncio
+async def test_sweep_ignores_incomplete_cursor():
+    client = _Client([_batch()])
+
+    await sweep_failed_automation_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+        after={"updated_at": "2026-01-01T00:00:00+00:00"},
+    )
+
+    assert client.calls == [("sweep_failed_automation_jobs", {"p_batch_size": 25})]
 
 
 @pytest.mark.asyncio
@@ -67,3 +113,142 @@ async def test_sweep_rejects_unexpected_rpc_result():
             job_service=_JobService(client),
             batch_size=25,
         )
+
+
+@pytest.mark.asyncio
+async def test_drain_processes_more_than_one_batch_of_25():
+    first = _batch(
+        scanned_count=25,
+        archived_count=25,
+        has_more=True,
+        next_cursor={"updated_at": "2026-01-01T00:00:00+00:00", "id": "job_25"},
+        reason_counts={"archived:checkpoint_absent": 25},
+    )
+    second = _batch(
+        scanned_count=25,
+        archived_count=25,
+        has_more=True,
+        next_cursor={"updated_at": "2026-01-02T00:00:00+00:00", "id": "job_50"},
+        reason_counts={"archived:checkpoint_absent": 25},
+    )
+    third = _batch(
+        scanned_count=4,
+        archived_count=4,
+        has_more=False,
+        reason_counts={"archived:checkpoint_absent": 4},
+    )
+    client = _Client([first, second, third])
+
+    result = await drain_failed_automation_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+    )
+
+    assert len(client.calls) == 3
+    assert [call[1]["p_batch_size"] for call in client.calls] == [25, 25, 25]
+    assert "p_after_updated_at" not in client.calls[0][1]
+    assert client.calls[1][1]["p_after_id"] == "job_25"
+    assert client.calls[2][1]["p_after_id"] == "job_50"
+    assert result["batches"] == 3
+    assert result["scanned"] == 54
+    assert result["archived"] == 54
+    assert result["drained"] is True
+    assert result["cursor"] is None
+    assert result["reason_counts"] == {"archived:checkpoint_absent": 54}
+
+
+@pytest.mark.asyncio
+async def test_drain_stops_when_a_batch_makes_no_progress():
+    stalled = _batch(scanned_count=0, has_more=True, next_cursor=None)
+    client = _Client([stalled])
+
+    result = await drain_failed_automation_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+    )
+
+    assert len(client.calls) == 1
+    assert result["batches"] == 1
+    assert result["drained"] is False
+
+
+@pytest.mark.asyncio
+async def test_drain_stops_on_protected_only_backlog_and_keeps_cursor():
+    # A batch that only protects rows still advances the cursor, so the drain must
+    # not busy-loop, and it must hand the cursor back for the next drain.
+    only_protected = _batch(
+        scanned_count=25,
+        protected_count=25,
+        has_more=True,
+        next_cursor={"updated_at": "2026-01-03T00:00:00+00:00", "id": "job_25"},
+        reason_counts={"protected:external_action_reconciliation": 25},
+    )
+    client = _Client([only_protected])
+
+    result = await drain_failed_automation_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+        max_batches=1,
+    )
+
+    assert len(client.calls) == 1
+    assert result["protected"] == 25
+    assert result["archived"] == 0
+    assert result["drained"] is False
+    assert result["cursor"] == {"updated_at": "2026-01-03T00:00:00+00:00", "id": "job_25"}
+
+
+@pytest.mark.asyncio
+async def test_drain_respects_batch_and_row_caps():
+    def page(index):
+        return _batch(
+            scanned_count=25,
+            archived_count=25,
+            has_more=True,
+            next_cursor={"updated_at": "2026-01-04T00:00:00+00:00", "id": f"job_{index}"},
+        )
+
+    client = _Client([page(1), page(2), page(3), page(4)])
+
+    result = await drain_failed_automation_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+        max_batches=2,
+    )
+
+    assert len(client.calls) == 2
+    assert result["batches"] == 2
+    assert result["scanned"] == 50
+    assert result["drained"] is False
+
+    client = _Client([page(1), page(2)])
+    result = await drain_failed_automation_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+        max_batches=10,
+        max_rows=25,
+    )
+
+    assert len(client.calls) == 1
+    assert result["scanned"] == 25
+
+
+@pytest.mark.asyncio
+async def test_drain_never_requeues_without_rpc_approval():
+    """The Python layer must not invent status changes; it only reports RPC counts."""
+    archived_only = _batch(
+        scanned_count=2,
+        archived_count=2,
+        has_more=False,
+        reason_counts={"archived:checkpoint_absent": 2},
+    )
+    client = _Client([archived_only])
+
+    result = await drain_failed_automation_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+    )
+
+    assert result["requeued"] == 0
+    assert result["archived"] == 2
+    assert all(call[0] == "sweep_failed_automation_jobs" for call in client.calls)

@@ -29,6 +29,9 @@ two questions:
 - A held job is parked in `STALE` with `last_error_code='CHECKPOINT_HOLD'`.
   The failed-job sweeper only selects `FAILED`, so a checkpoint hold cannot be
   automatically requeued.
+- The failed-job sweeper is the only automatic path that may move a `FAILED`
+  row back to `QUEUED`, and only when the checkpoint proves an exact-step
+  resume. See `docs/FAILED_JOB_SWEEP_POLICY.md`.
 
 ## Data model
 
@@ -148,8 +151,13 @@ Typical hold codes:
 3. Observe `GET /api/v1/jobs/{job_id}/checkpoint` and checkpoint hold codes.
 4. Keep the flag off for any deployment that has not applied the migration.
 
-The flag is off by default. No existing feature flag, retry threshold, or
-failed-job sweeper behavior is changed.
+The flag is off by default and does not change any existing feature flag or
+retry threshold.
+
+The failed-job sweeper reads `workflow_checkpoints` (read-only) to decide
+whether a `FAILED` row may be resumed. It never writes a checkpoint, never
+clears a hold, and never restarts a job from step 1. See
+`docs/FAILED_JOB_SWEEP_POLICY.md`.
 
 ## Operational visibility
 
@@ -181,9 +189,14 @@ contain credentials, signed URLs, captions, or provider response payloads.
 
 This work is independent and lives on its own branch/PR. It assumes PR #761's
 safe queued-drain removal lands separately. This capability does not modify the
-sweeper, retry thresholds, or any queued-drain behavior, and it never makes a
-scheduler auto-replay an old `QUEUED` or `CREATED` job. A checkpoint hold uses
-`STALE` + `CHECKPOINT_HOLD`, which no existing automatic requeue path selects.
+retry thresholds or any queued-drain behavior, and it never makes a scheduler
+auto-replay an old `QUEUED` or `CREATED` job. A checkpoint hold uses `STALE` +
+`CHECKPOINT_HOLD`, which no automatic requeue path selects.
+
+The separate failed-job sweep correction consumes these checkpoints as
+read-only resume evidence; it is documented in
+`docs/FAILED_JOB_SWEEP_POLICY.md` and does not change any checkpoint write
+path.
 
 ## Limitations
 

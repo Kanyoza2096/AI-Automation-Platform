@@ -1426,7 +1426,9 @@ async def lifespan(app: FastAPI):
         logger.exception("knowledge review sweep scheduler failed to start")
 
     # Failed-job recovery is independent of the Director's degradation threshold.
-    # The existing transactional RPC enforces retry/archive and publication-safety rules.
+    # The transactional RPC archives non-resumable FAILED rows, preserves rows whose
+    # external outcome is ambiguous, and only hands a row back to a worker when a
+    # durable workflow checkpoint proves an exact-step resume.
     try:
         from services.failed_job_sweep_scheduler import start_failed_job_sweep_scheduler
         await start_failed_job_sweep_scheduler()
