@@ -274,7 +274,7 @@ BEGIN
                 'retrying', COUNT(*) FILTER (WHERE status = 'RETRY_PENDING'),
                 'active', COUNT(*) FILTER (WHERE status IN (
                     'CREATED', 'QUEUED', 'RUNNING', 'GENERATING', 'VALIDATING',
-                    'RENDERING', 'READY', 'PUBLISHING', 'RETRY_PENDING', 'STALE'
+                    'RENDERING', 'READY', 'PUBLISHING'
                 ))
             )
             FROM public.automation_jobs
@@ -295,7 +295,7 @@ BEGIN
             FROM public.automation_jobs
             WHERE status IN (
                 'CREATED', 'QUEUED', 'RUNNING', 'GENERATING', 'VALIDATING',
-                'RENDERING', 'READY', 'PUBLISHING', 'RETRY_PENDING', 'STALE'
+                'RENDERING', 'READY', 'PUBLISHING'
             )
               AND (p_brand_id IS NULL OR brand_id = p_brand_id)
         ),
