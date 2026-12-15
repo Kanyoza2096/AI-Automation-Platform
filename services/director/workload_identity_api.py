@@ -433,6 +433,10 @@ def _route_policy(method: str, path: str) -> str | None:
         r"/missions/[^/]{1,128}/orchestration/advisory/finalize", path
     ):
         return "director:swarm"
+    if method == "POST" and re.fullmatch(
+        r"/missions/[^/]{1,128}/orchestration/publish/handoff", path
+    ):
+        return "director:publish_handoff"
     if method == "POST" and re.fullmatch(r"/strategic-plans/[^/]{1,128}/stage", path):
         return "director:dispatch"
     return None
@@ -492,8 +496,10 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or set(identity.declared_capabilities) not in (
                     {"director:read", "director:dispatch"},
                     {"director:read", "director:dispatch", "director:swarm"},
+                    {"director:read", "director:dispatch", "director:publish_handoff"},
+                    {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
                 )
-                or len(identity.declared_capabilities) not in (2, 3)
+                or len(identity.declared_capabilities) not in (2, 3, 4)
             ):
                 raise ValueError("identity is outside the Director workload contract")
             jwk = body.public_jwk.model_dump()
