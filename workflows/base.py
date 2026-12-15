@@ -191,6 +191,20 @@ class Step:
     name: str = "unnamed_step"
     continue_on_failure: bool = False
 
+    # Checkpoint contract. Steps default to resumable; a step that cannot be
+    # continued without replaying an irreversible action must override this.
+    checkpoint_resumable: bool = True
+    # True only for steps that can mutate the external world. The checkpoint
+    # coordinator requires durable proof that such a step was not handed off.
+    external_action: bool = False
+    # Context keys this step sets that a later step needs after a resume.
+    # The checkpoint stores only a bounded, secret-minimized snapshot.
+    checkpoint_context_keys: tuple[str, ...] = ()
+
+    def checkpoint_idempotency_key(self, context: dict[str, Any]) -> Optional[str]:
+        """Return the durable idempotency key for an external action, if any."""
+        return None
+
     def run(self, context: dict[str, Any]) -> Any:
         """Execute the step. Raise to signal failure. Return value is passed
         as *context['last_output']* to the next step."""
@@ -351,6 +365,11 @@ class Workflow:
     def __init__(self, steps: list[Step]) -> None:
         self._steps = steps
 
+    @property
+    def steps(self) -> list[Step]:
+        """Read-only ordered step list (used by checkpoint coordinators)."""
+        return list(self._steps)
+
     def run(self, **initial_context) -> WorkflowResult:
         result = WorkflowResult(workflow_name=self.name)
         context: dict[str, Any] = dict(initial_context)
@@ -413,12 +432,19 @@ class Workflow:
         initial_context: Optional[dict[str, Any]] = None,
         *,
         workflow_history: Optional[Any] = None,
+        checkpoint: Optional[Any] = None,
         **kwargs,
     ) -> WorkflowResult:
         """Async-native workflow execution for ASGI and worker runtimes.
 
         Sync steps keep their existing implementation; steps that implement
         ``async_run`` can perform real async I/O without nested event loops.
+
+        ``checkpoint`` is an optional ``WorkflowCheckpointCoordinator``. When
+        supplied, the runner starts at the durable cursor instead of step 1,
+        records every step transition with compare-and-set, and raises
+        ``WorkflowCheckpointHold`` when replay would be unsafe. Without it the
+        previous execution behavior is unchanged.
 
         v-next: `workflow_history` — when provided, the completed
         WorkflowResult is appended to the history store so the
@@ -438,9 +464,35 @@ class Workflow:
             "steps": [s.name for s in self._steps],
         })
 
+        start_index = 0
         try:
-            for step in self._steps:
+            if checkpoint is not None:
+                start_index = await checkpoint.prepare(context)
+                logger.info(
+                    "Workflow '%s' checkpoint resume cursor=%d/%d",
+                    self.name, start_index, len(self._steps),
+                )
+                if start_index > 0:
+                    for name, status, output in checkpoint.restored_step_results():
+                        result.steps.append(
+                            StepResult(
+                                step_name=name,
+                                status=(
+                                    StepStatus.SKIPPED
+                                    if status == "skipped"
+                                    else StepStatus.SUCCESS
+                                ),
+                                output=output,
+                                latency_ms=0.0,
+                            )
+                        )
+
+            for index, step in enumerate(self._steps):
+                if index < start_index:
+                    continue
                 _emit("workflow_step_started", {"workflow": self.name, "step": step.name})
+                if checkpoint is not None:
+                    await checkpoint.before_step(index, step, context)
                 step_result = await step.execute_async(context)
                 result.steps.append(step_result)
                 _emit("workflow_step_done", {
@@ -454,9 +506,18 @@ class Workflow:
                 })
                 if step_result.ok:
                     context["last_output"] = step_result.output
-                elif not step.continue_on_failure:
-                    logger.warning("Workflow '%s' halted at step '%s'", self.name, step.name)
-                    break
+                    if checkpoint is not None:
+                        await checkpoint.after_step_success(
+                            index, step, context, step_result
+                        )
+                else:
+                    if checkpoint is not None:
+                        await checkpoint.after_step_failure(
+                            index, step, context, step_result
+                        )
+                    if not step.continue_on_failure:
+                        logger.warning("Workflow '%s' halted at step '%s'", self.name, step.name)
+                        break
         finally:
             result.finished_at = time.monotonic()
             logger.info(
@@ -475,6 +536,15 @@ class Workflow:
                 ],
             })
             
+            if checkpoint is not None:
+                try:
+                    await checkpoint.finalize(result)
+                except Exception as exc:
+                    logger.warning(
+                        "Workflow '%s': checkpoint finalize failed: %s",
+                        self.name, exc,
+                    )
+
             # ── v-next: persist the workflow result so /workflow/history can
             #    observe it. Only attempted when the caller provided a store;
             #    without it the workflow is a no-op history-wise (previous

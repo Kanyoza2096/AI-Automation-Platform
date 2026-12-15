@@ -11,6 +11,7 @@ from workflows.post_workflow import KnowledgeContextStep, SelectTopicStep
 
 class GenerateArticleStep(Step):
     name = "generate_article"
+    checkpoint_context_keys = ("article",)
 
     async def async_run(self, context: dict[str, Any]) -> dict[str, Any]:
         brand = context.get("brand")
@@ -91,6 +92,7 @@ class GenerateArticleStep(Step):
 
 class ValidateArticleStep(Step):
     name = "validate_article"
+    checkpoint_context_keys = ("article_validation", "article_review")
 
     def __init__(self, reviewer=None):
         self._reviewer = reviewer
@@ -117,9 +119,18 @@ class ValidateArticleStep(Step):
 
 class PublishArticleStep(Step):
     name = "publish"
+    external_action = True
+    checkpoint_context_keys = ("publish_result", "publish_results")
 
     def __init__(self, container=None):
         self._container = container
+
+    def checkpoint_idempotency_key(self, context: dict[str, Any]) -> str | None:
+        if context.get("scheduled_post_id"):
+            return f"scheduled:{context.get('scheduled_post_id')}"
+        if context.get("job_id"):
+            return f"automation-job:{context.get('job_id')}"
+        return None
 
     async def async_run(self, context: dict[str, Any]) -> dict[str, Any]:
         article = context.get("article") or {}
@@ -195,6 +206,7 @@ class PreviewArticleStep(Step):
     """Return a validated article artifact without invoking any publisher."""
 
     name = "article_preview"
+    checkpoint_context_keys = ("article_preview",)
 
     async def async_run(self, context: dict[str, Any]) -> dict[str, Any]:
         article = context.get("article")
