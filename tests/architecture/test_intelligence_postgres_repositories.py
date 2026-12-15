@@ -220,8 +220,12 @@ class _FakeClient:
                 )
             rows = self._rows(table)
             if on_conflict:
+                conflict_columns = [column.strip() for column in on_conflict.split(",")]
                 existing = next(
-                    (item for item in rows if item.get(on_conflict) == row.get(on_conflict)),
+                    (
+                        item for item in rows
+                        if all(item.get(column) == row.get(column) for column in conflict_columns)
+                    ),
                     None,
                 )
                 if existing is not None:
@@ -414,6 +418,19 @@ def test_receipts_and_replays_are_workspace_scoped():
 
     assert receipts.count_receipts(workspace_id=WS_A) == 1
     assert [row["correlation_id"] for row in receipts.list_receipts(workspace_id=WS_A)] == ["a"]
+
+    # Receipt fingerprints intentionally describe provider output, not tenant
+    # placement. The exact same receipt must be independently addressable in
+    # two workspaces without changing the historical fingerprint algorithm.
+    shared_receipt = _receipt(correlation_id="shared")
+    shared_a = receipts.append(shared_receipt, workspace_id=WS_A)
+    shared_b = receipts.append(shared_receipt, workspace_id=WS_B)
+    assert shared_a.receipt_fingerprint == shared_b.receipt_fingerprint
+    assert receipts.get_receipt(shared_a.receipt_fingerprint, workspace_id=WS_A) == shared_receipt
+    assert receipts.get_receipt(shared_b.receipt_fingerprint, workspace_id=WS_B) == shared_receipt
+    assert receipts.count_receipts(workspace_id=WS_A) == 2
+    assert receipts.count_receipts(workspace_id=WS_B) == 2
+    assert [row["correlation_id"] for row in receipts.list_receipts(workspace_id=WS_B)] == ["shared", "b"]
     with pytest.raises(PermissionError):
         receipts.get_receipt(
             receipts.append(_receipt(correlation_id="c"), workspace_id=WS_A).receipt_fingerprint,
