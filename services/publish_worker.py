@@ -15,11 +15,12 @@ async def publish_job_task(job_id: str, container=None) -> Dict[str, Any]:
     Process a queued AutomationJob for publish.
 
     Loads job exclusively through JobService (no JobRepository).
-    If decision_id is missing, explicitly issues DIRECTOR_AUTO *before*
-    calling assert_publish_allowed (strict validation never mints authority).
+    Missing decisions are denied. Trigger labels on AutomationJob are not
+    authorization evidence; trusted Director/Action Kernel entry points must
+    persist a decision before the worker can execute.
     """
     from core.publish_authorization import assert_publish_allowed
-    from core.decision_gate import DecisionGateError, decision_gate, DecisionSource
+    from core.decision_gate import DecisionGateError
     from services.publish_orchestration import execute_governed_publish
 
     workspace_id = ""
@@ -78,27 +79,14 @@ async def publish_job_task(job_id: str, container=None) -> Dict[str, Any]:
         logger.error("publish_job_task: job %s has no workspace_id; refusing to publish", job_id)
         return {"ok": False, "job_id": job_id, "error": "workspace_required"}
     if not decision_id:
-        # Jobs created by trusted scheduler/manual workflow entry points may be
-        # missing a persisted decision for backward compatibility. Convert that
-        # trusted trigger into a bounded DecisionGate authorization rather than
-        # bypassing governance. Higher-risk work still requires an explicit
-        # decision and is rejected by the helper.
-        try:
-            from core.publish_authorization import issue_internal_publish_decision
-            from services.publish_orchestration import build_publish_action_parameters
-            publish_parameters = build_publish_action_parameters(
-                brand_id=brand_id, platform=platform, topic=topic, caption=caption,
-                automation_job_id=job_id, dry_run=dry_run, container=container,
-            )
-            decision = issue_internal_publish_decision(
-                workspace_id=workspace_id, source=str(getattr(job, "source", None) or "manual").strip().lower(),
-                risk_level="low", brand_id=brand_id, platform=platform,
-                action_parameters=publish_parameters,
-            )
-            decision_id = decision.decision_id
-        except Exception as exc:
-            logger.error("publish_job_task: decision authorization failed job=%s: %s", job_id, exc)
-            return {"ok": False, "job_id": job_id, "error": "decision_required", "detail": str(exc)}
+        # A job's source field is caller-controlled metadata, not a durable
+        # Director receipt. Never mint publish authority in the execution worker.
+        logger.error(
+            "publish_job_task: persisted publish decision missing job=%s source=%s",
+            job_id,
+            str(getattr(job, "source", None) or "unknown")[:40],
+        )
+        return {"ok": False, "job_id": job_id, "error": "decision_required"}
 
     try:
         # strict validation only — does not mint decisions
