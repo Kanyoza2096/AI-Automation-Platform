@@ -53,6 +53,7 @@ class RuntimeAuthorization:
     reasons: tuple[str, ...] = ()
     authority_granted: bool = False
     governance_reason: str = ""
+    risk_level: str = "unknown"
 
 
 class ConnectorRuntimeBlocked(PermissionError):
