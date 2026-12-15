@@ -6022,6 +6022,390 @@ def create_app(director: Director, *, redis_client=None):
 
         return model.snapshot(workspace_id).to_dict()
 
+    def _multi_org_identity_scope(request, workspace_id: str):
+        context = getattr(request.state, "request_context", None)
+        metadata = getattr(context, "metadata", None)
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        tenant_id = str(
+            getattr(context, "tenant_id", None)
+            or metadata.get("tenant_id")
+            or ""
+        ).strip()
+        session_id = str(
+            getattr(context, "session_id", None)
+            or metadata.get("session_id")
+            or metadata.get("access_session_id")
+            or ""
+        ).strip()
+        principal_id = str(getattr(context, "principal_id", "") or "").strip()
+        if (
+            not tenant_id
+            or not session_id
+            or not principal_id
+            or str(getattr(context, "workspace_id", "") or "") != workspace_id
+        ):
+            raise HTTPException(
+                403,
+                "A canonical tenant identity and verified session binding are required",
+            )
+        return tenant_id, principal_id, session_id
+
+    def _get_multi_organisation_platform():
+        cached = getattr(app.state, "director_multi_organisation_platform", None)
+        if cached is not None:
+            return cached
+        identity_path = str(
+            os.environ.get("KDO_DIRECTOR_MULTI_ORG_IDENTITY_DB_PATH") or ""
+        ).strip()
+        isolation_path = str(
+            os.environ.get("KDO_DIRECTOR_MULTI_ORG_ISOLATION_DB_PATH") or ""
+        ).strip()
+        resource_path = str(
+            os.environ.get("KDO_DIRECTOR_MULTI_ORG_RESOURCE_LEDGER_PATH") or ""
+        ).strip()
+        integrity_key = str(
+            os.environ.get("KDO_ISOLATION_INTEGRITY_KEY") or ""
+        ).strip()
+        if not all((identity_path, isolation_path, resource_path, integrity_key)):
+            raise HTTPException(
+                503,
+                "Multi-organisation identity, isolation, integrity-key and resource-ledger stores are not configured",
+            )
+        try:
+            from services.supabase import supabase_service
+            from .multi_organisation import MultiOrganisationPlatform
+            from .multi_organisation_store import SupabaseMultiOrganisationStore
+            from .tenant_boundary import (
+                DirectorTenantBoundary,
+                IdentityAccessVerifier,
+            )
+            from services.v82_tenant_workspace_isolation import TenantWorkspaceIsolation
+            from services.v83_identity_access_hardening import IdentityAccessHardening
+            from .resource_governor import ResourceGovernor, SqliteResourceLedger
+
+            service_client = getattr(supabase_service, "service_client", None)
+            if service_client is None:
+                raise RuntimeError("multi_organisation_service_role_client_required")
+            identity_authority = IdentityAccessHardening(identity_path)
+            isolation = TenantWorkspaceIsolation(isolation_path)
+            if isolation.integrity_mode != "hmac_sha256":
+                raise RuntimeError("multi_organisation_isolation_integrity_key_invalid")
+            boundary = DirectorTenantBoundary(
+                isolation,
+                identity_verifier=IdentityAccessVerifier(identity_authority),
+            )
+            resource_ledger = SqliteResourceLedger(resource_path)
+            governor = ResourceGovernor(resource_ledger, require_durable=True)
+            store = SupabaseMultiOrganisationStore(service_client)
+            platform = MultiOrganisationPlatform(
+                boundary=boundary,
+                governor=governor,
+                identity_authority=identity_authority,
+                require_durable=True,
+                resource_ledger=resource_ledger,
+                grant_store=store,
+            )
+            app.state.director_multi_organisation_platform = platform
+            return platform
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning(
+                "Multi-organisation subsystem is not ready: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                503,
+                "Multi-organisation subsystem is not ready",
+            ) from exc
+
+    def _cross_tenant_grant_payload(grant):
+        return {
+            "grant_id": grant.grant_id,
+            "source_tenant_id": grant.source_tenant_id,
+            "source_workspace_id": grant.source_workspace_id,
+            "target_tenant_id": grant.target_tenant_id,
+            "target_workspace_id": grant.target_workspace_id,
+            "resource_type": grant.resource_type,
+            "resource_id": grant.resource_id,
+            "granted_by": grant.granted_by,
+            "reason": grant.reason,
+            "expires_at": grant.expires_at.isoformat(),
+            "revoked": bool(grant.revoked),
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/multi-organisation/workspace")
+    async def register_multi_organisation_workspace(
+        body: MultiOrganisationWorkspaceRegistrationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_admin(request, workspace_id)
+        tenant_id, principal_id, session_id = _multi_org_identity_scope(
+            request, workspace_id
+        )
+        platform = _get_multi_organisation_platform()
+        try:
+            registered = platform.register_authenticated(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                policy_version=body.policy_version,
+                actor_id=actor_id,
+                principal_id=principal_id,
+                session_id=session_id,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "already_registered" in code or "another_tenant" in code else 403
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            "tenant_id": registered.tenant_id,
+            "workspace_id": registered.workspace_id,
+            "policy_version": registered.policy_version,
+            "enabled": registered.enabled,
+            "persistence": "confirmed",
+            "authority": "none",
+        }
+
+    @app.post("/multi-organisation/resources/bind")
+    async def bind_multi_organisation_mission_resource(
+        body: CrossTenantResourceBindingBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Bind an existing workspace mission after verifying its canonical identity."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_admin(request, workspace_id)
+        tenant_id, principal_id, session_id = _multi_org_identity_scope(
+            request, workspace_id
+        )
+        platform = _get_multi_organisation_platform()
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=body.resource_id,
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:
+            raise HTTPException(404, "Mission resource not found in this workspace") from exc
+        if (
+            snapshot.scope_type != "workspace"
+            or snapshot.workspace_id != workspace_id
+            or snapshot.mission_id != body.resource_id
+        ):
+            raise HTTPException(403, "Mission resource workspace scope mismatch")
+        try:
+            platform.bind_resource(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                principal_id=principal_id,
+                session_id=session_id,
+                resource_type=body.resource_type,
+                resource_id=body.resource_id,
+            )
+        except Exception as exc:
+            raise HTTPException(403, str(exc)[:180]) from exc
+        return {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "resource_type": body.resource_type,
+            "resource_id": body.resource_id,
+            "binding": "confirmed",
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/multi-organisation/cross-tenant-grants")
+    async def create_multi_organisation_cross_tenant_grant(
+        body: CrossTenantGrantCreateBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_admin(request, workspace_id)
+        tenant_id, principal_id, session_id = _multi_org_identity_scope(
+            request, workspace_id
+        )
+        platform = _get_multi_organisation_platform()
+        try:
+            grant = platform.grant_cross_tenant(
+                source_tenant_id=tenant_id,
+                source_workspace_id=workspace_id,
+                target_tenant_id=body.target_tenant_id,
+                target_workspace_id=body.target_workspace_id,
+                resource_type=body.resource_type,
+                resource_id=body.resource_id,
+                granted_by=actor_id,
+                reason=body.reason,
+                grantor_actor_id=actor_id,
+                grantor_principal_id=principal_id,
+                grantor_session_id=session_id,
+                ttl_seconds=body.ttl_seconds,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 403 if "identity" in code or "resource_scope" in code else 409
+            if "unavailable" in code or "durable" in code:
+                status = 503
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **_cross_tenant_grant_payload(grant),
+            "persistence": "confirmed",
+        }
+
+    @app.get("/multi-organisation/cross-tenant-grants")
+    async def list_multi_organisation_cross_tenant_grants(
+        request: Request,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        tenant_id, _, _ = _multi_org_identity_scope(request, workspace_id)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        platform = _get_multi_organisation_platform()
+        try:
+            grants = platform.list_cross_tenant_grants(
+                source_tenant_id=tenant_id,
+                source_workspace_id=workspace_id,
+                limit=limit,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Cross-tenant grant registry is unavailable") from exc
+        return {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "grants": [_cross_tenant_grant_payload(item) for item in grants],
+            "count": len(grants),
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/multi-organisation/cross-tenant-grants/{grant_id}/revoke")
+    async def revoke_multi_organisation_cross_tenant_grant(
+        grant_id: str,
+        body: CrossTenantGrantRevokeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_admin(request, workspace_id)
+        _, principal_id, session_id = _multi_org_identity_scope(request, workspace_id)
+        platform = _get_multi_organisation_platform()
+        try:
+            revoked = platform.revoke_cross_tenant(
+                grant_id,
+                actor_id=actor_id,
+                principal_id=principal_id,
+                session_id=session_id,
+                reason=body.reason,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 403 if "identity" in code else 409
+            if "unavailable" in code or "failed" in code:
+                status = 503
+            raise HTTPException(status, code[:180]) from exc
+        if revoked.source_workspace_id != workspace_id:
+            raise HTTPException(403, "Grant can only be revoked by its source workspace")
+        return {
+            **_cross_tenant_grant_payload(revoked),
+            "persistence": "confirmed",
+        }
+
+    @app.get("/multi-organisation/cross-tenant-grants/{grant_id}/missions/{mission_id}")
+    async def read_cross_tenant_mission_metadata(
+        grant_id: str,
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read minimal mission metadata only after durable grant + identity checks."""
+        await _require_auth(request, credentials)
+        source_workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, source_workspace_id)
+        source_tenant_id, principal_id, session_id = _multi_org_identity_scope(
+            request, source_workspace_id
+        )
+        platform = _get_multi_organisation_platform()
+        try:
+            grant = platform.authorize_cross_tenant(
+                grant_id,
+                actor_id=_trusted_actor(request),
+                principal_id=principal_id,
+                session_id=session_id,
+            )
+        except Exception as exc:
+            raise HTTPException(403, str(exc)[:180]) from exc
+        if (
+            grant.source_tenant_id != source_tenant_id
+            or grant.source_workspace_id != source_workspace_id
+            or grant.resource_type != "mission"
+            or grant.resource_id != mission_id
+        ):
+            raise HTTPException(403, "Cross-tenant grant does not cover this mission")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id,
+                workspace_id=grant.target_workspace_id,
+            )
+        except Exception as exc:
+            raise HTTPException(404, "Granted mission is not available") from exc
+        if (
+            snapshot.scope_type != "workspace"
+            or snapshot.workspace_id != grant.target_workspace_id
+        ):
+            raise HTTPException(403, "Granted mission workspace mismatch")
+        return {
+            "mission_id": snapshot.mission_id,
+            "workspace_id": snapshot.workspace_id,
+            "mission_status": snapshot.status,
+            "mission_phase": snapshot.phase,
+            "mission_version": snapshot.version,
+            "task_count": len(snapshot.task_ids),
+            "read_scope": "explicit_cross_tenant_grant",
+            "authority": "none",
+            "execution_authority_granted": False,
+            "read_only": True,
+        }
+
+    @app.get("/multi-organisation/audit")
+    async def get_multi_organisation_audit(
+        request: Request,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        tenant_id, _, _ = _multi_org_identity_scope(request, workspace_id)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        platform = _get_multi_organisation_platform()
+        try:
+            events = platform.audit_for_workspace(
+                workspace_id=workspace_id,
+                limit=limit,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Multi-organisation audit is unavailable") from exc
+        return {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "events": [dict(item) for item in events],
+            "count": len(events),
+            "read_only": True,
+            "execution_authority_granted": False,
+        }
+
     # ── Diagnostics ──────────────────────────────────────────────────
 
     @app.get("/diagnostics")
