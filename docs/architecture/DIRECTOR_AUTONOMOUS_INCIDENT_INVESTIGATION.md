@@ -21,17 +21,20 @@ suppresses mission admission.
 
 ## Authority and current coverage
 
-This initial integration performs autonomous intake, specialist investigation,
-and evidence collection. It does **not** grant generic repair authority. The
-specialists are read-only, and mission tasks remain `approval_required`.
+This integration performs autonomous intake, specialist investigation, and
+evidence collection. For the narrowly classified provider-availability job
+incident, after the read-only job diagnostician completes, Director may invoke
+the existing guarded provider-recovery executor. That executor requires a live
+successful gateway probe and a transactional database recheck before queueing
+any eligible retry. It does **not** grant generic repair authority. Specialists
+remain read-only, and mission tasks remain `approval_required`.
 No service restart, shell command, deployment, environment change, database
 mutation, job replay, or publishing action is available through this workflow.
 
-A remediation may be performed only by an existing exact-class executor that
-is already independently tested and governed. This generic engine-alert path
-does not yet select or invoke a general incident remediation executor. If the
-investigation finds no supported executor, it records a diagnosis and safest
-next-step recommendation rather than pretending a repair occurred.
+All other incident classes currently have no general remediation executor in
+this path. If investigation finds no supported exact-class executor, Director
+records diagnosis and the safest next-step recommendation rather than
+pretending a repair occurred.
 
 ## Follow-up capability
 
