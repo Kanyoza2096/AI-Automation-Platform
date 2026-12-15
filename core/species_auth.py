@@ -98,6 +98,7 @@ class AuthIdentity:
     error: str = ""
     tenant_id: Optional[str] = None
     session_id: Optional[str] = None
+    session_expires_at: Optional[str] = None
 
     def has_permission(self, permission: str) -> bool:
         is_human_platform_grant = (
@@ -228,7 +229,20 @@ class SpeciesAuth:
             if str(claims.get("sub") or "") != str(user_id or ""):
                 return {}
             session_id = str(claims.get("session_id") or "").strip()
-            return {"session_id": session_id} if session_id else {}
+            expires_at = claims.get("exp")
+            if (
+                not session_id
+                or isinstance(expires_at, bool)
+                or not isinstance(expires_at, (int, float))
+            ):
+                return {}
+            expiry = datetime.fromtimestamp(float(expires_at), timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                return {}
+            return {
+                "session_id": session_id,
+                "session_expires_at": expiry.isoformat(),
+            }
         except Exception:
             return {}
 
@@ -280,6 +294,7 @@ class SpeciesAuth:
                 platform_permissions=platform_permissions,
                 tenant_id=tenant_id,
                 session_id=session_claims.get("session_id"),
+                session_expires_at=session_claims.get("session_expires_at"),
             )
         except PermissionError as exc:
             logger.warning("JWT authenticated but not workspace-authorized: %s", exc)
