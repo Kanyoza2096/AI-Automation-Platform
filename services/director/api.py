@@ -1748,6 +1748,16 @@ def create_app(director: Director, *, redis_client=None):
                 "decision_id": existing_outbox.decision_id, "workspace_id": workspace_id,
                 "mission_id": mission_id, "idempotent_replay": True,
                 "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
+
+
+        max_posts = schedule.get("max_posts_per_day")
+        min_interval = schedule.get("min_interval_minutes")
+        if (isinstance(max_posts, bool) or not isinstance(max_posts, int) or max_posts < 1
+            or isinstance(min_interval, bool) or not isinstance(min_interval, int) or min_interval < 0):
+            raise HTTPException(503, "Brand publishing limits are not configured safely")
+        outbox_db = getattr(publish_outbox, "_db", None)
+        if outbox_db is None:
+            raise HTTPException(503, "Durable publish outbox is unavailable")
         if redis_client is None:
             raise HTTPException(503, "Brand publish handoff lock is unavailable")
         lock_key = "kdo:director:publish-handoff:" + hashlib.sha256(f"{workspace_id}|{brand_id}".encode("utf-8")).hexdigest()
@@ -1758,16 +1768,6 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(503, "Brand publish handoff lock could not be acquired") from exc
         if not lock_result:
             raise HTTPException(409, "Another publish handoff for this brand is already being admitted")
-
-        max_posts = schedule.get("max_posts_per_day")
-        min_interval = schedule.get("min_interval_minutes")
-        if (isinstance(max_posts, bool) or not isinstance(max_posts, int) or max_posts < 1
-            or isinstance(min_interval, bool) or not isinstance(min_interval, int) or min_interval < 0):
-            raise HTTPException(503, "Brand publishing limits are not configured safely")
-        from core.publish_outbox import publish_outbox
-        outbox_db = getattr(publish_outbox, "_db", None)
-        if outbox_db is None:
-            raise HTTPException(503, "Durable publish outbox is unavailable")
         local_midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
         day_start_utc = local_midnight.astimezone(timezone.utc).isoformat()
         active_outbox_statuses = ["pending", "processing", "uncertain", "published"]
