@@ -38,6 +38,7 @@ DECLARE
     v_existing public.director_workspace_mission_budget_reservations%ROWTYPE;
     v_limit BIGINT;
     v_reserved BIGINT;
+    v_has_existing BOOLEAN := FALSE;
     v_token TEXT := md5(random()::text || clock_timestamp()::text || p_workspace_id || p_mission_id);
     v_id TEXT := 'dmb_' || md5(p_workspace_id || '|' || p_mission_id);
 BEGIN
@@ -65,7 +66,8 @@ BEGIN
       FROM public.director_workspace_mission_budget_reservations
      WHERE workspace_id = p_workspace_id AND mission_id = p_mission_id
      FOR UPDATE;
-    IF FOUND THEN
+    v_has_existing := FOUND;
+    IF v_has_existing THEN
         IF v_existing.status IN ('reserved', 'completed', 'uncertain') THEN
             RETURN jsonb_build_object(
                 'reserved', v_existing.status = 'reserved',
@@ -84,7 +86,7 @@ BEGIN
         RETURN jsonb_build_object('reserved', false, 'error', 'director_mission_budget_capacity_exceeded');
     END IF;
 
-    IF FOUND THEN
+    IF v_has_existing THEN
         UPDATE public.director_workspace_mission_budget_reservations
            SET estimated_tokens = p_estimated_tokens, status = 'reserved',
                claim_token = v_token,
