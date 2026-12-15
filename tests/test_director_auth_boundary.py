@@ -526,6 +526,61 @@ def test_native_mission_index_is_read_only_and_uses_only_trusted_workspace(monke
     assert invalid.status_code == 422
 
 
+def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    app = _workspace_context_app(monkeypatch, "ws-a", role="viewer")
+
+    class FakeStore:
+        async def get_mission(self, *, mission_id, scope_type, workspace_id):
+            assert mission_id == "mission-owned"
+            assert scope_type == "workspace"
+            assert workspace_id == "ws-a"
+            return {
+                "mission_id": mission_id,
+                "scope_type": scope_type,
+                "workspace_id": workspace_id,
+                "workspace_plan_id": "wplan-owned",
+                "plan_id": None,
+                "task_ids": ["task-canonical"],
+            }
+
+        async def get_workspace_mission_plan(self, *, workspace_id, plan_id):
+            assert workspace_id == "ws-a"
+            assert plan_id == "wplan-owned"
+            return {
+                "workspace_id": "ws-a",
+                "plan_id": "wplan-owned",
+                "schema_version": "kdo.director.workspace-mission-plan.v1",
+                "plan_fingerprint": "a" * 64,
+                "objective": "Prepare the scheduled content research",
+                "plan_payload": {
+                    "workspace_id": "ws-a",
+                    "objective": "Prepare the scheduled content research",
+                    "expected_outcome": "Verified research brief",
+                    "canonical_task_ids": ["task-canonical"],
+                    "execution_started": False,
+                    "agents_spawned": False,
+                    "external_actions_authorized": False,
+                },
+            }
+
+    app.state.director_mission_runtime = SimpleNamespace(store=FakeStore())
+    response = TestClient(app).get(
+        "/missions/mission-owned/plan",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["record_state"] == "workspace_plan_recorded"
+    assert body["recorded"] is True
+    assert body["workspace_plan_id"] == "wplan-owned"
+    assert body["objective"] == "Prepare the scheduled content research"
+    assert body["expected_outcome"] == "Verified research brief"
+    assert body["task_ids"] == ["task-canonical"]
+    assert body["execution_authority_granted"] is False
+    assert body["external_action_authority_granted"] is False
+
+
 def test_native_mission_index_rejects_unsigned_species_service_context(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
     app = _build_director_app(monkeypatch)
