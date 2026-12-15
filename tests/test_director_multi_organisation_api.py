@@ -16,6 +16,9 @@ def _build_app(monkeypatch, *, tenant_id=None, session_id=None):
             workspace_id="workspace-a",
             tenant_id=tenant_id,
             session_id=session_id,
+            session_expires_at=(
+                "2099-01-01T00:00:00+00:00" if session_id else None
+            ),
             principal_id="human-owner-a",
             principal_type="human",
             auth_method="supabase_jwt",
