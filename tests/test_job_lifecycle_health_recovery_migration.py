@@ -14,7 +14,7 @@ def _sql() -> str:
 
 def _body(sql: str, name: str) -> str:
     match = re.search(
-        rf"CREATE OR REPLACE FUNCTION public\\.{name}\\(.*?\\n\\$\\$;",
+        rf"CREATE OR REPLACE FUNCTION public\.{name}\(.*?\n\$\$;",
         sql,
         re.S,
     )
