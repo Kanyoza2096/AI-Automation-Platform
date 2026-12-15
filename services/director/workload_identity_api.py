@@ -805,35 +805,61 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             now = datetime.now(timezone.utc)
             key_valid_from = _as_utc_datetime(key.get("valid_from"))
             key_jwk = _json_object(key.get("public_jwk"))
-            if (
-                identity_model.status != AgentStatus.ACTIVE
-                or identity_model.agent_class != "director"
-                or identity_model.identity_fingerprint != identity_model.fingerprint()
-                or identity_model.workspace_id != body.workspace_id
-                or identity_model.agent_id != body.agent_id
-                or set(identity_model.declared_capabilities) != required_scopes
-                or len(identity_model.declared_capabilities) != len(required_scopes)
-                or len(permissions) != len(expected_grants)
-                or normalized_grants != expected_grants
-                or key.get("workspace_id") != body.workspace_id
-                or key.get("agent_id") != body.agent_id
-                or key.get("status") != "active"
-                or key.get("revoked_at") is not None
-                or key.get("expires_at") is not None
-                or key.get("key_thumbprint") != thumbprint
-                or key_jwk != body.public_jwk.model_dump()
-                or key_valid_from is None
-                or key_valid_from > now
-            ):
+            rejection_reason = None
+            if identity_model.status != AgentStatus.ACTIVE:
+                rejection_reason = "identity_not_active"
+            elif identity_model.agent_class != "director":
+                rejection_reason = "identity_class_mismatch"
+            elif identity_model.identity_fingerprint != identity_model.fingerprint():
+                rejection_reason = "identity_fingerprint_mismatch"
+            elif identity_model.workspace_id != body.workspace_id or identity_model.agent_id != body.agent_id:
+                rejection_reason = "identity_binding_mismatch"
+            elif set(identity_model.declared_capabilities) != required_scopes or len(identity_model.declared_capabilities) != len(required_scopes):
+                rejection_reason = "identity_capabilities_mismatch"
+            elif len(permissions) != len(expected_grants) or normalized_grants != expected_grants:
+                rejection_reason = "registered_grants_mismatch"
+            elif key.get("workspace_id") != body.workspace_id or key.get("agent_id") != body.agent_id:
+                rejection_reason = "key_binding_mismatch"
+            elif key.get("status") != "active":
+                rejection_reason = "key_not_active"
+            elif key.get("revoked_at") is not None:
+                rejection_reason = "key_revoked"
+            elif key.get("expires_at") is not None:
+                rejection_reason = "key_expiry_not_perpetual"
+            elif key.get("key_thumbprint") != thumbprint:
+                rejection_reason = "key_thumbprint_mismatch"
+            elif key_jwk != body.public_jwk.model_dump():
+                rejection_reason = "registered_public_key_mismatch"
+            elif key_valid_from is None:
+                rejection_reason = "key_valid_from_missing"
+            elif key_valid_from > now:
+                rejection_reason = "key_not_yet_valid"
+
+            if rejection_reason:
+                logger.warning(
+                    "director_session_renewal_contract_rejected reason_code=%s",
+                    rejection_reason,
+                )
                 raise HTTPException(403, "Director session renewal contract rejected")
             return thumbprint
         except HTTPException:
             raise
         except RegistryRecordConflict as exc:
+            logger.warning(
+                "director_session_renewal_contract_rejected reason_code=registry_record_conflict"
+            )
             raise HTTPException(403, "Director session renewal contract rejected") from exc
         except RegistryPersistenceUnavailable as exc:
+            logger.warning(
+                "director_session_renewal_contract_unavailable error_type=%s",
+                type(exc).__name__,
+            )
             raise HTTPException(503, "Director workload registry unavailable") from exc
         except Exception as exc:
+            logger.warning(
+                "director_session_renewal_contract_rejected reason_code=registry_validation_error error_type=%s",
+                type(exc).__name__,
+            )
             raise HTTPException(403, "Director session renewal contract rejected") from exc
 
     @router.post("/workload/session-renewal-nonce")
