@@ -136,6 +136,10 @@ The schema is `migrations/232_intelligence_brain_durable_stores.sql`:
   `node_id` / `edge_id`.
 * `ai_receipts` — append-only receipt journal. `receipt_json` stores the exact
   serialized receipt so `receipt_fingerprint` replay is identical to SQLite.
+  The historical receipt fingerprint intentionally excludes workspace identity,
+  so the database key is composite (`workspace_id`, `receipt_fingerprint`).
+  Identical provider receipts can therefore be retained independently in
+  multiple workspaces without changing the fingerprint contract.
 * `intelligence_decision_replays` — decision snapshots with `decision_fingerprint`
   unique and JSONB decision/recommendation/interpretation payloads.
 * `intelligence_ai_chain_manifests` — chain manifests with `manifest_fingerprint`
