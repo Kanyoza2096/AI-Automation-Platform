@@ -1189,3 +1189,65 @@ async def test_scheduled_dispatch_fails_closed_for_brand_outside_exact_allowlist
         action_type="scheduled_content_research",
     ) is True
     assert dispatch_calls == []
+
+
+
+@pytest.mark.asyncio
+async def test_admitted_mission_with_missing_specialist_is_acknowledged_without_replay(
+    monkeypatch,
+):
+    from services import director_workload_identity_client as client_module
+
+    class FakeManager:
+        def __init__(self):
+            self.client = self
+
+        def ensure_session(self):
+            return True
+
+        def dispatch_mission(self, **_kwargs):
+            return {
+                "status": "blocked_no_active_specialist",
+                "stop_reason": "director_workload_task_without_active_specialist",
+                "blocked_task_ids": ["task-a"],
+                "worker_waves": [],
+                "external_actions_permitted": False,
+                "canonical_task_state_changed": False,
+            }
+
+    monkeypatch.setattr(
+        client_module,
+        "get_director_workload_session_manager",
+        lambda **_kwargs: FakeManager(),
+    )
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", "mission-a")
+
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=object(),
+    )
+    assert await processor._dispatch_admitted_mission(
+        workspace_id="workspace-a",
+        mission_id="mission-a",
+        task_ids=["task-a"],
+        proposal={
+            "trigger_source": "manual",
+            "proposal_id": "proposal-a",
+            "request_id": "request-a",
+            "correlation_id": "correlation-a",
+            "tasks": [{"task_id": "task-a", "depends_on": []}],
+            "swarm_preview": {
+                "complexity_score": 0.4,
+                "candidates": [{
+                    "agent_id": "agent-a",
+                    "task_id": "task-a",
+                    "engine_id": "content_drafting",
+                    "capability": "content.draft_text",
+                    "role": "Drafter",
+                    "priority": 8,
+                    "estimated_tokens": 500,
+                }],
+            },
+        },
+    ) is True
