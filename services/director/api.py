@@ -1763,10 +1763,10 @@ def create_app(director: Director, *, redis_client=None):
                 "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
 
 
-        max_posts = schedule.get("max_posts_per_day", getattr(brand, "max_posts_per_day", None))
+        max_posts = schedule.get("max_posts_per_day") or getattr(brand, "max_posts_per_day", None)
         min_interval = schedule.get("min_interval_minutes")
         if min_interval is None:
-            interval_hours = schedule.get("post_interval_hours", getattr(brand, "post_interval_hours", None))
+            interval_hours = schedule.get("post_interval_hours") if schedule.get("post_interval_hours") is not None else getattr(brand, "post_interval_hours", None)
             min_interval = int(interval_hours * 60) if isinstance(interval_hours, (int, float)) and not isinstance(interval_hours, bool) and interval_hours >= 0 else 0
         if (isinstance(max_posts, bool) or not isinstance(max_posts, int) or max_posts < 1
             or isinstance(min_interval, bool) or not isinstance(min_interval, int) or min_interval < 0):
