@@ -206,7 +206,13 @@ def test_connector_high_risk_approval_rejects_decision_consumed_for_another_inte
             "consumption_key": "another-intent",
             "consumed_workspace_id": "workspace-wp15",
             "consumed_action": "facebook_delete",
-            "decision_binding": {"approved_by": "verified-owner"},
+            "decision_binding": {
+                "kind": "director_handoff",
+                "action_name": "facebook_delete",
+                "workspace_id": "workspace-wp15",
+                "director_approval_id": "director-approval-wp15",
+                "approved_by": "verified-owner",
+            },
         },
     )
 
@@ -255,7 +261,13 @@ def test_database_resolver_uses_consumed_decision_gate_approval_for_high_risk_ac
             "consumption_key": "act-delete",
             "consumed_workspace_id": "workspace-wp15",
             "consumed_action": "facebook_delete",
-            "decision_binding": {"approved_by": "verified-owner"},
+            "decision_binding": {
+                "kind": "director_handoff",
+                "action_name": "facebook_delete",
+                "workspace_id": "workspace-wp15",
+                "director_approval_id": "director-approval-wp15",
+                "approved_by": "verified-owner",
+            },
         },
     )
 
