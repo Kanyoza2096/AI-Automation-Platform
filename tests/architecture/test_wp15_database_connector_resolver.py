@@ -81,6 +81,8 @@ def _db(*, live=True, state="execution_enabled"):
         "state": state,
         "granted_capabilities": ["publish"],
         "autonomy_mode": "execute" if state == "execution_enabled" else "observe",
+        "brand_id": "brand-wp15",
+        "social_account_id": "social-wp15",
     }
     certification = {
         "workspace_id": "workspace-wp15",
@@ -296,3 +298,38 @@ def test_database_resolver_uses_consumed_decision_gate_approval_for_high_risk_ac
 
     assert result.allowed is True
     assert result.execution_authority_granted is False
+
+
+
+def test_database_resolver_binds_invocation_to_exact_social_account():
+    resolver = DatabaseConnectorPolicyResolver(
+        _db(), contract_catalog={"facebook": _contract()}
+    )
+    invocation = ConnectorInvocation(
+        invocation_id="act-resource",
+        workspace_id="workspace-wp15",
+        connector_key="facebook",
+        action="publish",
+        requested_by="operator-1",
+        idempotency_key="resource-idem",
+        payload_hash="sha256:" + ("d" * 64),
+        risk="medium",
+        resource_id="social-wp15",
+    )
+
+    assert resolver(invocation).allowed is True
+
+    wrong_resource = ConnectorInvocation(
+        invocation_id="act-resource-other",
+        workspace_id="workspace-wp15",
+        connector_key="facebook",
+        action="publish",
+        requested_by="operator-1",
+        idempotency_key="resource-idem-other",
+        payload_hash="sha256:" + ("e" * 64),
+        risk="medium",
+        resource_id="social-other",
+    )
+    decision = resolver(wrong_resource)
+    assert decision.allowed is False
+    assert decision.reason == "connector_resource_binding_mismatch"
