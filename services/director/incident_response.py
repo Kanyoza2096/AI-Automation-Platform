@@ -381,7 +381,7 @@ async def dispatch_engine_alert_investigation(
     agents = dict(snapshot.state_snapshot.get("agents") or {})
     active = [
         item for item in agents.values()
-        if (item or {}).get("status") in {"spawned", "executing"}
+        if (item or {}).get("status") in {"spawned", "running"}
     ]
     if active:
         raise RuntimeError("director_incident_specialists_pending")
@@ -448,7 +448,7 @@ async def dispatch_engine_alert_investigation(
             decision = (
                 "Director completed read-only investigation. No tested, allowlisted executor "
                 "matches this incident class, so no repair was attempted. Findings and the "
-                "safest next step remain recorded for continued diagnosis."
+                f"for engine {incident['engine']}. The next safe checks are to inspect that engine's recent logs, verify its direct dependencies, and compare recent deployment/configuration changes against the current Meta Engine health snapshot; do not restart it blindly."
             )
         await runtime.finalize_advisory_mission(
             mission_id=incident["mission_id"],
