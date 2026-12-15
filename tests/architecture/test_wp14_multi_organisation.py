@@ -9,10 +9,11 @@ from services.director.multi_organisation import (
     CrossTenantAccessDenied,
     MultiOrganisationError,
     MultiOrganisationPlatform,
+    SQLiteMultiOrganisationStore,
+    TenantWorkspace,
 )
 from services.director.resource_governor import ResourceGovernor, ResourceLimits, ResourceRequest
 from services.director.tenant_boundary import DirectorTenantBoundary, IdentityAccessVerifier
-from services.director.multi_organisation import SQLiteMultiOrganisationStore
 from services.v82_tenant_workspace_isolation import TenantWorkspaceIsolation
 from services.v83_identity_access_hardening import IdentityAccessHardening
 
@@ -451,11 +452,7 @@ def test_durable_organisation_store_detects_grant_tampering(tmp_path):
     store = SQLiteMultiOrganisationStore(
         store_path, "test-integrity-key-that-is-at-least-32-bytes"
     )
-    store.put_tenant(
-        __import__("services.director.multi_organisation", fromlist=["TenantWorkspace"]).TenantWorkspace(
-            "tenant-a", "ws-a", "v1"
-        )
-    )
+    store.put_tenant(TenantWorkspace("tenant-a", "ws-a", "v1"))
     with sqlite3.connect(store_path) as db:
         db.execute(
             "UPDATE organisation_tenants SET payload=? WHERE workspace_id=?",
