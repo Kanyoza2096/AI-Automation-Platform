@@ -2340,16 +2340,18 @@ def _editorial_draft_test_runtime(*, include_kb_evidence=True):
         kb_task_id: {
             "status": "planned",
             "payload": {
-                "id": kb_task_id, "mission_id": mission_id,
+                "id": kb_task_id, "mission_id": mission_id, "status": "planned",
                 "workspace_id": workspace_id, "scope_type": "workspace",
-                "brand_id": "brand-a", "engine_id": "knowledge_base",
+                "brand_id": "brand-a", "authority": "none", "advisory_only": True,
+                "execution_authority_granted": False, "external_actions_authorized": False,
+                "engine_id": "knowledge_base",
                 "capability": "knowledge.retrieve_brand_material",
             },
         },
         draft_task_id: {
             "status": "planned",
             "payload": {
-                "id": draft_task_id, "mission_id": mission_id,
+                "id": draft_task_id, "mission_id": mission_id, "status": "planned",
                 "workspace_id": workspace_id, "scope_type": "workspace",
                 "brand_id": "brand-a", "engine_id": "content_drafting",
                 "capability": "content.draft_text", "depends_on": [kb_task_id],
