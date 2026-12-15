@@ -1,0 +1,192 @@
+"""Workspace- and brand-scoped Knowledge Base retrieval for Director missions.
+
+This adapter is deliberately offline: it never calls internet research providers.
+It selects a topic from the exact brand's KDO Knowledge Base and returns bounded
+source excerpts for dependent drafting specialists.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
+
+from domain.content.topic_selector import TopicSelector, UNCONFIGURED_CATEGORY
+from models.knowledge_entry import KnowledgeEntry
+from repositories.knowledge_repository import KnowledgeRepository
+from services.knowledge_base import KnowledgeBase
+
+from .contracts import EngineContribution, MissionTaskContext
+
+
+class BrandKnowledgeBaseMissionAdapter:
+    engine_id = "knowledge_base"
+    scope_type = "workspace"
+    capabilities = frozenset({"knowledge.retrieve_brand_material"})
+    max_concurrency = 2
+    timeout_seconds = 45.0
+
+    def __init__(self, repository_client: Any = None) -> None:
+        self._repository_client = repository_client
+
+    async def invoke(self, context: MissionTaskContext) -> EngineContribution:
+        if context.scope_type != "workspace" or not str(context.workspace_id or "").strip():
+            raise ValueError("brand_knowledge_requires_workspace_scope")
+        if context.capability != "knowledge.retrieve_brand_material":
+            raise ValueError("brand_knowledge_capability_mismatch")
+
+        started = datetime.now(timezone.utc)
+        brand_id = str(context.inputs.get("brand_id") or "").strip()
+        if not brand_id:
+            raise ValueError("brand_knowledge_brand_id_required")
+        workspace_id = str(context.workspace_id).strip()
+        if workspace_id.lower() in {"default", "unbound", "platform"}:
+            raise ValueError("brand_knowledge_active_workspace_required")
+        if self._repository_client is None:
+            raise RuntimeError("brand_knowledge_repository_unavailable")
+
+        # Resolve the brand inside the already-authorized workspace. The
+        # model-generated objective cannot choose or widen this identity.
+        response = await __import__("asyncio").to_thread(
+            lambda: self._repository_client.table("brands")
+            .select("id,workspace_id,name,slug,style_category")
+            .eq("id", brand_id)
+            .eq("workspace_id", workspace_id)
+            .limit(1)
+            .execute()
+        )
+        rows = list(getattr(response, "data", None) or [])
+        if not rows:
+            raise ValueError("brand_knowledge_brand_not_found_in_workspace")
+        brand_row = rows[0]
+        brand = SimpleNamespace(
+            id=brand_id,
+            workspace_id=workspace_id,
+            name=str(brand_row.get("name") or "")[:200],
+            slug=str(brand_row.get("slug") or ""),
+            style_category=str(brand_row.get("style_category") or ""),
+        )
+
+        repository = KnowledgeRepository(supabase_client=self._repository_client)
+        selector = TopicSelector(
+            brand=brand,
+            knowledge_repo=repository,
+            knowledge_base_only=True,
+        )
+        topic, category = selector.pick()
+        if category == UNCONFIGURED_CATEGORY:
+            return EngineContribution(
+                engine_id=self.engine_id,
+                capability=context.capability,
+                task_id=context.task_id,
+                mission_id=context.mission_id,
+                workspace_id=workspace_id,
+                status="unavailable",
+                summary="No topic is available in this brand's Knowledge Base; drafting is held.",
+                limitations=["The brand-scoped Knowledge Base contains no eligible topic source."],
+                source_metadata={
+                    "source": "kdo_brand_knowledge_base",
+                    "brand_id": brand_id,
+                    "knowledge_base_only": True,
+                    "internet_research_used": False,
+                },
+                correlation_id=context.correlation_id,
+                started_at=started,
+                finished_at=datetime.now(timezone.utc),
+                authority="none",
+                side_effect_class="read_only",
+            )
+
+        knowledge_base = KnowledgeBase(
+            brand_id=brand_id,
+            workspace_id=workspace_id,
+            repository=repository,
+        )
+        await knowledge_base.initialize()
+        matches = await knowledge_base.search(
+            topic,
+            top_k=4,
+            exclude_retrieval_excluded=True,
+        )
+        eligible = [
+            (entry, score)
+            for entry, score in matches
+            if str(getattr(entry, "brand_id", "") or "") == brand_id
+            and str(getattr(entry, "workspace_id", "") or "") == workspace_id
+            and str(getattr(entry, "content", "") or "").strip()
+        ]
+        if not eligible:
+            return EngineContribution(
+                engine_id=self.engine_id,
+                capability=context.capability,
+                task_id=context.task_id,
+                mission_id=context.mission_id,
+                workspace_id=workspace_id,
+                status="unavailable",
+                summary="A candidate topic exists, but no matching Knowledge Base material was retrieved; drafting is held.",
+                limitations=["No relevant brand-scoped source excerpts were found."],
+                source_metadata={
+                    "source": "kdo_brand_knowledge_base",
+                    "brand_id": brand_id,
+                    "knowledge_base_only": True,
+                    "internet_research_used": False,
+                },
+                correlation_id=context.correlation_id,
+                started_at=started,
+                finished_at=datetime.now(timezone.utc),
+                authority="none",
+                side_effect_class="read_only",
+            )
+
+        excerpts = []
+        evidence = []
+        for entry, score in eligible:
+            metadata = getattr(entry, "metadata", None)
+            metadata = metadata if isinstance(metadata, dict) else {}
+            title = str(metadata.get("title") or getattr(entry, "title", "") or topic).strip()[:180]
+            excerpt = str(entry.content or "").strip()[:1300]
+            if not excerpt:
+                continue
+            excerpts.append(f"[{title}] {excerpt}")
+            evidence.append({
+                "ref": f"kdo-kb:{entry.id}",
+                "title": title,
+                "source": "kdo_brand_knowledge_base",
+                "score": round(float(score), 4),
+            })
+        if not excerpts:
+            raise RuntimeError("brand_knowledge_retrieval_returned_empty_excerpts")
+
+        summary = (
+            f"KB_TOPIC: {topic}\n"
+            f"KB_CATEGORY: {category}\n"
+            "KB_SOURCE_MATERIAL:\n"
+            + "\n\n".join(excerpts)
+        )[:4000]
+        return EngineContribution(
+            engine_id=self.engine_id,
+            capability=context.capability,
+            task_id=context.task_id,
+            mission_id=context.mission_id,
+            workspace_id=workspace_id,
+            status="completed",
+            summary=summary,
+            findings=[f"Selected topic from the brand Knowledge Base: {topic}"],
+            evidence=evidence[:4],
+            limitations=[
+                "Source material is internal brand Knowledge Base content; it is not independently verified."
+            ],
+            confidence=max(0.0, min(1.0, float(eligible[0][1]))),
+            source_metadata={
+                "source": "kdo_brand_knowledge_base",
+                "brand_id": brand_id,
+                "category": category,
+                "entries_retrieved": len(evidence),
+                "knowledge_base_only": True,
+                "internet_research_used": False,
+            },
+            correlation_id=context.correlation_id,
+            started_at=started,
+            finished_at=datetime.now(timezone.utc),
+            authority="none",
+            side_effect_class="read_only",
+        )
