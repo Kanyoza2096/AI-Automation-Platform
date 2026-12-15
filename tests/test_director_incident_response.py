@@ -77,3 +77,27 @@ def test_missing_event_identity_is_rejected():
         normalize_engine_alert(
             payload=_payload(), event_id=None, source="health_monitor"
         )
+
+
+def test_job_diagnostics_are_selected_only_for_allowlisted_job_incidents():
+    from services.director.incident_response import _job_diagnostic_inputs
+
+    assert _job_diagnostic_inputs({
+        "failure_category": "provider_availability",
+        "job_ids": ["job-1", "job-2"],
+    }, "job_service") == {
+        "failure_category": "provider_availability",
+        "job_ids": ["job-1", "job-2"],
+    }
+    assert _job_diagnostic_inputs({
+        "failure_category": "provider_availability",
+        "job_ids": ["job-1"],
+    }, "untrusted_engine") is None
+    assert _job_diagnostic_inputs({
+        "failure_category": "arbitrary_action",
+        "job_ids": ["job-1"],
+    }, "job_service") is None
+    assert _job_diagnostic_inputs({
+        "failure_category": "provider_availability",
+        "job_ids": ["job-1"] * 21,
+    }, "job_service") is None
