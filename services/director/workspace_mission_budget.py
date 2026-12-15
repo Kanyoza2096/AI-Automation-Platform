@@ -7,6 +7,7 @@ authority. Ambiguous dispatch outcomes remain reserved and become uncertain.
 from __future__ import annotations
 
 import asyncio
+import secrets
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -34,12 +35,14 @@ class WorkspaceMissionBudgetReservations:
         tokens = int(estimated_tokens)
         if not mission or tokens < 1:
             raise ValueError("director_mission_budget_input_invalid")
+        claim_token = secrets.token_urlsafe(32)
         result = await asyncio.to_thread(lambda: self.db.rpc(
             "reserve_director_mission_budget",
             {
                 "p_workspace_id": self.workspace_id,
                 "p_mission_id": mission,
                 "p_estimated_tokens": tokens,
+                "p_claim_token": claim_token,
                 "p_lease_seconds": self.lease_seconds,
             },
         ).execute())
