@@ -7,6 +7,7 @@ mutates policy or grants execution authority.
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -108,8 +109,14 @@ class GoalOutcome:
             _text(getattr(self, name), f"goal_{name}")
         for name in ("target", "actual"):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
                 raise OrganisationalIntelligenceError(f"goal_{name}_invalid")
+        if not isinstance(self.verified, bool):
+            raise OrganisationalIntelligenceError("goal_verified_flag_invalid")
         if not all(isinstance(item, str) and item.strip() for item in self.evidence_refs):
             raise OrganisationalIntelligenceError("goal_evidence_refs_invalid")
 
