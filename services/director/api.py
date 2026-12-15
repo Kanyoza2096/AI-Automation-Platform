@@ -3050,7 +3050,7 @@ def create_app(director: Director, *, redis_client=None):
                 mission_id=mission_id, workspace_id=workspace_id,
                 idempotency_key=f"advisory-finalize:{mission_id}",
                 correlation_id=f"advisory-finalize:{mission_id}",
-                reason="Director completed the bounded advisory specialist cycle. Canonical tasks remain approval_required for separate governed review.",
+                reason="Director completed the bounded advisory specialist cycle. Canonical tasks remain unapproved for separate governed review.",
             )
             return {"mission_id": mission_id, "status": snapshot.status, "phase": snapshot.phase, "mission_version": snapshot.version, "task_status": dict((snapshot.state_snapshot or {}).get("task_status") or {}), "authority": "none", "external_actions_permitted": False, "publishing_authority_granted": False}
         except HTTPException:
