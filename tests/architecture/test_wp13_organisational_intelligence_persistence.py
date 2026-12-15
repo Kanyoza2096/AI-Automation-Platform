@@ -135,7 +135,7 @@ def test_memory_survives_store_reconstruction_and_is_idempotent():
     expected = memory()
     first_store.write_memory(expected)
 
-    restarted_store = SupabaseOrganisationalIntelligenceStore(db)
+    restarted_store = SupabaseOrganisationalIntelligenceStore(db, evidence_registry=evidence_registry())
     assert restarted_store.read_memory(
         record_id=expected.record_id,
         tenant_id="tenant-a",
@@ -207,3 +207,13 @@ def test_durable_memory_fingerprint_tampering_fails_closed():
             tenant_id="tenant-a",
             workspace_id="workspace-a",
         )
+
+
+
+def test_durable_write_fails_closed_without_signed_evidence_authority():
+    store = SupabaseOrganisationalIntelligenceStore(FakeDatabase())
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_verification_authority_unavailable",
+    ):
+        store.write_memory(memory())
