@@ -208,6 +208,50 @@ def test_plan_validator_rejects_capabilities_outside_registered_workspace_adapte
         )
 
 
+def test_plan_validator_rejects_internet_research_even_if_registered():
+    invalid = _plan()
+    invalid["tasks"][0]["engine_id"] = "content_intelligence"
+    invalid["tasks"][0]["capability"] = "research.analyze"
+    adapters = [
+        *_adapters(),
+        {
+            "engine_id": "content_intelligence",
+            "scope_type": "workspace",
+            "authority": "none",
+            "capabilities": ["research.analyze"],
+        },
+    ]
+    with pytest.raises(
+        ScheduledProposalValidationError,
+        match="internet_research_forbidden",
+    ):
+        _validate_plan(
+            invalid, request=_request(), brand=_brand(),
+            workspace_adapters=adapters,
+        )
+
+
+def test_plan_validator_requires_brand_knowledge_retrieval():
+    invalid = _plan()
+    for task in invalid["tasks"]:
+        task["engine_id"] = "content_drafting"
+        task["capability"] = "content.draft_text"
+    adapters = [{
+        "engine_id": "content_drafting",
+        "scope_type": "workspace",
+        "authority": "none",
+        "capabilities": ["content.draft_text"],
+    }]
+    with pytest.raises(
+        ScheduledProposalValidationError,
+        match="brand_knowledge_task_required",
+    ):
+        _validate_plan(
+            invalid, request=_request(), brand=_brand(),
+            workspace_adapters=adapters,
+        )
+
+
 def test_plan_validator_rejects_dependency_cycles():
     invalid = _plan()
     invalid["tasks"][0]["depends_on"] = ["synthesis"]
