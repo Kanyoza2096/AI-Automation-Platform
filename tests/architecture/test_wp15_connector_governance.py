@@ -54,7 +54,6 @@ def _invocation(**overrides):
         "requested_by": "operator-1",
         "idempotency_key": "idem-1",
         "payload_hash": "sha256:" + hashlib.sha256(b"payload").hexdigest(),
-        "risk": "medium",
     }
     values.update(overrides)
     return ConnectorInvocation(**values)
@@ -303,8 +302,12 @@ def test_missing_action_risk_classification_cannot_fall_back_to_caller_risk():
         _connection(),
     )
 
-    decision = governance.authorize(_invocation(risk="low"))
+    decision = governance.authorize(_invocation())
 
     assert decision.allowed is False
     assert decision.reason == "connector_action_risk_not_declared"
+
+def test_connector_invocation_does_not_accept_caller_supplied_risk():
+    with pytest.raises(TypeError):
+        _invocation(risk="low")
 
