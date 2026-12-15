@@ -159,6 +159,8 @@ class TextOnlyContentDraftingMissionAdapter:
         if caption.endswith("?"):
             raise ValueError("content_draft_must_not_end_with_question")
         output_topic = _bounded(data.get("topic"), 300, "output_topic")
+        if brand_scoped_mission and output_topic.casefold() != topic.casefold():
+            raise ValueError("content_draft_topic_must_match_brand_knowledge")
         rationale = _bounded(data.get("rationale"), 500, "rationale")
         return EngineContribution(
             engine_id=self.engine_id,
