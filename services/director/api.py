@@ -1228,6 +1228,80 @@ def create_app(director: Director, *, redis_client=None):
             log.warning("Director workspace mission index read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission index is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/plan")
+    async def get_workspace_mission_plan(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Project the exact persisted plan behind a workspace-native mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        try:
+            mission = await runtime.store.get_mission(
+                mission_id=mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+            )
+            if mission is None:
+                raise HTTPException(404, "Mission not found")
+            workspace_plan_id = str(mission.get("workspace_plan_id") or "").strip()
+            if not workspace_plan_id:
+                legacy_plan_id = str(mission.get("plan_id") or "").strip()
+                return {
+                    "workspace_id": workspace_id,
+                    "mission_id": mission_id,
+                    "record_state": (
+                        "legacy_strategic_plan_reference"
+                        if legacy_plan_id else "plan_reference_missing"
+                    ),
+                    "recorded": bool(legacy_plan_id),
+                    "plan_kind": "legacy_strategic_plan" if legacy_plan_id else None,
+                    "plan_id": legacy_plan_id or None,
+                    "workspace_plan_id": None,
+                    "read_only": True,
+                    "execution_authority_granted": False,
+                    "external_action_authority_granted": False,
+                }
+            plan = await runtime.store.get_workspace_mission_plan(
+                workspace_id=workspace_id, plan_id=workspace_plan_id
+            )
+            if not isinstance(plan, Mapping) or not isinstance(plan.get("plan_payload"), Mapping):
+                raise HTTPException(409, "Persisted workspace mission plan is missing or invalid")
+            payload = plan["plan_payload"]
+            task_ids = payload.get("canonical_task_ids")
+            if not isinstance(task_ids, list):
+                task_ids = mission.get("task_ids") or []
+            if not isinstance(task_ids, list):
+                raise HTTPException(409, "Persisted workspace plan task list is invalid")
+            return {
+                "workspace_id": workspace_id,
+                "mission_id": mission_id,
+                "record_state": "workspace_plan_recorded",
+                "recorded": True,
+                "plan_kind": "workspace_native",
+                "plan_id": workspace_plan_id,
+                "workspace_plan_id": workspace_plan_id,
+                "schema_version": plan.get("schema_version"),
+                "plan_fingerprint": plan.get("plan_fingerprint"),
+                "objective": payload.get("objective") or plan.get("objective"),
+                "expected_outcome": payload.get("expected_outcome"),
+                "task_ids": [str(item) for item in task_ids],
+                "task_count": len(task_ids),
+                "execution_started": payload.get("execution_started"),
+                "agents_spawned": payload.get("agents_spawned"),
+                "external_actions_authorized": payload.get("external_actions_authorized"),
+                "read_only": True,
+                "execution_authority_granted": False,
+                "external_action_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director workspace mission plan read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Workspace mission plan is temporarily unavailable") from exc
+
     @app.get("/workspace/admission-policy")
     async def get_workspace_admission_policy(
         request: Request,
