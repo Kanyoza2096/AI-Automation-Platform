@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 
 python -m pytest -q \
   tests/reliability/test_wp13_organisational_intelligence.py \
+  tests/architecture/test_wp13_organisational_intelligence_persistence.py \
   tests/test_v71_3_agent_memory.py \
   tests/test_ipc12_objective_decision_convergence.py \
   tests/test_ipc14_objective_outcome_learning.py \
