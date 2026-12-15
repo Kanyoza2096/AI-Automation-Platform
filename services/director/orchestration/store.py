@@ -718,6 +718,85 @@ class MissionRuntimeStore:
             "next_offset": int(offset) + int(limit) if has_more else None,
         }
 
+    async def list_platform_incident_missions(
+        self, *, limit: int = 25, offset: int = 0
+    ) -> dict[str, Any]:
+        """List only missions present in the dedicated platform-incident admission ledger."""
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("platform_incident_list_limit_out_of_range")
+        if not 0 <= int(offset) <= 100_000:
+            raise ValueError("platform_incident_list_offset_out_of_range")
+        admissions_query = (
+            self._store.supabase.table("director_platform_incident_admissions")
+            .select("mission_id,created_at")
+            .order("created_at", desc=True)
+            .order("mission_id", desc=True)
+            .range(int(offset), int(offset) + int(limit))
+        )
+        admissions_response = await self._execute(
+            "list durable platform incident admissions",
+            lambda: admissions_query.execute(),
+        )
+        admissions = [dict(row) for row in (getattr(admissions_response, "data", None) or [])]
+        has_more = len(admissions) > int(limit)
+        page = admissions[:int(limit)]
+        mission_ids = [
+            str(row.get("mission_id") or "").strip()
+            for row in page
+            if str(row.get("mission_id") or "").strip()
+        ]
+        missions_by_id: dict[str, dict[str, Any]] = {}
+        if mission_ids:
+            missions_query = (
+                self._store.supabase.table("director_missions")
+                .select(
+                    "mission_id,scope_type,workspace_id,task_ids,status,phase,version,"
+                    "created_at,updated_at,state_snapshot"
+                )
+                .in_("mission_id", mission_ids)
+                .eq("scope_type", "platform")
+                .is_("workspace_id", "null")
+            )
+            missions_response = await self._execute(
+                "read platform incident mission aggregates",
+                lambda: missions_query.execute(),
+            )
+            for raw in (getattr(missions_response, "data", None) or []):
+                row = dict(raw)
+                state = row.get("state_snapshot")
+                if not isinstance(state, Mapping) or state.get("mission_type") != "platform_incident_investigation":
+                    continue
+                missions_by_id[str(row.get("mission_id") or "")] = row
+        incidents = []
+        for admission in page:
+            mission_id = str(admission.get("mission_id") or "")
+            mission = missions_by_id.get(mission_id)
+            if mission is None:
+                continue
+            state = mission.get("state_snapshot") or {}
+            incidents.append({
+                "mission_id": mission_id,
+                "incident_id": (state.get("incident") or {}).get("incident_id"),
+                "incident": state.get("incident") or {},
+                "status": mission.get("status"),
+                "phase": mission.get("phase"),
+                "version": mission.get("version"),
+                "task_count": len(mission.get("task_ids") or []),
+                "created_at": admission.get("created_at") or mission.get("created_at"),
+                "updated_at": mission.get("updated_at"),
+                "execution_authority": "none",
+                "automatic_remediation_allowed": False,
+            })
+        return {
+            "incidents": incidents,
+            "limit": int(limit),
+            "offset": int(offset),
+            "has_more": has_more,
+            "next_offset": int(offset) + int(limit) if has_more else None,
+            "read_only": True,
+            "execution_authority_granted": False,
+        }
+
     async def get_workspace_mission_plan(
         self, *, workspace_id: str, plan_id: str
     ) -> dict[str, Any] | None:
