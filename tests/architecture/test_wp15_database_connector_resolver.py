@@ -97,6 +97,8 @@ def _db(*, live=True, state="execution_enabled"):
         "certified_at": datetime.now(timezone.utc).isoformat(),
         "expires_at": None,
         "evidence_ref": "evidence-wp15",
+        "brand_id": "brand-wp15",
+        "social_account_id": "social-wp15",
     }
     return _DB(connection, certification)
 
@@ -333,3 +335,28 @@ def test_database_resolver_binds_invocation_to_exact_social_account():
     decision = resolver(wrong_resource)
     assert decision.allowed is False
     assert decision.reason == "connector_resource_binding_mismatch"
+
+
+
+def test_database_resolver_rejects_certification_bound_to_another_resource():
+    db = _db()
+    db.rows["connector_certification_registry"]["social_account_id"] = "social-other"
+    resolver = DatabaseConnectorPolicyResolver(
+        db, contract_catalog={"facebook": _contract()}
+    )
+    invocation = ConnectorInvocation(
+        invocation_id="act-cert-resource",
+        workspace_id="workspace-wp15",
+        connector_key="facebook",
+        action="publish",
+        requested_by="operator-1",
+        idempotency_key="cert-resource-idem",
+        payload_hash="sha256:" + ("f" * 64),
+        risk="medium",
+        resource_id="social-wp15",
+    )
+
+    decision = resolver(invocation)
+
+    assert decision.allowed is False
+    assert decision.reason == "connector_certification_resource_binding_mismatch"
