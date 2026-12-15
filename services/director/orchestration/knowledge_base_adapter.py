@@ -138,6 +138,32 @@ class BrandKnowledgeBaseMissionAdapter:
             and str(getattr(entry, "content", "") or "").strip()
         ]
         if not eligible:
+            # TopicSelector derives candidates from KB titles/themes. If a
+            # legacy entry's title is not repeated in its body, resolve that
+            # exact selected title back to its own scoped KB record rather than
+            # falling back to generic content or an external source.
+            scoped_entries = await asyncio.to_thread(
+                repository.find_by_brand, brand_id, workspace_id
+            )
+            for entry in scoped_entries or []:
+                metadata = getattr(entry, "metadata", None)
+                metadata = metadata if isinstance(metadata, dict) else {}
+                if (
+                    str(getattr(entry, "brand_id", "") or "") != brand_id
+                    or str(getattr(entry, "workspace_id", "") or "") != workspace_id
+                    or metadata.get("retrieval_excluded") is True
+                ):
+                    continue
+                title = str(
+                    metadata.get("title") or getattr(entry, "title", "") or ""
+                ).strip()
+                if (
+                    title.casefold() == topic.casefold()
+                    and str(getattr(entry, "content", "") or "").strip()
+                ):
+                    eligible = [(entry, 1.0)]
+                    break
+        if not eligible:
             return EngineContribution(
                 engine_id=self.engine_id,
                 capability=context.capability,
