@@ -47,8 +47,12 @@ jobs:
             tests/test_director_advisory_verification.py
       - name: Validate domain onboarding and shadow certification
         run: python -m pytest -q tests/architecture/test_wp05_domain_onboarding.py
-      - name: Validate plan contract and bounded replanning
-        run: python -m pytest -q tests/architecture/test_wp06_plan_contract.py tests/test_director_swarm_planning.py
+      - name: Validate plan contract, bounded replanning and runtime binding
+        run: |
+          python -m pytest -q \
+            tests/architecture/test_wp06_plan_contract.py \
+            tests/architecture/test_wp06_runtime_plan_binding.py \
+            tests/test_director_swarm_planning.py
       - name: Validate unified resource and model routing
         run: |
           python -m pytest -q \
