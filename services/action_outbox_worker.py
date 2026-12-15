@@ -134,10 +134,15 @@ class ActionOutboxWorker:
     async def process_row(self, row: dict[str, Any]) -> dict[str, Any]:
         from services.action_kernel import build_default_action_kernel
         db = self._db_client()
-        kernel = build_default_action_kernel(
-            db, allow_in_memory=False,
-            connector_authorizer=self.connector_authorizer,
-        )
+        if self.connector_authorizer is None:
+            # Preserve compatibility with existing builder overrides/mocks
+            # when no connector execution path is configured.
+            kernel = build_default_action_kernel(db, allow_in_memory=False)
+        else:
+            kernel = build_default_action_kernel(
+                db, allow_in_memory=False,
+                connector_authorizer=self.connector_authorizer,
+            )
         heartbeat_stop = asyncio.Event()
 
         heartbeat_task = asyncio.create_task(self._heartbeat(row, heartbeat_stop)) if row.get("lease_token") else None
