@@ -325,6 +325,8 @@ class MultiOrganisationPlatform:
         self._governor = governor or ResourceGovernor(
             resource_ledger, require_durable=require_durable
         )
+        if self._require_durable and not bool(getattr(self._governor, "durable", False)):
+            raise MultiOrganisationError("durable_resource_ledger_required")
         self._tenants: dict[tuple[str, str], TenantWorkspace] = {}
         self._grants: dict[str, CrossTenantGrant] = {}
         self._audit: list[dict[str, Any]] = []
