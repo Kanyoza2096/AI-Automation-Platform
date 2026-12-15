@@ -4153,6 +4153,9 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
             return self
 
         def execute(self):
+            assert self.selected == (
+                "workspace_id,plan_id,plan_fingerprint,plan_payload,schema_version,objective"
+            )
             assert self.filters == [
                 ("workspace_id", "ws-owned"), ("plan_id", "wplan-owned")
             ]
