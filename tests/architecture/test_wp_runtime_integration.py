@@ -127,6 +127,7 @@ async def test_runtime_denies_execution_when_resource_budget_is_exhausted():
         adapters=registry,
         task_state_callback=lambda *args: None,
         resource_controller=controller,
+        resource_cost_estimator=lambda engine_id, capability, tokens: 0.02,
     )
 
     with pytest.raises(
@@ -134,3 +135,62 @@ async def test_runtime_denies_execution_when_resource_budget_is_exhausted():
     ):
         await _run_approved_task(runtime, store)
     assert adapter.calls == []
+
+@pytest.mark.asyncio
+async def test_runtime_requires_cost_estimate_when_resource_controller_is_enabled():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    registry.register(FakeNativeAdapter("content_intelligence", "Must not run."))
+    controller = ResourceController(lease_ttl_seconds=60)
+    controller.configure(
+        ResourceLimits(
+            workspace_id=store.workspace_id,
+            max_tokens=10000,
+            max_provider_calls=10,
+            max_cost_usd=1.0,
+            max_concurrent_tasks=1,
+        )
+    )
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+        resource_controller=controller,
+    )
+
+    with pytest.raises(
+        MissionTransitionRejected, match="resource_cost_estimate_required"
+    ):
+        await _run_approved_task(runtime, store)
+
+
+@pytest.mark.asyncio
+async def test_runtime_enforces_workspace_cost_budget_before_engine_invocation():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    adapter = FakeNativeAdapter("content_intelligence", "Must not run.")
+    registry.register(adapter)
+    controller = ResourceController(lease_ttl_seconds=60)
+    controller.configure(
+        ResourceLimits(
+            workspace_id=store.workspace_id,
+            max_tokens=10000,
+            max_provider_calls=10,
+            max_cost_usd=0.01,
+            max_concurrent_tasks=1,
+        )
+    )
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+        resource_controller=controller,
+        resource_cost_estimator=lambda engine_id, capability, tokens: 0.02,
+    )
+
+    with pytest.raises(
+        MissionTransitionRejected, match="resource_cost_budget_exceeded"
+    ):
+        await _run_approved_task(runtime, store)
+    assert adapter.calls == []
+

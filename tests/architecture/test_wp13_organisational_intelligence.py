@@ -70,6 +70,8 @@ def record(**overrides):
         "record_id": "memory-1",
         "tenant_id": "tenant-a",
         "workspace_id": "ws-a",
+        "mission_id": "mission-memory",
+        "task_id": "task-memory",
         "kind": "knowledge",
         "content": "orders above 50 need a second reviewer",
         "evidence_refs": ("evidence:1",),
@@ -84,6 +86,8 @@ def goal(**overrides):
         "goal_id": "goal-1",
         "tenant_id": "tenant-a",
         "workspace_id": "ws-a",
+        "mission_id": "mission-memory",
+        "task_id": "task-memory",
         "metric": "orders_fulfilled",
         "target": 10.0,
         "actual": 12.0,
@@ -176,6 +180,8 @@ def test_content_hash_is_required():
             record_id="memory-1",
             tenant_id="tenant-a",
             workspace_id="ws-a",
+            mission_id="mission-memory",
+            task_id="task-memory",
             kind="knowledge",
             content="x",
             content_hash="sha256:wrong",
@@ -314,3 +320,33 @@ def test_evidence_registry_without_authority_fails_closed():
         match="evidence_registry_verification_authority_unavailable",
     ):
         registry.add_verification(record)
+
+def test_verified_memory_rejects_evidence_from_another_mission():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_evidence_invalid:evidence_ref_mission_mismatch:evidence:1",
+    ):
+        _subject().write(record(mission_id="different-mission"))
+
+
+def test_verified_memory_rejects_evidence_from_another_task():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_evidence_invalid:evidence_ref_task_mismatch:evidence:1",
+    ):
+        _subject().write(record(task_id="different-task"))
+
+
+def test_verified_goal_rejects_evidence_from_another_mission_or_task():
+    subject = _subject()
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="goal_evidence_invalid:evidence_ref_mission_mismatch:evidence:goal",
+    ):
+        subject.record_goal(goal(mission_id="different-mission"))
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="goal_evidence_invalid:evidence_ref_task_mismatch:evidence:goal",
+    ):
+        subject.record_goal(goal(task_id="different-task"))
+

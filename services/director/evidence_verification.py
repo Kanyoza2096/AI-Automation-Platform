@@ -30,9 +30,10 @@ VERIFICATION_PROVENANCE_INDEPENDENT = "independent_verifier"
 VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY = "independent_verifier_advisory"
 VERIFICATION_SIGNATURE_PREFIX = "ed25519:"
 TRUSTED_VERIFIER_KEYS_ENV = "KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS"
-# No trusted canonical evidence ingestion source is connected yet. Until one is,
-# the Director API must report independent verification as blocked rather than
-# trusting request-supplied evidence.
+# Fail-closed static default. Runtime API composition reports connectivity only
+# after a producer-specific canonical evidence adapter successfully reads and
+# verifies its durable source; never flip this module-level default to enable
+# caller-supplied evidence.
 TRUSTED_EVIDENCE_SOURCE_CONNECTED = False
 
 

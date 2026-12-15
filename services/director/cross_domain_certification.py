@@ -37,6 +37,7 @@ class CertificationCase:
     external_action: bool = False
     action_contract_ref: str | None = None
     reconciled: bool = False
+    verification: Any = None
 
     def __post_init__(self) -> None:
         for name in ("case_id", "domain", "capability", "expected", "actual"):
@@ -68,6 +69,9 @@ class CertificationRequest:
     operator_acceptance: str
     rollback_recorded: bool
     failure_injection: bool = False
+    staging_verification: Any = None
+    operator_acceptance_by: str = ""
+    operator_acceptance_evidence_ref: str = ""
 
     def __post_init__(self) -> None:
         _text(self.workspace_id, "certification_workspace_id")
@@ -105,6 +109,58 @@ class CertificationResult:
 
 
 class CrossDomainCertification:
+    def __init__(
+        self,
+        *,
+        verification_authority: Any = None,
+        evidence_registry: Any = None,
+        action_contract_refs: Sequence[str] = (),
+    ) -> None:
+        self.verification_authority = verification_authority
+        self.evidence_registry = evidence_registry
+        self.action_contract_refs = frozenset(
+            str(item).strip() for item in action_contract_refs if str(item).strip()
+        )
+
+    def _verified_refs(
+        self,
+        verification: Any,
+        refs: Sequence[str],
+        *,
+        workspace_id: str,
+        mission_id: str,
+        task_id: str | None = None,
+    ) -> bool:
+        from services.director.evidence_verification import VerificationRecord
+
+        if not isinstance(verification, VerificationRecord):
+            return False
+        if self.verification_authority is None or self.evidence_registry is None:
+            return False
+        if (
+            verification.result != "PASS"
+            or verification.independent is not True
+            or not verification.producer_id
+            or verification.verifier_id == verification.producer_id
+            or verification.workspace_id != workspace_id
+            or verification.mission_id != mission_id
+            or (task_id is not None and verification.task_id != task_id)
+            or not set(refs).issubset(set(verification.evidence_refs))
+            or not self.verification_authority.is_issued(verification)
+        ):
+            return False
+        try:
+            self.evidence_registry.validate_refs(
+                tuple(refs),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                checked_evidence_hashes=tuple(verification.checked_evidence_hashes),
+            )
+        except Exception:
+            return False
+        return True
+
     def certify(self, request: CertificationRequest) -> CertificationResult:
         if not isinstance(request, CertificationRequest):
             raise CertificationError("certification_request_required")
@@ -120,12 +176,53 @@ class CrossDomainCertification:
             reasons.append("capability_minimum_not_met")
         if not any(case.external_action for case in request.cases):
             reasons.append("external_action_case_missing")
-        if not all(case.passing() for case in request.cases):
+        if not all(
+            case.passing()
+            and self._verified_refs(
+                case.verification,
+                case.evidence_refs,
+                workspace_id=request.workspace_id,
+                mission_id=request.mission_id,
+                task_id=case.case_id,
+            )
+            and (
+                not case.external_action
+                or case.action_contract_ref in self.action_contract_refs
+            )
+            for case in request.cases
+        ):
             reasons.append("unverified_or_failed_case")
         if not request.staging_evidence_refs:
             reasons.append("staging_evidence_missing")
-        if not str(request.operator_acceptance or "").strip():
+        elif not self._verified_refs(
+            request.staging_verification,
+            request.staging_evidence_refs,
+            workspace_id=request.workspace_id,
+            mission_id=request.mission_id,
+            task_id="staging",
+        ):
+            reasons.append("staging_evidence_unverified")
+        if (
+            not str(request.operator_acceptance or "").strip()
+            or not str(request.operator_acceptance_by or "").strip()
+            or not str(request.operator_acceptance_evidence_ref or "").strip()
+            or request.operator_acceptance_evidence_ref not in request.staging_evidence_refs
+        ):
             reasons.append("operator_acceptance_missing")
+        elif self.evidence_registry is None:
+            reasons.append("operator_acceptance_unverified")
+        else:
+            acceptance_evidence = self.evidence_registry.get_evidence(
+                request.operator_acceptance_evidence_ref
+            )
+            provenance = getattr(acceptance_evidence, "provenance", {}) or {}
+            if (
+                acceptance_evidence is None
+                or acceptance_evidence.workspace_id != request.workspace_id
+                or acceptance_evidence.mission_id != request.mission_id
+                or provenance.get("accepted_by") != request.operator_acceptance_by
+            ):
+                reasons.append("operator_acceptance_unverified")
         if request.failure_injection and not request.rollback_recorded:
             reasons.append("rollback_evidence_missing")
         return CertificationResult(

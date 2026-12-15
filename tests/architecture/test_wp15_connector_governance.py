@@ -121,10 +121,11 @@ def test_undeclared_action_and_ungranted_capability_are_denied():
 def test_high_risk_action_requires_approval():
     authority = AdmissionAuthority()
     governance = _governance(authority=authority)
-    denied = governance.authorize(_invocation(action="delete"))
+    denied = governance.authorize(_invocation(action="delete", risk="high"))
     request = _invocation(
         invocation_id="inv-2",
         action="delete",
+        risk="high",
         idempotency_key="idem-2",
     )
     approval = _approval(authority, request)
@@ -132,6 +133,7 @@ def test_high_risk_action_requires_approval():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=(approval.approval_id,),
         )
@@ -151,6 +153,7 @@ def test_high_risk_action_rejects_forged_approval():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=("forged-approval",),
         )
@@ -167,6 +170,7 @@ def test_high_risk_action_fails_closed_without_approval_authority():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=("approval-1",),
         )
@@ -182,6 +186,7 @@ def test_revoked_or_expired_approval_is_rejected():
     request = _invocation(
         invocation_id="inv-2",
         action="delete",
+        risk="high",
         idempotency_key="idem-2",
     )
     approval = _approval(authority, request, ttl_seconds=60)
@@ -195,6 +200,7 @@ def test_revoked_or_expired_approval_is_rejected():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=(approval.approval_id,),
         )
@@ -315,6 +321,7 @@ def test_high_risk_action_rejects_approval_without_explicit_scope():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=("approval-1",),
         )
@@ -322,3 +329,56 @@ def test_high_risk_action_rejects_approval_without_explicit_scope():
 
     assert decision.allowed is False
     assert decision.reason == "connector_approval_invalid"
+
+def test_observe_only_connection_cannot_authorize_outbound_action():
+    governance = ConnectorGovernance()
+    governance.register(
+        _contract(),
+        _connection(
+            state=ConnectionState.OBSERVE_ONLY,
+            autonomy_mode=AutonomyMode.OBSERVE,
+        ),
+    )
+
+    decision = governance.authorize(_invocation())
+
+    assert decision.allowed is False
+    assert decision.reason == "connector_execution_not_enabled"
+
+
+def test_uncertified_connector_cannot_authorize_even_if_action_is_granted():
+    governance = ConnectorGovernance()
+    governance.register(
+        _contract(certified=False),
+        _connection(
+            state=ConnectionState.OBSERVE_ONLY,
+            autonomy_mode=AutonomyMode.OBSERVE,
+        ),
+    )
+
+    decision = governance.authorize(_invocation())
+
+    assert decision.allowed is False
+    assert decision.reason == "connector_execution_not_enabled"
+
+
+def test_missing_action_risk_classification_cannot_fall_back_to_caller_risk():
+    governance = ConnectorGovernance()
+    governance.register(
+        _contract(risk_by_action={}),
+        _connection(),
+    )
+
+    decision = governance.authorize(_invocation(risk="low"))
+
+    assert decision.allowed is False
+    assert decision.reason == "connector_action_risk_not_declared"
+
+
+
+def test_caller_risk_must_match_registered_connector_policy():
+    governance = _governance()
+    decision = governance.authorize(_invocation(risk="critical"))
+    assert decision.allowed is False
+    assert decision.reason == "connector_risk_mismatch"
+

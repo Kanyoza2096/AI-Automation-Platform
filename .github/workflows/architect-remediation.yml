@@ -7,6 +7,7 @@ on:
       - main
       - udo/wp03-universal-workspace-authorization
       - udo/wp04-wp15-udo-series
+      - udo/remediation-trust-integration
   workflow_dispatch:
 
 permissions:
@@ -63,6 +64,12 @@ jobs:
             tests/architecture/test_wp09_command_center_truth.py \
             tests/architecture/test_wp09_observability.py \
             tests/architecture/test_wp09_scheduled_missions.py
+      - name: Validate scheduled job to Director mission correlation
+        run: |
+          python -m pytest -q \
+            tests/test_scheduled_mission_admission_policy.py \
+            tests/test_scheduled_mission_processor.py \
+            tests/test_workspace_mission_admission_store.py
       - name: Validate cross-domain certification
         run: python -m pytest -q tests/architecture/test_wp10_cross_domain_certification.py
       - name: Validate OODA learning
@@ -84,7 +91,10 @@ jobs:
         run: |
           python -m pytest -q \
             tests/architecture/test_wp15_extension_contract.py \
-            tests/architecture/test_wp15_connector_governance.py
+            tests/architecture/test_wp15_connector_governance.py \
+            tests/architecture/test_wp15_action_kernel_boundary.py \
+            tests/architecture/test_wp15_database_connector_resolver.py \
+            tests/architecture/test_wp15_connector_policy_runtime.py
       - name: WP4-WP15 acceptance scripts (deterministic local fakes)
         run: |
           for script in scripts/run_wp4_*.sh scripts/run_wp5_*.sh \
@@ -104,6 +114,7 @@ jobs:
             tests/reliability/test_wp13_organisational_intelligence.py \
             tests/reliability/test_wp14_multi_organisation_platform.py \
             tests/test_director_mission_runtime.py \
+            tests/test_director_auth_boundary.py \
             tests/test_director_phase1_exit_proof.py \
             tests/test_director_swarm_mission_integration.py \
             tests/test_action_kernel_inline_decision_gate.py \

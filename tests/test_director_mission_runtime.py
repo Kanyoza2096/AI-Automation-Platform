@@ -1467,12 +1467,16 @@ def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_bounde
             return self
 
         def execute(self):
+            assert self.selected == (
+                "mission_id,scope_type,workspace_id,plan_id,workspace_plan_id,task_ids,"
+                "status,phase,version,created_at,updated_at"
+            )
             assert self.filters == [("scope_type", "workspace"), ("workspace_id", "ws-owned")]
             assert self.orders == [("updated_at", True), ("mission_id", True)]
             assert self.limit_range == (0, 1)
             rows = [
-                {"mission_id": "mission-new", "workspace_id": "ws-owned", "scope_type": "workspace"},
-                {"mission_id": "mission-old", "workspace_id": "ws-owned", "scope_type": "workspace"},
+                {"mission_id": "mission-new", "workspace_id": "ws-owned", "scope_type": "workspace", "workspace_plan_id": "wplan-new"},
+                {"mission_id": "mission-old", "workspace_id": "ws-owned", "scope_type": "workspace", "workspace_plan_id": None},
                 {"mission_id": "mission-foreign", "workspace_id": "ws-other", "scope_type": "workspace"},
             ]
             return SimpleNamespace(data=copy.deepcopy(rows[:2]))
@@ -1495,6 +1499,7 @@ def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_bounde
             workspace_id="ws-owned", limit=1, offset=0
         )
         assert [row["mission_id"] for row in result["missions"]] == ["mission-new"]
+        assert result["missions"][0]["workspace_plan_id"] == "wplan-new"
         assert result["has_more"] is True
         assert result["next_offset"] == 1
         with pytest.raises(ValueError, match="workspace_id_required"):
@@ -4148,6 +4153,9 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
             return self
 
         def execute(self):
+            assert self.selected == (
+                "workspace_id,plan_id,plan_fingerprint,plan_payload,schema_version,objective"
+            )
             assert self.filters == [
                 ("workspace_id", "ws-owned"), ("plan_id", "wplan-owned")
             ]
@@ -4155,7 +4163,13 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
             return SimpleNamespace(data=[{
                 "workspace_id": "ws-owned",
                 "plan_id": "wplan-owned",
-                "plan_payload": {"objective": "Research only"},
+                "schema_version": "kdo.director.workspace-mission-plan.v1",
+                "plan_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "plan_payload": {
+                    "workspace_id": "ws-owned",
+                    "plan_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "objective": "Research only",
+                },
             }])
 
     class Supabase:
@@ -4185,7 +4199,7 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
         ("workspace_id", "ws-owned"), ("plan_id", "wplan-owned")
     ]
 
-    with pytest.raises(ValueError, match="workspace_mission_plan_scope_required"):
+    with pytest.raises(ValueError, match="workspace_mission_plan_identity_required"):
         await store.get_workspace_mission_plan(workspace_id="", plan_id="wplan-owned")
 
 

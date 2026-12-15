@@ -163,6 +163,10 @@ class DirectorTenantBoundary:
             raise TenantBoundaryError("tenant_identity_scope_mismatch")
         return proof
 
+    def verify_context(self, context: TenantContext) -> VerifiedWorkloadIdentity:
+        """Return identity proof for an explicitly scoped tenant context."""
+        return self._verify(context)
+
     def bind(
         self,
         context: TenantContext,
@@ -218,6 +222,32 @@ class DirectorTenantBoundary:
                 continue
             visible.append(str(resource_id))
         return tuple(visible)
+
+    def authorize_cross_tenant_resource(
+        self,
+        context: TenantContext,
+        *,
+        target_tenant_id: str,
+        target_workspace_id: str,
+        resource_type: str,
+        resource_id: str,
+    ) -> IsolationBinding:
+        """Verify the caller in its source scope and the resource in target scope.
+
+        The caller must still present a valid source-tenant session. This method
+        does not create or validate a grant; MultiOrganisationPlatform must do
+        that first and supply the exact grant target.
+        """
+        self._verify(context)
+        try:
+            return self.isolation.assert_access(
+                resource_type,
+                resource_id,
+                target_tenant_id,
+                target_workspace_id,
+            )
+        except IsolationViolation as exc:
+            raise TenantBoundaryError(str(exc)) from exc
 
     def assert_mission_scope(
         self,

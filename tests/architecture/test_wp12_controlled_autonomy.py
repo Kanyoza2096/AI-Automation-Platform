@@ -59,6 +59,7 @@ def approvals(governance, request_value, actors=("approver-1", "approver-2")):
         workspace_id=request_value.workspace_id,
         action=request_value.action,
         requested_by=request_value.requested_by,
+        evidence_refs=request_value.evidence_refs,
         risk=request_value.risk,
     )
     return tuple(

@@ -9,8 +9,14 @@ from services.director.domain_onboarding import (
     UNSUPPORTED_DOMAIN_REASON,
 )
 from services.director.evidence_verification import (
+    EvidenceRegistry,
     build_verification_record,
     evidence_hashes_for_refs,
+)
+from tests.verification_support import (
+    issue_with_authority_key,
+    register_evidence,
+    trusted_authority,
 )
 
 
@@ -32,6 +38,27 @@ def _verification(**overrides):
     }
     values.update(overrides)
     return build_verification_record(**values)
+
+
+
+
+def _trusted_verification(workspace_id="ws-1", mission_id="shadow-1"):
+    authority, _, _ = trusted_authority("reviewer")
+    registry = EvidenceRegistry(verification_authority=authority)
+    refs = ("source:research", "source:review")
+    register_evidence(
+        registry,
+        refs,
+        workspace_id=workspace_id,
+        mission_id=mission_id,
+        task_id="task-1",
+    )
+    verification = issue_with_authority_key(
+        authority,
+        _verification(workspace_id=workspace_id, mission_id=mission_id),
+    )
+    registry.add_verification(verification)
+    return authority, registry, verification
 
 
 def _profile(service, **overrides):
@@ -126,11 +153,16 @@ def test_shadow_certification_requires_confirmation_and_no_gaps():
         available_capabilities=("research.analyze",),
     )
     no_gaps = service.confirm(no_gaps, operator_id="operator-1")
-    certified = service.certify_shadow_mission(
+    authority, registry, signed_verification = _trusted_verification()
+    trusted_service = DomainOnboardingService(
+        verification_authority=authority,
+        evidence_registry=registry,
+    )
+    certified = trusted_service.certify_shadow_mission(
         no_gaps,
         mission_id="shadow-1",
         mission_status="completed",
-        verification=_verification(),
+        verification=signed_verification,
     )
 
     assert certified.shadow_certification.certified is True
@@ -173,3 +205,49 @@ def test_report_never_grants_authority():
     assert report["execution_authority_granted"] is False
     assert report["external_action_authority_granted"] is False
     assert report["profile"]["execution_authority_granted"] is False
+
+def test_shadow_certification_rejects_unsigned_pass_even_with_evidence_refs():
+    service = DomainOnboardingService()
+    profile = _profile(
+        service,
+        declared_capabilities=("research.analyze",),
+        available_capabilities=("research.analyze",),
+    )
+    profile = service.confirm(profile, operator_id="operator-1")
+
+    result = service.certify_shadow_mission(
+        profile,
+        mission_id="shadow-1",
+        mission_status="completed",
+        verification=_verification(),
+    )
+
+    assert result.shadow_certification.certified is False
+    assert "shadow_mission_verification_not_independent_pass" in result.shadow_certification.reasons
+
+
+def test_shadow_certification_rejects_signed_evidence_from_another_workspace():
+    authority, registry, signed_verification = _trusted_verification(
+        workspace_id="ws-other"
+    )
+    service = DomainOnboardingService(
+        verification_authority=authority,
+        evidence_registry=registry,
+    )
+    profile = _profile(
+        service,
+        declared_capabilities=("research.analyze",),
+        available_capabilities=("research.analyze",),
+    )
+    profile = service.confirm(profile, operator_id="operator-1")
+
+    result = service.certify_shadow_mission(
+        profile,
+        mission_id="shadow-1",
+        mission_status="completed",
+        verification=signed_verification,
+    )
+
+    assert result.shadow_certification.certified is False
+    assert "shadow_mission_verification_not_independent_pass" in result.shadow_certification.reasons
+

@@ -68,6 +68,7 @@ class JobStatus(str, enum.Enum):
     CREATED = "CREATED"              # Job record exists, not yet queued
     QUEUED = "QUEUED"                # Waiting for a worker
     RUNNING = "RUNNING"              # Worker picked it up, pipeline executing
+    DELEGATED = "DELEGATED"          # Durable handoff accepted by Director; awaiting mission outcome
     GENERATING = "GENERATING"        # AI content generation in progress
     VALIDATING = "VALIDATING"        # Content validation in progress
     RENDERING = "RENDERING"          # Media rendering in progress
@@ -92,6 +93,7 @@ ACTIVE_STATES: frozenset[JobStatus] = frozenset({
     JobStatus.CREATED,
     JobStatus.QUEUED,
     JobStatus.RUNNING,
+    JobStatus.DELEGATED,
     JobStatus.GENERATING,
     JobStatus.VALIDATING,
     JobStatus.RENDERING,
@@ -151,15 +153,22 @@ VALID_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     }),
     JobStatus.QUEUED:         frozenset({
         JobStatus.RUNNING,
+        JobStatus.DELEGATED,
         JobStatus.CANCELLED,
         JobStatus.FAILED,
     }),
     JobStatus.RUNNING:        frozenset({
         JobStatus.GENERATING,
+        JobStatus.DELEGATED,
         JobStatus.PUBLISHING,    # v3.2 — direct handoff to PublishStep
         JobStatus.FAILED,
         JobStatus.RETRY_PENDING,
         JobStatus.STALE,
+    }),
+    JobStatus.DELEGATED:      frozenset({
+        JobStatus.PUBLISHED,
+        JobStatus.FAILED,
+        JobStatus.CANCELLED,
     }),
     JobStatus.GENERATING:     frozenset({
         JobStatus.VALIDATING,

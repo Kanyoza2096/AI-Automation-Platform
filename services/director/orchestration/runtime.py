@@ -84,6 +84,7 @@ class MissionOrchestrationRuntime:
         verification_authority: VerificationAuthority | None = None,
         evidence_registry: EvidenceRegistry | None = None,
         resource_controller: ResourceController | None = None,
+        resource_cost_estimator: Callable[[str, str, int], float] | None = None,
     ) -> None:
         if default_timeout_seconds <= 0:
             raise ValueError("default_timeout_seconds_must_be_positive")
@@ -110,6 +111,7 @@ class MissionOrchestrationRuntime:
         self.advisory_capability_resolver = advisory_capability_resolver
         self.evidence_registry = evidence_registry
         self.resource_controller = resource_controller
+        self.resource_cost_estimator = resource_cost_estimator
         self.execution_authority = execution_authority
         if self.execution_authority is None:
             build_authority = getattr(store, "authority_store", None)
@@ -145,6 +147,7 @@ class MissionOrchestrationRuntime:
         mission_id: str,
         task_id: str,
         estimated_tokens: int,
+        estimated_cost_usd: float,
     ):
         if (
             self.resource_controller is None
@@ -160,7 +163,7 @@ class MissionOrchestrationRuntime:
                 task_id=task_id,
                 tokens=max(0, int(estimated_tokens)),
                 provider_calls=1,
-                cost_usd=0.0,
+                cost_usd=estimated_cost_usd,
                 concurrency=1,
             )
         except ResourceControllerError as exc:
@@ -168,6 +171,33 @@ class MissionOrchestrationRuntime:
         if not admission.allowed:
             raise MissionTransitionRejected(admission.reason)
         return admission.lease
+
+    def _estimate_resource_cost(
+        self,
+        *,
+        engine_id: str,
+        capability: str,
+        estimated_tokens: int,
+        supplied_estimate: float | None = None,
+    ) -> float:
+        if self.resource_controller is None:
+            return 0.0
+        estimate = (
+            supplied_estimate
+            if supplied_estimate is not None
+            else self.resource_cost_estimator(engine_id, capability, estimated_tokens)
+            if self.resource_cost_estimator is not None
+            else None
+        )
+        if estimate is None:
+            raise MissionTransitionRejected("resource_cost_estimate_required")
+        try:
+            value = float(estimate)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise MissionTransitionRejected("resource_cost_estimate_invalid") from exc
+        if not math.isfinite(value) or value <= 0:
+            raise MissionTransitionRejected("resource_cost_estimate_required")
+        return value
 
     def _release_resource_lease(self, lease: Any) -> None:
         if lease is None or self.resource_controller is None:
@@ -1055,11 +1085,18 @@ class MissionOrchestrationRuntime:
         self.state_machine.ensure_budget_available(
             current, estimated_tokens=0, estimated_provider_calls=1
         )
+        agent_estimated_tokens = int(agent.get("estimated_tokens", 0) or 0)
+        agent_estimated_cost = self._estimate_resource_cost(
+            engine_id=engine_id,
+            capability=capability,
+            estimated_tokens=agent_estimated_tokens,
+        )
         resource_lease = self._admit_resource_lease(
             workspace_id=workspace_id or "",
             mission_id=mission_id,
             task_id=task_id,
-            estimated_tokens=int(agent.get("estimated_tokens", 0) or 0),
+            estimated_tokens=agent_estimated_tokens,
+            estimated_cost_usd=agent_estimated_cost,
         )
 
         context = MissionTaskContext(
@@ -1849,6 +1886,83 @@ class MissionOrchestrationRuntime:
         )
         return replace(contribution, evidence=refs) if refs else contribution
 
+    async def _validate_workspace_plan_binding(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        engine_id: str,
+        capability: str,
+        task_payload: Mapping[str, Any],
+    ) -> None:
+        """Bind a workspace-native admitted task to its immutable persisted plan.
+
+        Legacy strategic-plan missions retain their separate admission contract.
+        A workspace-native admission receipt, however, may never execute without
+        its exact persisted plan and matching canonical task identity.
+        """
+        mission_row = await self.store.get_mission(
+            mission_id=mission_id, scope_type="workspace", workspace_id=workspace_id
+        )
+        if not mission_row:
+            raise MissionRuntimeNotFound("workspace_mission_not_found")
+        plan_id = mission_row.get("workspace_plan_id")
+        admission_key = mission_row.get("workspace_admission_idempotency_key")
+        if not plan_id:
+            if admission_key:
+                raise MissionTaskNotReady("workspace_mission_plan_reference_missing")
+            return
+        reader = getattr(self.store, "get_workspace_mission_plan", None)
+        if not callable(reader):
+            raise MissionTaskNotReady("workspace_mission_plan_store_unavailable")
+        plan_row = await reader(workspace_id=workspace_id, plan_id=str(plan_id))
+        if not isinstance(plan_row, Mapping):
+            raise MissionTaskNotReady("workspace_mission_plan_not_found")
+        plan = plan_row.get("plan_payload")
+        if not isinstance(plan, Mapping):
+            raise MissionTaskNotReady("workspace_mission_plan_payload_invalid")
+        if (
+            plan_row.get("workspace_id") != workspace_id
+            or plan_row.get("plan_id") != plan_id
+            or plan.get("workspace_id") != workspace_id
+            or plan.get("mission_id") != mission_id
+            or plan.get("plan_fingerprint") != plan_row.get("plan_fingerprint")
+            or plan.get("execution_started") is not False
+            or plan.get("agents_spawned") is not False
+            or plan.get("external_actions_authorized") is not False
+        ):
+            raise MissionTaskNotReady("workspace_mission_plan_identity_or_authority_invalid")
+        tasks = plan.get("tasks")
+        canonical_ids = plan.get("canonical_task_ids")
+        if not isinstance(tasks, list) or not isinstance(canonical_ids, list):
+            raise MissionTaskNotReady("workspace_mission_plan_task_contract_invalid")
+        expected_ids: set[str] = set()
+        matching_task = False
+        for item in tasks:
+            if not isinstance(item, Mapping):
+                raise MissionTaskNotReady("workspace_mission_plan_task_contract_invalid")
+            original_id = str(item.get("task_id") or "").strip()
+            if not original_id:
+                raise MissionTaskNotReady("workspace_mission_plan_task_identity_invalid")
+            canonical_id = "task_" + hashlib.md5(
+                f"{workspace_id}|{mission_id}|{original_id}".encode("utf-8")
+            ).hexdigest()
+            expected_ids.add(canonical_id)
+            if canonical_id == task_id:
+                matching_task = (
+                    str(item.get("engine_id") or "") == engine_id
+                    and str(item.get("capability") or "") == capability
+                    and str(task_payload.get("engine_id") or "") == engine_id
+                    and str(task_payload.get("capability") or "") == capability
+                )
+        if (
+            set(str(value) for value in canonical_ids) != expected_ids
+            or task_id not in expected_ids
+            or not matching_task
+        ):
+            raise MissionTaskNotReady("workspace_mission_task_plan_binding_mismatch")
+
     async def execute_approved_task(
         self,
         *,
@@ -1861,6 +1975,7 @@ class MissionOrchestrationRuntime:
         idempotency_prefix: str,
         correlation_id: str,
         estimated_tokens: int = 1800,
+        estimated_cost_usd: float | None = None,
         timeout_seconds: float | None = None,
         operator_id: str = "director",
     ) -> EngineContribution:
@@ -1898,6 +2013,14 @@ class MissionOrchestrationRuntime:
                 mode="advisory",
             )
         task_payload = task_row.get("payload") if isinstance(task_row.get("payload"), Mapping) else {}
+        await self._validate_workspace_plan_binding(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            capability=str(task_payload.get("capability") or ""),
+            task_payload=task_payload,
+        )
         await self.ensure_task_dependencies_ready(
             mission_id=mission_id, workspace_id=workspace_id, task_id=task_id
         )
@@ -1928,11 +2051,18 @@ class MissionOrchestrationRuntime:
             estimated_tokens=estimated_tokens,
             estimated_provider_calls=1,
         )
+        task_estimated_cost = self._estimate_resource_cost(
+            engine_id=engine_id,
+            capability=capability,
+            estimated_tokens=estimated_tokens,
+            supplied_estimate=estimated_cost_usd,
+        )
         resource_lease = self._admit_resource_lease(
             workspace_id=workspace_id,
             mission_id=mission_id,
             task_id=task_id,
             estimated_tokens=estimated_tokens,
+            estimated_cost_usd=task_estimated_cost,
         )
 
         # Refuse a previously used attempt identity before task state can be reconsidered.

@@ -188,6 +188,10 @@ class ActionContract:
     autonomous_retryable: bool = False
     # Canonical DecisionGate action name required for governed inline execution.
     decision_action: Optional[str] = None
+    # Connector actions opt into the shared connector policy at this kernel
+    # boundary. The key/action are contract-owned, never caller-selected.
+    connector_key: Optional[str] = None
+    connector_action: Optional[str] = None
 
     def validate(self, intent: ActionIntent) -> None:
         if intent.action_type != self.action_type:
@@ -241,8 +245,13 @@ class ActionKernel:
 
     def __init__(
         self, db=None, *, allow_in_memory: bool = False, decision_gate=None,
+        connector_authorizer=None,
     ):
         self.db = db
+        # Must be a server-configured resolver backed by the authoritative
+        # connector/connection registry and approval authority. No in-memory
+        # default is created: connector execution fails closed when absent.
+        self.connector_authorizer = connector_authorizer
         self.allow_in_memory = allow_in_memory
         self.ledger = ExecutionLedger(db=db, allow_in_memory=allow_in_memory)
         self.executor = ExternalActionExecutor(self.ledger)
@@ -274,6 +283,8 @@ class ActionKernel:
             "decision_action": contract.decision_action,
             "autonomous_retryable": bool(contract.autonomous_retryable),
             "has_reconciler": callable(contract.reconciler),
+            "connector_key": contract.connector_key,
+            "connector_action": contract.connector_action,
         }
 
     def registered_action_types(self) -> tuple[str, ...]:
@@ -292,6 +303,147 @@ class ActionKernel:
                 f"inline action contract requires decision_action: {contract.action_type}"
             )
         self._contracts[contract.action_type] = contract
+
+    @staticmethod
+    def _connector_requester_context(workspace_id: str) -> dict[str, str]:
+        """Capture authenticated requester identity for durable connector work.
+
+        The value is injected from middleware context, replacing any caller
+        supplied reserved field. Background workers later consume only this
+        persisted admission snapshot; they never infer identity from action
+        parameters such as requested_by/actor_id.
+        """
+        from core.request_context import get_request_context
+        ctx = get_request_context()
+        if ctx is None:
+            raise PermissionError("connector_authenticated_request_context_required")
+        ctx.assert_workspace(str(workspace_id or "").strip())
+        principal_id = str(ctx.principal_id or "").strip()
+        context_workspace = str(ctx.workspace_id or "").strip()
+        if not principal_id or context_workspace != str(workspace_id or "").strip():
+            raise PermissionError("connector_requester_workspace_binding_invalid")
+        identity = {
+            "principal_id": principal_id,
+            "workspace_id": context_workspace,
+            "principal_type": str(ctx.principal_type or ""),
+            "auth_method": str(ctx.auth_method or ""),
+            "role": str(ctx.role or ""),
+        }
+        import os
+        import hmac
+        signing_key = str(os.getenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY") or "")
+        if len(signing_key.encode()) < 32:
+            raise PermissionError("connector_requester_context_signing_key_unavailable")
+        canonical = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        identity["signature"] = hmac.new(
+            signing_key.encode(), canonical, hashlib.sha256
+        ).hexdigest()
+        return identity
+
+    def _authorize_connector_boundary(
+        self, *, contract: ActionContract, intent: ActionIntent, intent_id: str
+    ) -> None:
+        """Revalidate connector policy immediately before the provider handler."""
+        connector_key = str(contract.connector_key or "").strip()
+        connector_action = str(contract.connector_action or "").strip()
+        if not connector_key and not connector_action:
+            # The reserved signed requester marker proves the row was admitted
+            # through a connector-enabled API. If this process did not load the
+            # matching connector contract (e.g. mismatched feature flags), it
+            # must not silently fall back to an ungoverned provider handler.
+            if "_kdo_connector_requester" in intent.parameters:
+                raise PermissionError("connector_governance_configuration_mismatch")
+            return
+        if not connector_key or not connector_action:
+            raise PermissionError("connector_contract_binding_incomplete")
+        if self.connector_authorizer is None or not callable(self.connector_authorizer):
+            raise PermissionError("authoritative_connector_governance_unavailable")
+
+        requester = intent.parameters.get("_kdo_connector_requester")
+        if not isinstance(requester, Mapping):
+            raise PermissionError("connector_admission_identity_missing")
+        if (
+            str(requester.get("workspace_id") or "") != intent.workspace_id
+            or not str(requester.get("principal_id") or "").strip()
+            or str(requester.get("principal_type") or "") not in {"human", "machine"}
+            or not str(requester.get("auth_method") or "").strip()
+        ):
+            raise PermissionError("connector_admission_identity_invalid")
+        import os
+        import hmac
+        signing_key = str(os.getenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY") or "")
+        supplied_signature = str(requester.get("signature") or "")
+        identity = {
+            key: str(requester.get(key) or "")
+            for key in ("principal_id", "workspace_id", "principal_type", "auth_method", "role")
+        }
+        canonical_identity = json.dumps(
+            identity, sort_keys=True, separators=(",", ":")
+        ).encode()
+        expected_signature = hmac.new(
+            signing_key.encode(), canonical_identity, hashlib.sha256
+        ).hexdigest() if len(signing_key.encode()) >= 32 else ""
+        if not supplied_signature or not hmac.compare_digest(
+            supplied_signature, expected_signature
+        ):
+            raise PermissionError("connector_admission_identity_signature_invalid")
+
+        canonical = {
+            str(key): value for key, value in intent.parameters.items()
+            if str(key) not in {"_kdo_connector_requester", "connector_approval_ids"}
+        }
+        payload_hash = "sha256:" + hashlib.sha256(
+            json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str).encode()
+        ).hexdigest()
+        from services.director.connector_governance import ConnectorInvocation
+        approval_ids = intent.parameters.get("connector_approval_ids") or ()
+        if not isinstance(approval_ids, (list, tuple)):
+            raise PermissionError("connector_approval_references_invalid")
+        trusted_approval_ids = [
+            str(value) for value in approval_ids if str(value).strip()
+        ]
+        # For high-risk actions, the Action Kernel's already-validated and
+        # atomically consumed DecisionGate decision is the canonical approval.
+        if contract.risk_level in {"high", "critical"} and intent.decision_id:
+            trusted_approval_ids.append(intent.decision_id)
+        invocation = ConnectorInvocation(
+            invocation_id=intent_id,
+            workspace_id=intent.workspace_id,
+            connector_key=connector_key,
+            action=connector_action,
+            requested_by=str(requester["principal_id"]),
+            idempotency_key=intent.idempotency_key,
+            payload_hash=payload_hash,
+            # Risk and decision action are always contract-owned.
+            risk=contract.risk_level,
+            approval_ids=tuple(dict.fromkeys(trusted_approval_ids)),
+            decision_action=str(contract.decision_action or intent.action_type),
+            resource_id=str(
+                intent.parameters.get("social_account_id")
+                or intent.parameters.get("connection_resource_id")
+                or ""
+            ).strip(),
+        )
+        decision = self.connector_authorizer(invocation)
+        allowed = (
+            decision.get("allowed") is True if isinstance(decision, Mapping)
+            else getattr(decision, "allowed", False) is True
+        )
+        if not allowed:
+            reason = (
+                decision.get("reason") if isinstance(decision, Mapping)
+                else getattr(decision, "reason", "")
+            )
+            raise PermissionError(str(reason or "connector_governance_denied"))
+        # Governance can authorize policy compliance only. Action Kernel and
+        # DecisionGate remain the sole execution authorities.
+        execution_authority = (
+            decision.get("execution_authority_granted", False)
+            if isinstance(decision, Mapping)
+            else getattr(decision, "execution_authority_granted", False)
+        )
+        if execution_authority is True:
+            raise PermissionError("connector_governance_must_not_grant_execution_authority")
 
     # ── Parameter hygiene ─────────────────────────────────────────────
 
@@ -449,7 +601,7 @@ class ActionKernel:
         return {
             str(key): value
             for key, value in parameters.items()
-            if str(key) not in {"container", "container_ref"}
+            if str(key) not in {"container", "container_ref", "_kdo_connector_requester"}
         }
 
     @staticmethod
@@ -678,8 +830,16 @@ class ActionKernel:
         receives acceptance only after the authoritative action_outbox row
         exists.
         """
+        # Connector identity is captured from authenticated middleware, never
+        # accepted from caller-controlled action parameters.
+        supplied = dict(parameters or {})
+        preliminary_contract = self._contracts.get(str(action_type or "").strip())
+        if preliminary_contract and (
+            preliminary_contract.connector_key or preliminary_contract.connector_action
+        ):
+            supplied["_kdo_connector_requester"] = self._connector_requester_context(workspace_id)
         # Strip runtime refs before persistence — they don't belong in the DB.
-        safe_params, _container_ref = self._split_params(parameters)
+        safe_params, _container_ref = self._split_params(supplied)
         intent, contract, intent_id = self._build_intent(
             workspace_id=workspace_id,
             action_type=action_type,
@@ -1065,11 +1225,50 @@ class ActionKernel:
                     },
                 ).to_dict()
 
+        # Connector certification, connection state, granted capability,
+        # registered risk and approval are revalidated under the outbox lease
+        # immediately before the provider handler. Missing resolver/identity
+        # is a hard denial; no provider side effect is attempted.
+        try:
+            self._authorize_connector_boundary(
+                contract=contract, intent=intent, intent_id=intent_id
+            )
+        except Exception as exc:
+            if self.db is not None and lease_token:
+                self._hold_intent_for_decision(
+                    intent_id=intent_id,
+                    workspace_id=intent.workspace_id,
+                    lease_token=lease_token,
+                    status="approval_required",
+                    reason=f"connector_governance_denied:{type(exc).__name__}",
+                )
+            return ActionResult(
+                status="approval_required",
+                action_type=intent.action_type,
+                execution_id=str(row.get("execution_id") or ""),
+                intent_id=intent_id,
+                output={"code": "connector_governance_denied", "reason": str(exc)},
+            ).to_dict()
+
         # claim_action_outbox already set status='processing' under the lease.
         # Re-writing it here would be an unfenced write: a stale owner could
         # resurrect a row finalized by a newer owner (and strand it with a NULL
         # lease). Keep the lease as the only writer of the processing state.
-        operation = lambda: contract.handler(intent.parameters, intent)
+        handler_parameters = {
+            key: value for key, value in intent.parameters.items()
+            if key != "_kdo_connector_requester"
+        }
+        handler_intent = ActionIntent(
+            workspace_id=intent.workspace_id,
+            action_type=intent.action_type,
+            parameters=handler_parameters,
+            risk_level=intent.risk_level,
+            decision_id=intent.decision_id,
+            correlation_id=intent.correlation_id,
+            idempotency_key=intent.idempotency_key,
+            source=intent.source,
+        )
+        operation = lambda: contract.handler(handler_parameters, handler_intent)
         result = await self.executor.execute(
             workspace_id=intent.workspace_id,
             action=f"action.{intent.action_type}",
@@ -1188,10 +1387,18 @@ class ActionKernel:
         a governed action with a decision but no inline_with_decision opt-in
         is still refused inline.
         """
+        # Connector requester identity is bound from the authenticated
+        # middleware context. Never preserve a caller-supplied reserved value.
+        supplied_parameters = dict(parameters or {})
+        preliminary_contract = self._contracts.get(str(action_type or "").strip())
+        if preliminary_contract and (
+            preliminary_contract.connector_key or preliminary_contract.connector_action
+        ):
+            supplied_parameters["_kdo_connector_requester"] = self._connector_requester_context(workspace_id)
         # Strip non-serializable refs before deepcopy, then reattach them for
         # the handler. Without this, a live container (with thread locks and
         # httpx sessions) breaks copy.deepcopy().
-        safe_params, container_ref = self._split_params(parameters)
+        safe_params, container_ref = self._split_params(supplied_parameters)
         params = copy.deepcopy(safe_params)
         self._reattach(params, container_ref)
 
@@ -1331,7 +1538,34 @@ class ActionKernel:
         self._persist_intent(intent_id, intent, status="pending")
         self._update_intent(intent_id, intent.workspace_id, status="processing")
 
-        operation = lambda: contract.handler(intent.parameters, intent)
+        try:
+            self._authorize_connector_boundary(
+                contract=contract, intent=intent, intent_id=intent_id
+            )
+        except Exception as exc:
+            return ActionResult(
+                status="approval_required",
+                action_type=intent.action_type,
+                execution_id="",
+                intent_id=intent_id,
+                output={"code": "connector_governance_denied", "reason": str(exc)},
+            ).to_dict()
+
+        handler_parameters = {
+            key: value for key, value in intent.parameters.items()
+            if key != "_kdo_connector_requester"
+        }
+        handler_intent = ActionIntent(
+            workspace_id=intent.workspace_id,
+            action_type=intent.action_type,
+            parameters=handler_parameters,
+            risk_level=intent.risk_level,
+            decision_id=intent.decision_id,
+            correlation_id=intent.correlation_id,
+            idempotency_key=intent.idempotency_key,
+            source=intent.source,
+        )
+        operation = lambda: contract.handler(handler_parameters, handler_intent)
         try:
             result = await self.executor.execute(
                 workspace_id=intent.workspace_id,
@@ -1424,7 +1658,14 @@ class ActionKernel:
 
 
 def build_default_action_kernel(
-    db=None, *, allow_in_memory: bool = False, plugin=None, it_repository=None, render_adapter=None, finance_repository=None, stripe_adapter=None, crm_repository=None, twilio_adapter=None, education_repository=None, healthcare_repository=None, commerce_repository=None, github_adapter=None, manufacturing_repository=None, jira_adapter=None, government_repository=None, government_notification_repository=None, finance_statement_repository=None, energy_repository=None, marketing_repository=None, cybersecurity_repository=None, supply_chain_repository=None, agriculture_repository=None
+    db=None, *, allow_in_memory: bool = False, connector_authorizer=None,
+    plugin=None, it_repository=None, render_adapter=None, finance_repository=None,
+    stripe_adapter=None, crm_repository=None, twilio_adapter=None,
+    education_repository=None, healthcare_repository=None, commerce_repository=None,
+    github_adapter=None, manufacturing_repository=None, jira_adapter=None,
+    government_repository=None, government_notification_repository=None,
+    finance_statement_repository=None, energy_repository=None, marketing_repository=None,
+    cybersecurity_repository=None, supply_chain_repository=None, agriculture_repository=None
 ) -> ActionKernel:
     """Register the first governed business-action family (CRM)."""
     from plugins.industries.crm.plugin import CRMPlugin
@@ -1469,7 +1710,13 @@ def build_default_action_kernel(
             promoted["object_id"] = object_id
         return promoted
 
-    kernel = ActionKernel(db, allow_in_memory=allow_in_memory)
+    if connector_authorizer is None:
+        from services.director.connector_policy_runtime import build_connector_policy_resolver
+        connector_authorizer = build_connector_policy_resolver(db)
+    kernel = ActionKernel(
+        db, allow_in_memory=allow_in_memory,
+        connector_authorizer=connector_authorizer,
+    )
 
     # ── IT deployment bridge (dependency-injected; never auto-discovers credentials) ──
     if it_repository is not None and render_adapter is not None:
@@ -1750,12 +1997,17 @@ def build_default_action_kernel(
             "recipient_id": recipient,
         }
 
+    facebook_connector_binding = (
+        {"connector_key": "facebook", "connector_action": "send_message"}
+        if connector_authorizer is not None else {}
+    )
     kernel.register(
         ActionContract(
             "facebook_message",
             risk_level="medium",
             required_parameters=("social_account_id", "recipient_id", "message"),
             handler=facebook_message,
+            **facebook_connector_binding,
         )
     )
 

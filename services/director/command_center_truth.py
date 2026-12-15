@@ -49,6 +49,7 @@ def _parse(value: Any) -> datetime | None:
 
 @dataclass(frozen=True)
 class SectionTruth:
+    workspace_id: str
     section: str
     state: str
     source: str
@@ -61,6 +62,7 @@ class SectionTruth:
     execution_authority_granted: bool = False
 
     def __post_init__(self) -> None:
+        _text(self.workspace_id, "section_workspace_id")
         _text(self.section, "section_name")
         if self.state not in TRUTH_STATES:
             raise CommandCenterTruthError("section_state_invalid")
@@ -71,6 +73,7 @@ class SectionTruth:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "workspace_id": self.workspace_id,
             "section": self.section,
             "state": self.state,
             "source": self.source,
@@ -105,11 +108,12 @@ class CommandCenterSnapshot:
 class CommandCenterReadModel:
     def __init__(self, *, now: Any = None) -> None:
         self._now = now or _now
-        self._sections: dict[str, SectionTruth] = {}
+        self._sections: dict[tuple[str, str], SectionTruth] = {}
 
     def publish(
         self,
         *,
+        workspace_id: str,
         section: str,
         source: str | None,
         payload: Mapping[str, Any] | None,
@@ -117,27 +121,29 @@ class CommandCenterReadModel:
         evidence_refs: Sequence[str] = (),
         max_age_seconds: int = DEFAULT_MAX_AGE_SECONDS,
     ) -> SectionTruth:
+        workspace = _text(workspace_id, "section_workspace_id")
         name = _text(section, "section_name")
         if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or max_age_seconds < 1:
             raise CommandCenterTruthError("section_max_age_invalid")
         refs = tuple(str(item) for item in evidence_refs if str(item).strip())
         source_value = str(source or "").strip()
         if not source_value:
-            truth = self._build(name, "UNAVAILABLE", "", None, None, refs, None, "source_missing")
-            self._sections[name] = truth
+            truth = self._build(workspace, name, "UNAVAILABLE", "", None, None, refs, None, "source_missing")
+            self._sections[(workspace, name)] = truth
             return truth
         if payload is None:
-            truth = self._build(name, "UNAVAILABLE", source_value, None, None, refs, None, "payload_missing")
-            self._sections[name] = truth
+            truth = self._build(workspace, name, "UNAVAILABLE", source_value, None, None, refs, None, "payload_missing")
+            self._sections[(workspace, name)] = truth
             return truth
         observed = _parse(observed_at)
         if observed is None:
-            truth = self._build(name, "UNKNOWN", source_value, None, None, refs, payload, "observed_at_missing")
-            self._sections[name] = truth
+            truth = self._build(workspace, name, "UNKNOWN", source_value, None, None, refs, payload, "observed_at_missing")
+            self._sections[(workspace, name)] = truth
             return truth
         age = max(0, int((self._now() - observed).total_seconds()))
         if age > max_age_seconds:
             truth = self._build(
+                workspace,
                 name,
                 "STALE",
                 source_value,
@@ -149,6 +155,7 @@ class CommandCenterReadModel:
             )
         else:
             truth = self._build(
+                workspace,
                 name,
                 "AVAILABLE",
                 source_value,
@@ -158,11 +165,12 @@ class CommandCenterReadModel:
                 payload,
                 "source_fresh",
             )
-        self._sections[name] = truth
+        self._sections[(workspace, name)] = truth
         return truth
 
     def _build(
         self,
+        workspace_id: str,
         section: str,
         state: str,
         source: str,
@@ -173,6 +181,7 @@ class CommandCenterReadModel:
         reason: str,
     ) -> SectionTruth:
         return SectionTruth(
+            workspace_id=workspace_id,
             section=section,
             state=state,
             source=source,
@@ -183,14 +192,19 @@ class CommandCenterReadModel:
             reason=reason,
         )
 
-    def section(self, name: str) -> SectionTruth | None:
-        return self._sections.get(str(name))
+    def section(self, workspace_id: str, name: str) -> SectionTruth | None:
+        workspace = _text(workspace_id, "section_workspace_id")
+        return self._sections.get((workspace, str(name)))
 
     def snapshot(self, workspace_id: str) -> CommandCenterSnapshot:
+        workspace = _text(workspace_id, "snapshot_workspace_id")
         return CommandCenterSnapshot(
-            workspace_id=_text(workspace_id, "snapshot_workspace_id"),
+            workspace_id=workspace,
             generated_at=self._now().isoformat(),
-            sections=tuple(self._sections.values()),
+            sections=tuple(
+                section for (scope, _), section in self._sections.items()
+                if scope == workspace
+            ),
         )
 
 
