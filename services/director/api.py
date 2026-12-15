@@ -1333,9 +1333,54 @@ def create_app(director: Director, *, redis_client=None):
                 or task_ids != mission_task_ids
             ):
                 raise HTTPException(409, "Persisted workspace plan task list is invalid")
+            task_execution = None
+            if isinstance(source_job, Mapping):
+                if len(task_ids) > 50:
+                    raise HTTPException(409, "Scheduled mission task list exceeds projection bound")
+                projected_tasks = []
+                for task_id in task_ids:
+                    task = await runtime.store.get_workspace_task(
+                        task_id=str(task_id),
+                        workspace_id=workspace_id,
+                        mission_id=mission_id,
+                    )
+                    if not isinstance(task, Mapping):
+                        projected_tasks.append({"task_id": str(task_id), "status": "unknown"})
+                        continue
+                    status = task.get("status")
+                    projected_tasks.append({
+                        "task_id": str(task_id),
+                        "status": status if isinstance(status, str) and status else "unknown",
+                    })
+                statuses = [item["status"] for item in projected_tasks]
+                if any(status == "unknown" for status in statuses):
+                    task_execution_state = "unknown"
+                elif any(status in {"failed", "blocked"} for status in statuses):
+                    task_execution_state = "needs_attention"
+                elif any(status == "executing" for status in statuses):
+                    task_execution_state = "in_progress"
+                elif statuses and all(status == "completed" for status in statuses):
+                    task_execution_state = "tasks_completed"
+                elif statuses and all(status in {"approved", "pending", "planned", "queued"} for status in statuses):
+                    task_execution_state = "not_started"
+                else:
+                    task_execution_state = "mixed_or_unrecognised"
+                task_execution = {
+                    "state": task_execution_state,
+                    "tasks": projected_tasks,
+                    "read_only": True,
+                    "note": "Task state is not proof of a verified business outcome or external publication.",
+                }
             return {
                 "workspace_id": workspace_id,
                 "mission_id": mission_id,
+                "mission_state": {
+                    "status": mission.get("status"),
+                    "phase": mission.get("phase"),
+                    "version": mission.get("version"),
+                    "updated_at": mission.get("updated_at"),
+                },
+                "task_execution": task_execution,
                 "record_state": "workspace_plan_recorded",
                 "recorded": True,
                 "plan_kind": "workspace_native",
