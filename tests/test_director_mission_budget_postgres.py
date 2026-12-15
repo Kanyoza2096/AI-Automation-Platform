@@ -41,7 +41,11 @@ def test_director_mission_budget_postgres_enforcement_and_recovery():
         """)
         conn.execute(MIGRATION.read_text(encoding="utf-8"), prepare=False)
         conn.execute(
-            "INSERT INTO public.director_workspace_admission_policies(workspace_id,policy) VALUES (%s,%s)",
+            """
+            INSERT INTO public.director_workspace_admission_policies
+                (workspace_id, policy, revision, updated_by)
+            VALUES (%s, %s, 1, 'postgres-budget-integration-test')
+            """,
             (workspace, Jsonb(policy)),
         )
 
