@@ -34,6 +34,7 @@ def normalize_engine_alert(
     event_id: Any,
     source: Any,
     created_at: Any = None,
+    allow_sustained_warning: bool = False,
 ) -> dict[str, Any]:
     """Validate and canonicalize an event; workspace fields are never trusted."""
     if not isinstance(payload, Mapping):
@@ -41,8 +42,9 @@ def normalize_engine_alert(
     if not isinstance(event_id, (str, int)) or not str(event_id).strip():
         raise ValueError("engine_alert_event_id_required")
     event_id = str(event_id).strip()[:128]
-    if payload.get("status") != "critical":
-        raise ValueError("engine_alert_must_be_critical")
+    status = payload.get("status")
+    if status != "critical" and not (status == "warning" and allow_sustained_warning):
+        raise ValueError("engine_alert_must_be_critical_or_qualified_sustained_warning")
 
     raw_engine = payload.get("engine")
     if not isinstance(raw_engine, str):
@@ -140,6 +142,7 @@ async def dispatch_engine_alert_investigation(
     event_id: Any,
     source: Any,
     created_at: Any = None,
+    allow_sustained_warning: bool = False,
 ) -> dict[str, Any]:
     """Durably admit one incident and execute its bounded read-only specialists.
 
@@ -148,7 +151,8 @@ async def dispatch_engine_alert_investigation(
     its event claim and retries instead of acknowledging a lost investigation.
     """
     incident = normalize_engine_alert(
-        payload=payload, event_id=event_id, source=source, created_at=created_at
+        payload=payload, event_id=event_id, source=source, created_at=created_at,
+        allow_sustained_warning=allow_sustained_warning,
     )
     from services.director import get_director
 

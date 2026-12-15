@@ -215,3 +215,16 @@ async def test_job_diagnostics_adapter_is_read_only_and_filters_to_requested_job
     assert contribution.source_metadata["inspected_job_ids"] == ["job-safe-1"]
     assert contribution.source_metadata["automatic_retry"] is False
     assert contribution.source_metadata["publication_replay_allowed"] is False
+
+
+def test_warning_requires_internal_sustained_degradation_qualification():
+    with pytest.raises(ValueError, match="critical_or_qualified"):
+        normalize_engine_alert(
+            payload=_payload(status="warning"), event_id="warning-1",
+            source="health_monitor",
+        )
+    incident = normalize_engine_alert(
+        payload=_payload(status="warning"), event_id="warning-1",
+        source="health_monitor", allow_sustained_warning=True,
+    )
+    assert incident["engine"] == "job_service"
