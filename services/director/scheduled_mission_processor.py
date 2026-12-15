@@ -524,11 +524,15 @@ class ScheduledMissionProposalProcessor:
             return True
         mission = str(mission_id or "").strip()
         trigger_source = str(proposal.get("trigger_source") or "manual").strip().lower()
-        if trigger_source == "scheduled":
-            # Scheduled work is enabled by exact brand, not by enumerating every
-            # generated mission ID. The scheduler and Director therefore share
-            # one bounded brand rollout boundary while Director retains control
-            # of planning, specialist selection, and dispatch.
+        if trigger_source == "scheduled" or (
+            trigger_source == "manual"
+            and str(proposal.get("brand_id") or "").strip()
+        ):
+            # This processor handles content missions only. Both scheduled
+            # content handoffs and explicitly triggered manual content missions
+            # use the same exact-brand rollout boundary; generated mission IDs
+            # are not stable enough for a manual per-mission allowlist.
+            # This does not grant publication or external-action authority.
             brand_id = str(proposal.get("brand_id") or "").strip()
             brand_allowlist = {
                 value.strip()
@@ -539,14 +543,15 @@ class ScheduledMissionProposalProcessor:
             }
             if not brand_id or brand_id not in brand_allowlist:
                 log.info(
-                    "Director scheduled workload dispatch held by brand allowlist brand_id=%s mission_id=%s",
+                    "Director content workload dispatch held by brand allowlist brand_id=%s mission_id=%s trigger_source=%s",
                     brand_id or "missing",
                     mission or "missing",
+                    trigger_source,
                 )
                 return True
         else:
-            # Manual/non-scheduled missions retain the narrower exact mission
-            # allowlist; scheduled brand rollout never broadens those paths.
+            # Non-content/non-brand-scoped missions retain the narrower exact
+            # mission allowlist; the brand rollout never broadens those paths.
             mission_allowlist = {
                 value.strip()
                 for value in os.getenv(
