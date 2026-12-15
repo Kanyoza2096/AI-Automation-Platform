@@ -65,11 +65,29 @@ equivalent resolver using its own database client and shared DecisionGate)
 through `ActionOutboxWorker(connector_authorizer=resolver)`. It must not use
 an in-memory registry snapshot as the authority.
 
+## Feature-gated first provider action
+
+The first concrete opt-in is the existing `facebook_message` ActionContract,
+mapped to the connector action `send_message`. Its server-owned connector
+contract is version `1.1.0`, deliberately distinct from the existing
+reference contract. A workspace must have a matching active, PASS,
+live-provider-verified certification at version `1.1.0`, and its
+`integration_connections.granted_capabilities` must explicitly include
+`send_message`. Older certification rows and connections without that grant
+are denied.
+
+Production composition is feature-gated by
+`KDO_ACTION_KERNEL_CONNECTOR_GOVERNANCE_ENABLED=true`; the default is off.
+When enabled, the normal Action Kernel factory builds the database resolver,
+so both API callers and the outbox worker use the same server-owned catalog.
+The worker must still have the requester HMAC key configured.
+
 ## Deployment status
 
 This change adds the enforcement boundary, database-backed resolver, signed
-requester context, and regression tests. It does not configure production
-secrets, install a production connector catalog, opt existing provider actions
-into connector governance, change database state, or deploy anything. Until
-those deployment-specific dependencies are explicitly configured, connector
-contracts that opt in are denied by default.
+requester context, feature-gated first provider action, and regression tests.
+It does not configure production secrets, enable the feature flag, update
+connector certification or capability grants, change database state, or deploy
+anything. Until those deployment-specific dependencies are explicitly
+configured, the new Facebook Messenger policy path remains disabled by default;
+when enabled without current certification/grants/secret, it fails closed.
