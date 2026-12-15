@@ -3179,8 +3179,8 @@ async def test_workspace_advisory_mission_finalizes_partial_without_approving_ta
     assert result.phase == "review"
     assert result.state_snapshot["task_status"][store.task_id] == "planned"
     assert store.task["status"] == "planned"
-    assert [event.event_type for event in store.events] == ["mission.partial"]
-    assert "separate governed human review" in store.events[0].payload["reason"]
+    assert [event["event_type"] for event in store.events] == ["mission.partial"]
+    assert "separate governed human review" in store.events[0]["payload"]["reason"]
 @pytest.mark.asyncio
 async def test_runtime_audited_worker_wave_reconciliation_binds_scope_version_and_operator():
     store = MemoryMissionStore()
