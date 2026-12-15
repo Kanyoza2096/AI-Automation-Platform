@@ -170,6 +170,14 @@ class FacebookMissionTaskEvidenceSource:
                 or record.task_id != task
             ):
                 raise ValueError("wp13_verification_scope_mismatch")
+            checked_hashes = set(record.checked_evidence_hashes)
+            for ref in record.evidence_refs:
+                evidence_record = registry.get_evidence(ref)
+                if (
+                    evidence_record is None
+                    or evidence_record.content_hash not in checked_hashes
+                ):
+                    raise ValueError("wp13_verification_did_not_check_canonical_evidence_hash")
             registry.add_verification(record)
 
         return EvidenceHydrationResult(
