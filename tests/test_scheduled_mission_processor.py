@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 import hashlib
+import json
 
 import pytest
 
