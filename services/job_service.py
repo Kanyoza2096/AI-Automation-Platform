@@ -32,6 +32,43 @@ from core.errors import (
 
 logger = logging.getLogger("kanyoza.services.job_service")
 
+_MAX_ERROR_FIELD_CHARS = 300
+
+
+def _bounded_error_fields(exc: BaseException) -> dict[str, Any]:
+    """Bounded PostgREST/HTTP error fields that are safe to log.
+
+    postgrest-py's ``APIError`` carries ``message``/``details``/``hint``/``code``.
+    ``message`` may echo caller-supplied filter values, so it is
+    whitespace-collapsed and length-bounded. ``details`` is deliberately
+    reduced to presence and length: PostgREST puts failing row values there
+    for constraint/cast errors, which can include content payloads.
+    """
+    def _clean(value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        text = " ".join(str(value).split())
+        return text[:_MAX_ERROR_FIELD_CHARS] if text else None
+
+    raw_details = getattr(exc, "details", None)
+    return {
+        "error_class": type(exc).__name__,
+        "error_code": _clean(getattr(exc, "code", None)),
+        "error_message": _clean(getattr(exc, "message", None)) or _clean(exc),
+        "error_details_present": raw_details is not None,
+        "error_details_length": len(str(raw_details)) if raw_details is not None else 0,
+        "error_hint": _clean(getattr(exc, "hint", None)),
+    }
+
+
+class _RecoveryEvidenceError(RuntimeError):
+    """A durable evidence surface could not be read; recovery must hold."""
+
+    def __init__(self, surface: str, cause: BaseException) -> None:
+        super().__init__(f"{surface} lookup failed: {type(cause).__name__}")
+        self.surface = surface
+        self.cause = cause
+
 
 class JobService:
     """Persistent CRUD service for automation jobs — ASYNC-NATIVE.
@@ -621,22 +658,27 @@ class JobService:
     # Recovery (ASYNC — uses asyncio.Lock)
     # ═══════════════════════════════════════════════════════════════════
 
-    async def recover_unstarted_created_scheduled_job(
+    async def archive_abandoned_unstarted_job(
         self,
         *,
         job_id: str,
         brand_id: str,
         workspace_id: str,
         idempotency_key: str,
+        expected_status: JobStatus = JobStatus.CREATED,
         stale_minutes: int = 15,
-    ) -> Optional[AutomationJob]:
-        """CAS-requeue only a provably never-started scheduled job.
+    ) -> Optional[dict[str, Any]]:
+        """Archive an abandoned CREATED/QUEUED job; never execute it.
 
-        CREATED is not generally retryable. This narrow path requires the
-        canonical scheduled-job identity, zero attempts, no start/completion,
-        no decision/result/provider receipt, an expired age threshold, and no
-        durable publish or Action Kernel hand-off. Any lookup error or missing
-        evidence holds the row for reconciliation.
+        No persisted step checkpoint exists that lets the workflow engine skip
+        completed steps (``workflows/base.py`` always runs every step from the
+        start), so requeueing an unstarted job would replay the pipeline from
+        scratch. This method therefore never moves a row to QUEUED/RUNNING.
+        It applies only the established recovery-archive policy: keep an
+        immutable snapshot in ``automation_job_recovery_archive`` and remove
+        the live row, and only when the job provably never started and no
+        durable dispatch evidence exists. Any evidence, lookup error, or CAS
+        loss holds the row.
         """
         job_id = str(job_id or "").strip()
         brand_id = str(brand_id or "").strip()
@@ -644,25 +686,36 @@ class JobService:
         idempotency_key = str(idempotency_key or "").strip()
         if not all((job_id, brand_id, workspace_id, idempotency_key)):
             return None
+        try:
+            expected = JobStatus(expected_status)
+        except ValueError:
+            return None
+        if expected not in {JobStatus.CREATED, JobStatus.QUEUED}:
+            return None
+
         client = self._require_client()
+        surface = "automation_jobs_read"
         try:
             loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(
-                None,
-                lambda: (
-                    client.table(self._table).select("*")
-                    .eq("job_id", job_id).eq("brand_id", brand_id)
-                    .eq("workspace_id", workspace_id)
-                    .eq("idempotency_key", idempotency_key)
-                    .limit(1).execute()
-                ),
-            )
+            try:
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: (
+                        client.table(self._table).select("*")
+                        .eq("job_id", job_id).eq("brand_id", brand_id)
+                        .eq("workspace_id", workspace_id)
+                        .eq("idempotency_key", idempotency_key)
+                        .limit(1).execute()
+                    ),
+                )
+            except Exception as exc:
+                raise _RecoveryEvidenceError(surface, exc) from exc
             rows = getattr(result, "data", None) or []
             if len(rows) != 1:
                 return None
             row = dict(rows[0])
             if (
-                str(row.get("status") or "").upper() != JobStatus.CREATED.value
+                str(row.get("status") or "").upper() != expected.value
                 or str(row.get("source") or "").lower() != "scheduled"
                 or str(row.get("workflow_type") or "") != WorkflowType.CONTENT_PUBLISH.value
                 or int(row.get("attempt_count") or 0) != 0
@@ -685,81 +738,153 @@ class JobService:
             if age_seconds < max(1, int(stale_minutes)) * 60:
                 return None
 
-            async def exists(table: str, filters: dict[str, str]) -> bool:
+            async def evidence_rows(
+                table: str, filters: dict[str, str], columns: str = "id",
+            ) -> list[dict[str, Any]]:
+                """Read one bounded evidence surface or fail closed.
+
+                A lookup error is never treated as "no evidence": it raises so
+                the caller holds the job for reconciliation.
+                """
                 def _query():
-                    query = client.table(table).select("*")
+                    query = client.table(table).select(columns)
                     for key, value in filters.items():
                         query = query.eq(key, value)
                     return query.limit(1).execute()
-                check = await loop.run_in_executor(None, _query)
-                return bool(getattr(check, "data", None))
+                try:
+                    check = await loop.run_in_executor(None, _query)
+                except Exception as exc:
+                    raise _RecoveryEvidenceError(table, exc) from exc
+                return list(getattr(check, "data", None) or [])
 
             # A missing record is meaningful only after both durable hand-off
-            # surfaces were successfully queried. Query failures hold recovery.
-            if await exists("publish_outbox", {
+            # surfaces were successfully queried. Query failures hold.
+            if await evidence_rows("publish_outbox", {
                 "workspace_id": workspace_id, "brand_id": brand_id,
                 "automation_job_id": job_id,
             }):
                 return None
-            if await exists("publish_outbox", {
+            if await evidence_rows("publish_outbox", {
                 "workspace_id": workspace_id, "brand_id": brand_id,
                 "idempotency_key": idempotency_key,
             }):
                 return None
-            if await exists("action_outbox", {
+            if await evidence_rows("action_outbox", {
                 "workspace_id": workspace_id, "action_type": "publish_content",
                 "parameters->>automation_job_id": job_id,
-            }):
+            }, columns="intent_id"):
                 return None
-            if await exists("action_outbox", {
+            if await evidence_rows("action_outbox", {
                 "workspace_id": workspace_id, "idempotency_key": idempotency_key,
-            }):
-                return None
-            if await exists("external_execution_ledger", {
-                "workspace_id": workspace_id, "idempotency_key": idempotency_key,
-            }):
+            }, columns="intent_id"):
                 return None
 
-            now = datetime.now(timezone.utc).isoformat()
-            def _cas():
+            # external_execution_ledger.workspace_id is not guaranteed to share
+            # the platform's text workspace identifier: the deployed column may
+            # be UUID-typed, and ExecutionLedger.begin stores the UUID-v5 form
+            # of the workspace string. Filtering it with the raw workspace id
+            # makes PostgREST reject the whole request (22P02). The idempotency
+            # key is the durable dispatch identity, so query it alone and bind
+            # the tenant client-side.
+            ledger_rows = await evidence_rows("external_execution_ledger", {
+                "idempotency_key": idempotency_key,
+            }, columns="execution_id,workspace_id,idempotency_key")
+            if ledger_rows:
+                try:
+                    from services.execution_ledger import _workspace_uuid
+                    ledger_workspace = _workspace_uuid(workspace_id)
+                except Exception:
+                    ledger_workspace = None
+                bindings = {str(item.get("workspace_id") or "") for item in ledger_rows}
+                # Any row for this key is dispatch evidence. A row bound to a
+                # different tenant is ambiguous, so it also holds (fail-closed).
+                logger.info(
+                    "Abandoned job ledger evidence: job=%s rows=%d "
+                    "workspace_binding_matched=%s",
+                    job_id, len(ledger_rows),
+                    workspace_id in bindings or ledger_workspace in bindings,
+                )
+                return None
+
+            archive_reason = f"abandoned_unstarted_{expected.value.lower()}"
+            snapshot = dict(row)
+
+            def _archive():
                 return (
-                    client.table(self._table)
-                    .update({"status": JobStatus.QUEUED.value, "updated_at": now})
+                    client.table("automation_job_recovery_archive")
+                    .insert({
+                        "job_id": job_id,
+                        "idempotency_key": idempotency_key,
+                        "workspace_id": workspace_id,
+                        "brand_id": brand_id,
+                        "attempt_count": 0,
+                        "max_attempts": int(row.get("max_attempts") or 0),
+                        "last_error_code": None,
+                        "last_error": None,
+                        "archived_job": snapshot,
+                        "archive_reason": archive_reason,
+                    })
+                    .execute()
+                )
+            try:
+                await loop.run_in_executor(None, _archive)
+            except Exception as exc:
+                # A duplicate row means an earlier attempt already recorded
+                # this terminal identity; the delete CAS below still applies.
+                if str(getattr(exc, "code", "")) != "23505":
+                    raise _RecoveryEvidenceError(
+                        "automation_job_recovery_archive", exc,
+                    ) from exc
+
+            def _delete():
+                return (
+                    client.table(self._table).delete()
                     .eq("id", row_id).eq("job_id", job_id)
                     .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
                     .eq("idempotency_key", idempotency_key)
-                    .eq("status", JobStatus.CREATED.value)
-                    .eq("source", "scheduled")
-                    .eq("workflow_type", WorkflowType.CONTENT_PUBLISH.value)
+                    .eq("status", expected.value)
                     .eq("attempt_count", 0).eq("updated_at", updated_at)
                     .is_("started_at", "null").is_("completed_at", "null")
                     .is_("decision_id", "null").is_("platform_post_id", "null")
                     .is_("result", "null").is_("last_error_code", "null")
-                    .select("*").execute()
+                    .select("id").execute()
                 )
-            recovered_result = await loop.run_in_executor(None, _cas)
-            recovered_rows = getattr(recovered_result, "data", None) or []
-            if len(recovered_rows) != 1:
+            try:
+                deleted = await loop.run_in_executor(None, _delete)
+            except Exception as exc:
+                raise _RecoveryEvidenceError("automation_jobs_delete", exc) from exc
+            if len(getattr(deleted, "data", None) or []) != 1:
+                logger.warning(
+                    "Abandoned job archive held: job=%s status=%s "
+                    "row changed before delete",
+                    job_id, expected.value,
+                )
                 return None
-            recovered = AutomationJob(**dict(recovered_rows[0]))
-            if (
-                recovered.status != JobStatus.QUEUED
-                or str(recovered.workspace_id) != workspace_id
-                or str(recovered.brand_id) != brand_id
-                or str(recovered.idempotency_key) != idempotency_key
-                or str(recovered.job_id) != job_id
-            ):
-                return None
-            await self._emit("job.recovered_unstarted_created", {
-                "job_id": job_id, "brand_id": brand_id,
-                "workspace_id": workspace_id, "idempotency_key": idempotency_key,
-                "recovery_basis": "stale_created_zero_attempts_no_dispatch_receipt",
-            })
-            return recovered
-        except Exception as exc:
             logger.warning(
-                "Evidence-gated CREATED job recovery held: job=%s brand=%s workspace=%s error=%s",
-                job_id, brand_id, workspace_id, type(exc).__name__,
+                "Abandoned unstarted job archived: job=%s status=%s reason=%s",
+                job_id, expected.value, archive_reason,
+            )
+            return {
+                "job_id": job_id,
+                "status": expected.value,
+                "archive_reason": archive_reason,
+                "archived": True,
+            }
+        except Exception as exc:
+            failed_surface = (
+                exc.surface if isinstance(exc, _RecoveryEvidenceError)
+                else "automation_jobs_archive"
+            )
+            cause = exc.cause if isinstance(exc, _RecoveryEvidenceError) else exc
+            fields = _bounded_error_fields(cause)
+            logger.warning(
+                "Evidence-gated abandoned job archive held: job=%s brand=%s "
+                "workspace=%s surface=%s error=%s code=%s message=%s "
+                "details_present=%s details_length=%s hint=%s",
+                job_id, brand_id, workspace_id, failed_surface,
+                fields["error_class"], fields["error_code"],
+                fields["error_message"], fields["error_details_present"],
+                fields["error_details_length"], fields["error_hint"],
             )
             return None
 
