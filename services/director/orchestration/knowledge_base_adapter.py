@@ -6,12 +6,12 @@ source excerpts for dependent drafting specialists.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
 from domain.content.topic_selector import TopicSelector, UNCONFIGURED_CATEGORY
-from models.knowledge_entry import KnowledgeEntry
 from repositories.knowledge_repository import KnowledgeRepository
 from services.knowledge_base import KnowledgeBase
 
@@ -46,7 +46,7 @@ class BrandKnowledgeBaseMissionAdapter:
 
         # Resolve the brand inside the already-authorized workspace. The
         # model-generated objective cannot choose or widen this identity.
-        response = await __import__("asyncio").to_thread(
+        response = await asyncio.to_thread(
             lambda: self._repository_client.table("brands")
             .select("id,workspace_id,name,slug,style_category")
             .eq("id", brand_id)
@@ -101,12 +101,35 @@ class BrandKnowledgeBaseMissionAdapter:
             workspace_id=workspace_id,
             repository=repository,
         )
-        await knowledge_base.initialize()
-        matches = await knowledge_base.search(
-            topic,
-            top_k=4,
-            exclude_retrieval_excluded=True,
-        )
+        try:
+            await knowledge_base.initialize()
+            matches = await knowledge_base.search(
+                topic,
+                top_k=4,
+                exclude_retrieval_excluded=True,
+            )
+        except Exception:
+            return EngineContribution(
+                engine_id=self.engine_id,
+                capability=context.capability,
+                task_id=context.task_id,
+                mission_id=context.mission_id,
+                workspace_id=workspace_id,
+                status="unavailable",
+                summary="The brand Knowledge Base could not be read; drafting is held.",
+                limitations=["Knowledge Base retrieval failed; no external research fallback is permitted."],
+                source_metadata={
+                    "source": "kdo_brand_knowledge_base",
+                    "brand_id": brand_id,
+                    "knowledge_base_only": True,
+                    "internet_research_used": False,
+                },
+                correlation_id=context.correlation_id,
+                started_at=started,
+                finished_at=datetime.now(timezone.utc),
+                authority="none",
+                side_effect_class="read_only",
+            )
         eligible = [
             (entry, score)
             for entry, score in matches
