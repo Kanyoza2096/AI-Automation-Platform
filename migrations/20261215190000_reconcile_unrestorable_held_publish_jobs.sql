@@ -187,6 +187,35 @@ BEGIN
             CONTINUE;
         END IF;
 
+        -- Invalidate any worker holding the previous checkpoint version before
+        -- removing the stale job. The held row remains as a terminal audit marker.
+        UPDATE public.workflow_checkpoints
+           SET version = version + 1,
+               status = 'held',
+               next_step = NULL,
+               current_step_state = 'failed',
+               hold_code = 'recovery_archived_no_dispatch',
+               hold_reason = 'Archived by lifecycle recovery: checkpoint media is unrestorable and no publish dispatch evidence exists',
+               last_error_code = 'RECOVERY_ARCHIVED_NO_DISPATCH',
+               updated_at = now()
+         WHERE checkpoint_id = v_checkpoint.checkpoint_id
+           AND version = v_checkpoint.version
+           AND status = 'held'
+           AND next_step = 'publish'
+           AND current_step_state = 'pending'
+           AND COALESCE(external_action_state, '{}'::jsonb) = '{}'::jsonb;
+        IF NOT FOUND THEN
+            DELETE FROM public.automation_job_recovery_archive
+             WHERE job_id = v_job.job_id
+               AND archive_reason_code = 'stale_publish_checkpoint_unrestorable_no_dispatch_evidence';
+            v_protected := array_append(v_protected, v_job.job_id);
+            v_reasons := jsonb_set(
+                v_reasons, ARRAY['protected:checkpoint_concurrent_advance'],
+                to_jsonb(COALESCE((v_reasons->>'protected:checkpoint_concurrent_advance')::INTEGER, 0) + 1), true
+            );
+            CONTINUE;
+        END IF;
+
         DELETE FROM public.automation_jobs
          WHERE id = v_job.id
            AND job_id = v_job.job_id
