@@ -86,6 +86,8 @@ class FacebookMissionTaskEvidenceSource:
             if isinstance(item, str) and item.strip():
                 task_refs.add(item.strip())
         task_refs.discard("")
+        if len(task_refs) > 100 or any(len(ref) > 512 for ref in task_refs):
+            raise ValueError("wp13_task_evidence_reference_limit_exceeded")
         if not task_refs:
             return EvidenceHydrationResult(
                 connected=True, diagnostics=("task_has_no_canonical_evidence_refs",)
