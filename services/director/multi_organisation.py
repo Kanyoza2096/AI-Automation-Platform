@@ -219,6 +219,7 @@ class MultiOrganisationPlatform:
             workspace_id=workspace_id,
             policy_version=policy_version,
             limits=limits,
+            registered_by=actor_id,
         )
         self._record_audit({
             "event": "organisation.registered_by_verified_identity",
@@ -560,8 +561,9 @@ class MultiOrganisationPlatform:
         workspace_id: str,
         request: ResourceRequest,
     ) -> ResourceDecision:
-        if (tenant_id, workspace_id) not in self._tenants:
-            raise MultiOrganisationError("tenant_workspace_not_registered")
+        entry = self._tenants.get((tenant_id, workspace_id))
+        if entry is None or not entry.enabled:
+            raise MultiOrganisationError("tenant_workspace_not_registered_or_disabled")
         if request.workspace_id != workspace_id:
             raise MultiOrganisationError("resource_request_workspace_mismatch")
         return self._governor.reserve(request, now=self._now())
@@ -574,8 +576,9 @@ class MultiOrganisationPlatform:
         principal_id: str,
         session_id: str,
     ) -> TenantContext:
-        if (tenant_id, workspace_id) not in self._tenants:
-            raise MultiOrganisationError("tenant_workspace_not_registered")
+        entry = self._tenants.get((tenant_id, workspace_id))
+        if entry is None or not entry.enabled:
+            raise MultiOrganisationError("tenant_workspace_not_registered_or_disabled")
         return TenantContext(
             tenant_id=tenant_id,
             workspace_id=workspace_id,
