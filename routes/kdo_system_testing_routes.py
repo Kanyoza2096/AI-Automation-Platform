@@ -20,6 +20,7 @@ from api.dependencies import (
 )
 from core.request_context import RequestContext
 from core.security.deps import require_auth_context
+from core.authorization import at_least
 from services.kdo_system_testing_engine import (
     MODE_READ_ONLY,
     SystemTestingAuthorizationError,
@@ -32,7 +33,10 @@ from services.kdo_system_testing_engine import (
     SystemTestingValidationError,
     TestingPrincipal,
 )
+from services.kdo_system_testing_director import safe_build_advisory
 from services.kdo_system_testing_mcp_adapter import KdoSystemTestingMcpAdapter
+from services.kdo_system_testing_registry import discover as discover_components
+from services.kdo_system_testing_verifier import EvidenceVerifier
 
 router = APIRouter(prefix="/api/v1/kdo/system-testing", tags=["KDO System Testing"])
 
@@ -74,6 +78,26 @@ def _principal_from_context(
     )
 
 
+async def require_system_testing_operator(request: Request) -> RequestContext:
+    """Resolve the verified human actor before enforcing operator authority.
+
+    KCPG authenticates to FastAPI with a machine credential and supplies the
+    human workspace actor in a signed HMAC envelope. Middleware may already
+    have populated request.state with that machine context, so calling the
+    generic require_workspace_operator dependency first can inspect the wrong
+    principal. require_auth_context explicitly verifies and binds the envelope.
+    Direct human JWT requests remain supported.
+    """
+    ctx = await require_auth_context(request)
+    if getattr(ctx, "principal_type", "") != "human":
+        raise HTTPException(status_code=403, detail="human_workspace_operator_required")
+    if not at_least(getattr(ctx, "role", "viewer"), "operator"):
+        raise HTTPException(status_code=403, detail="workspace_operator_required")
+    if not getattr(ctx, "workspace_id", None) or not getattr(ctx, "principal_id", None):
+        raise HTTPException(status_code=401, detail={"error": "authenticated_workspace_required"})
+    return ctx
+
+
 def _principal_from_operator(ctx: RequestContext) -> TestingPrincipal:
     workspace_id = getattr(ctx, "workspace_id", "")
     actor_id = getattr(ctx, "principal_id", "")
@@ -99,6 +123,59 @@ def _http_error(exc: SystemTestingError) -> HTTPException:
     if isinstance(exc, (SystemTestingValidationError, SystemTestingSandboxError)):
         return HTTPException(status_code=400, detail={"error": str(exc)})
     return HTTPException(status_code=500, detail={"error": "system_testing_internal_error"})
+
+
+@router.get("/liveness")
+async def liveness(request: Request) -> dict[str, Any]:
+    """Process liveness only. Carries no readiness, persistence or secrets."""
+    engine = _engine(request)
+    return engine.liveness()
+
+
+@router.get("/registry")
+async def registry(
+    request: Request, ctx: RequestContext = Depends(require_auth_context)
+) -> dict[str, Any]:
+    """Whole-KDO component and adapter registry. Static, no probe executed."""
+    _principal_from_context(request, ctx)
+    return discover_components()
+
+
+@router.post("/discover")
+async def discover(
+    request: Request,
+    ctx: RequestContext = Depends(require_workspace_operator),
+    include_live: bool = Query(False),
+) -> dict[str, Any]:
+    """Run contract adapters, optionally adding configured live probes.
+
+    Contract adapters are in-process checks. Live probes require explicit
+    operator opt-in and configured targets; absent configuration is reported as
+    NOT_TESTED, never PASS.
+    """
+    principal = _principal_from_operator(ctx)
+    from services.kdo_system_testing_registry import run_all_adapters
+
+    report = run_all_adapters(include_live=include_live)
+    if include_live:
+        engine = _engine(request)
+        try:
+            engine.evidence.append(
+                tenant_id=principal.tenant_id,
+                workspace_id=principal.workspace_id,
+                run_id="live-probe",
+                event_type="live_probe_executed",
+                payload={
+                    "actor_id": principal.actor_id,
+                    "summary": report["summary"],
+                    "adapters": report["adapters"],
+                },
+            )
+        except Exception as exc:
+            raise _http_error(
+                SystemTestingUnavailableError("live_probe_audit_unavailable")
+            ) from exc
+    return report
 
 
 @router.get("/catalog")
@@ -172,7 +249,7 @@ async def integration_targets(request: Request, ctx: RequestContext = Depends(re
 async def enqueue_run(
     request: Request,
     payload: dict[str, Any] = Body(default_factory=dict),
-    ctx: RequestContext = Depends(require_workspace_operator),
+    ctx: RequestContext = Depends(require_system_testing_operator),
 ) -> dict[str, Any]:
     engine = _engine(request)
     principal = _principal_from_operator(ctx)
@@ -183,6 +260,7 @@ async def enqueue_run(
             mode=payload.get("mode", MODE_READ_ONLY),
             idempotency_key=payload.get("idempotency_key"),
             max_attempts=payload.get("max_attempts", 3),
+            suite=payload.get("suite", "local_contract"),
         )
     except SystemTestingError as exc:
         raise _http_error(exc) from exc
@@ -237,6 +315,24 @@ async def execute_run(
             run_id,
             worker_id=payload.get("worker_id", "http-operator"),
             lease_seconds=payload.get("lease_seconds", 60),
+        )
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/runs/{run_id}/verify")
+async def verify_run(
+    run_id: str,
+    request: Request,
+    max_age_seconds: int | None = Query(default=None),
+    ctx: RequestContext = Depends(require_auth_context),
+) -> dict[str, Any]:
+    """Independently verify persisted evidence for one run."""
+    engine = _engine(request)
+    principal = _principal_from_context(request, ctx)
+    try:
+        return EvidenceVerifier(engine).verify_run(
+            principal, run_id, max_age_seconds=max_age_seconds
         )
     except SystemTestingError as exc:
         raise _http_error(exc) from exc
@@ -319,7 +415,177 @@ async def certify(
         return engine.certify(
             principal,
             include_staging_mutation=bool(payload.get("include_staging_mutation", False)),
+            whole_kdo=bool(payload.get("whole_kdo", False)),
         )
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/certify/verify")
+async def verify_certification(
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    ctx: RequestContext = Depends(require_workspace_operator),
+) -> dict[str, Any]:
+    """Fail-closed independent verification of a certification manifest."""
+    engine = _engine(request)
+    principal = _principal_from_operator(ctx)
+    manifest = payload.get("manifest")
+    if not isinstance(manifest, dict):
+        raise HTTPException(status_code=400, detail={"error": "manifest_required"})
+    try:
+        return EvidenceVerifier(engine).certification_gate(principal, manifest)
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/director/advisory")
+async def director_advisory(
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    ctx: RequestContext = Depends(require_workspace_operator),
+) -> dict[str, Any]:
+    """Verified findings for the Director. Read-only and never execution authority."""
+    engine = _engine(request)
+    principal = _principal_from_operator(ctx)
+    manifest = payload.get("manifest")
+    if manifest is not None and not isinstance(manifest, dict):
+        raise HTTPException(status_code=400, detail={"error": "manifest_must_be_object"})
+    run_id = payload.get("run_id")
+    if run_id is not None and not isinstance(run_id, str):
+        raise HTTPException(status_code=400, detail={"error": "run_id_must_be_string"})
+    try:
+        return safe_build_advisory(engine, principal, run_id=run_id, manifest=manifest)
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/schedules")
+async def list_schedules(
+    request: Request, ctx: RequestContext = Depends(require_auth_context)
+) -> dict[str, Any]:
+    engine = _engine(request)
+    principal = _principal_from_context(request, ctx)
+    try:
+        schedules = engine.list_schedules(principal)
+        return {"schedules": schedules, "count": len(schedules)}
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/schedules")
+async def upsert_schedule(
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    ctx: RequestContext = Depends(require_workspace_operator),
+) -> dict[str, Any]:
+    engine = _engine(request)
+    principal = _principal_from_operator(ctx)
+    try:
+        return engine.upsert_schedule(
+            principal,
+            schedule_id=payload.get("schedule_id"),
+            suite=payload.get("suite", "local_contract"),
+            mode=payload.get("mode", MODE_READ_ONLY),
+            test_ids=payload.get("test_ids"),
+            interval_seconds=payload.get("interval_seconds", 3600),
+            enabled=bool(payload.get("enabled", True)),
+        )
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.patch("/schedules/{schedule_id}")
+async def update_schedule(
+    schedule_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    ctx: RequestContext = Depends(require_workspace_operator),
+) -> dict[str, Any]:
+    engine = _engine(request)
+    principal = _principal_from_operator(ctx)
+    try:
+        if "enabled" in payload:
+            return engine.set_schedule_enabled(
+                principal, schedule_id, enabled=bool(payload["enabled"])
+            )
+        return engine.upsert_schedule(
+            principal,
+            schedule_id=schedule_id,
+            suite=payload.get("suite", "local_contract"),
+            mode=payload.get("mode", MODE_READ_ONLY),
+            test_ids=payload.get("test_ids"),
+            interval_seconds=payload.get("interval_seconds", 3600),
+            enabled=bool(payload.get("enabled", True)),
+        )
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/schedules/{schedule_id}")
+async def delete_schedule(
+    schedule_id: str,
+    request: Request,
+    ctx: RequestContext = Depends(require_workspace_operator),
+) -> dict[str, Any]:
+    engine = _engine(request)
+    principal = _principal_from_operator(ctx)
+    try:
+        return engine.delete_schedule(principal, schedule_id)
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/worker")
+async def worker_state(
+    request: Request, ctx: RequestContext = Depends(require_auth_context)
+) -> dict[str, Any]:
+    engine = _engine(request)
+    principal = _principal_from_context(request, ctx)
+    try:
+        return engine.worker_state(principal)
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worker/pause")
+async def pause_worker(
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    ctx: RequestContext = Depends(require_workspace_operator),
+) -> dict[str, Any]:
+    engine = _engine(request)
+    principal = _principal_from_operator(ctx)
+    try:
+        return engine.pause_worker(principal, reason=payload.get("reason"))
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worker/resume")
+async def resume_worker(
+    request: Request,
+    ctx: RequestContext = Depends(require_workspace_operator),
+) -> dict[str, Any]:
+    engine = _engine(request)
+    principal = _principal_from_operator(ctx)
+    try:
+        return engine.resume_worker(principal)
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/notifications")
+async def list_notifications(
+    request: Request,
+    limit: int = Query(default=100),
+    ctx: RequestContext = Depends(require_auth_context),
+) -> dict[str, Any]:
+    engine = _engine(request)
+    principal = _principal_from_context(request, ctx)
+    try:
+        notifications = engine.list_notifications(principal, limit=limit)
+        return {"notifications": notifications, "count": len(notifications)}
     except SystemTestingError as exc:
         raise _http_error(exc) from exc
 

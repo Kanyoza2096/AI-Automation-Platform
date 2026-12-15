@@ -456,18 +456,31 @@ class FacebookPlugin(Plugin):
     # ═══════════════════════════════════════════════════════════════════
 
     def health_check(self) -> dict[str, Any]:
-        """Standard health check for MetaEngine/Lifecycle integration."""
-        result = self.health()
-        ok = bool(result.get("ok", False))
-        active = bool(result.get("active", False))
-        
-        if ok and active:
-            return {"status": "healthy", "platform": "facebook", **result}
-        elif ok and not active:
-            return {"status": "degraded", "platform": "facebook", "error": "Plugin not started", **result}
-        else:
-            # Return unknown if no brand credentials are configured
-            return {"status": "unknown", "platform": "facebook", "error": "No brand-specific credentials configured", **result}
+        """Report global plugin runtime readiness, not tenant account health.
+
+        Facebook credentials are tenant/brand scoped. A global lifecycle probe
+        has no authenticated workspace or brand context and must never infer
+        that every tenant connection is unavailable because no global token
+        exists. Real account authentication is performed only by the
+        tenant-scoped health observation path.
+        """
+        if not self._active:
+            return {
+                "status": "degraded",
+                "platform": "facebook",
+                "scope": "plugin_runtime",
+                "active": False,
+                "account_health": "tenant_scoped",
+                "error": "Plugin not started",
+            }
+        return {
+            "status": "healthy",
+            "platform": "facebook",
+            "scope": "plugin_runtime",
+            "active": True,
+            "account_health": "tenant_scoped",
+            "credential_probe": "not_performed",
+        }
 
     def get_status(self) -> dict[str, Any]:
         """Get plugin status."""

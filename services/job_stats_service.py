@@ -157,6 +157,9 @@ class JobStatsService:
         # fan-out while still allowing a later independent recovery episode.
         self._recovery_dispatch_lock = threading.Lock()
         self._recovery_dispatch_active = False
+        # Aged CREATED/QUEUED work is reported once per episode. This is a
+        # read-only operator advisory; it never dispatches a retry or mutation.
+        self._aged_advisory_active = False
 
         # v4.1: Shared client with semaphore
         self._shared_client: Optional[SharedSupabaseClient] = None
@@ -459,6 +462,54 @@ class JobStatsService:
                 self._recovery_dispatch_active = False
             logger.exception("director_automation_job_recovery_dispatch_failed")
 
+    def _aged_active_advisory(
+        self, status_counts: dict, oldest_minutes: float,
+    ) -> Optional[dict]:
+        """Bounded, read-only signal for aged CREATED/QUEUED work.
+
+        Active age alone is not a retry authority: the Director recovery
+        consumer only accepts failed/stale triggers and would run a sweep.
+        This advisory names the stuck lifecycle states for operators and never
+        dispatches, retries, or mutates a job.
+        """
+        if oldest_minutes < self.HEALTH_DEGRADED_OLDEST_MINUTES:
+            return None
+        try:
+            created = int(status_counts.get("CREATED", 0) or 0)
+            queued = int(status_counts.get("QUEUED", 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if created <= 0 and queued <= 0:
+            return None
+        return {
+            "code": "aged_active_jobs",
+            "created": created,
+            "queued": queued,
+            "oldest_active_minutes": round(float(oldest_minutes), 1),
+            "attention_threshold_minutes": self.HEALTH_DEGRADED_OLDEST_MINUTES,
+            "automatic_retry": False,
+            "mutation": "none",
+            "note": (
+                "Aged CREATED/QUEUED jobs require operator evidence review; "
+                "this advisory does not retry or mutate them."
+            ),
+        }
+
+    def _report_aged_active_advisory(self, advisory: Optional[dict]) -> None:
+        """Log the advisory once per episode without changing queue state."""
+        with self._recovery_dispatch_lock:
+            should_log = advisory is not None and not self._aged_advisory_active
+            self._aged_advisory_active = advisory is not None
+        if should_log:
+            logger.warning(
+                "aged_active_jobs_advisory created=%d queued=%d "
+                "oldest_active_minutes=%.0f threshold_minutes=%d "
+                "automatic_retry=false",
+                advisory["created"], advisory["queued"],
+                advisory["oldest_active_minutes"],
+                self.HEALTH_DEGRADED_OLDEST_MINUTES,
+            )
+
     def health_check(self) -> dict:
         """Derive status from the stats, not from the query's success alone.
 
@@ -552,6 +603,9 @@ class JobStatsService:
             retry_pending=retry_pending,
             oldest_active_minutes=oldest_minutes,
         )
+        advisory = self._aged_active_advisory(status_counts, oldest_minutes)
+        self._report_aged_active_advisory(advisory)
+        advisory_fields = {"advisory": advisory} if advisory else {}
 
         if (
             stale >= self.HEALTH_UNHEALTHY_STALE
@@ -563,6 +617,7 @@ class JobStatsService:
                 "status": "unhealthy",
                 "stats": stats,
                 **({"failure_intelligence": failure_intelligence} if failure_intelligence is not None else {}),
+                **advisory_fields,
                 "reason": (
                     f"job backlog: stale={stale} failed={failed} retry_pending={retry_pending} "
                     f"active={active_jobs} "
@@ -580,6 +635,7 @@ class JobStatsService:
                 "status": "degraded",
                 "stats": stats,
                 **({"failure_intelligence": failure_intelligence} if failure_intelligence is not None else {}),
+                **advisory_fields,
                 "reason": (
                     f"job backlog ageing/growing: stale={stale} failed={failed} retry_pending={retry_pending} "
                     f"active={active_jobs} "
@@ -587,7 +643,7 @@ class JobStatsService:
                 ),
             }
 
-        result = {"status": "healthy", "stats": stats}
+        result = {"status": "healthy", "stats": stats, **advisory_fields}
         if failure_intelligence is not None:
             result["failure_intelligence"] = failure_intelligence
         return result

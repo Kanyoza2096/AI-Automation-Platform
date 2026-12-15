@@ -594,10 +594,17 @@ class ScheduledMissionProposalProcessor:
                 "estimated_tokens": int(item["estimated_tokens"]),
             })
         try:
-            from services.director_workload_identity_client import DirectorWorkloadClient
-            client = DirectorWorkloadClient.from_environment(workspace_id=workspace_id)
+            from services.director_workload_identity_client import (
+                get_director_workload_session_manager,
+            )
+            manager = get_director_workload_session_manager(workspace_id=workspace_id)
+            # Proactively renew inside the bounded renewal window before the
+            # session expires. The manager also serializes concurrent renewals;
+            # an already-expired session still recovers through the client's
+            # bounded one-time renewal path.
+            await asyncio.to_thread(manager.ensure_session)
             dispatch = await asyncio.to_thread(
-                client.dispatch_mission,
+                manager.client.dispatch_mission,
                 mission_id=mission,
                 task_ids=tasks,
                 correlation_id=str(proposal.get("correlation_id") or ""),

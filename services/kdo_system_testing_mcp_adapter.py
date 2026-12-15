@@ -41,6 +41,9 @@ from services.kdo_system_testing_engine import (
     replay_protection_posture,
     role_scopes,
 )
+from services.kdo_system_testing_director import safe_build_advisory
+from services.kdo_system_testing_registry import discover as discover_components
+from services.kdo_system_testing_verifier import EvidenceVerifier
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "kdo-system-testing"
@@ -141,6 +144,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "test_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
                 "idempotency_key": {"type": "string", "maxLength": 200},
                 "max_attempts": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3},
+                "suite": {
+                    "type": "string",
+                    "enum": ["local_contract", "whole_kdo"],
+                    "default": "local_contract",
+                },
             }
         ),
         "annotations": {
@@ -236,12 +244,109 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "requires explicit authorization."
         ),
         "inputSchema": _schema(
-            {"include_staging_mutation": {"type": "boolean", "default": False}}
+            {
+                "include_staging_mutation": {"type": "boolean", "default": False},
+                "whole_kdo": {"type": "boolean", "default": False},
+            }
         ),
         "annotations": {
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "kdo_testing_registry",
+        "description": (
+            "Return the whole-KDO component, capability and dependency registry "
+            "with the test-adapter contract. Missing adapters are explicit."
+        ),
+        "inputSchema": _schema({}),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "kdo_testing_verify_run",
+        "description": (
+            "Independently verify persisted run evidence: chain integrity, "
+            "binding, freshness, coverage and runner/verifier agreement."
+        ),
+        "inputSchema": _schema(
+            {
+                "run_id": {"type": "string", "minLength": 1},
+                "max_age_seconds": {"type": "integer", "minimum": 1},
+            },
+            required=("run_id",),
+        ),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "kdo_testing_certification_gate",
+        "description": (
+            "Fail-closed independent verification of a certification manifest. "
+            "Returns allowed=false unless the outcome is PASS."
+        ),
+        "inputSchema": _schema(
+            {"manifest": {"type": "object"}}, required=("manifest",)
+        ),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "kdo_testing_director_advisory",
+        "description": (
+            "Return verified findings and recommendations for the Director. "
+            "Advisory only: authority is none and no repair or mutation is possible."
+        ),
+        "inputSchema": _schema(
+            {
+                "run_id": {"type": "string", "minLength": 1},
+                "manifest": {"type": "object"},
+            }
+        ),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "kdo_testing_worker_state",
+        "description": (
+            "Read the durable worker pause state, queue depth, schedules and "
+            "persistence posture for the caller workspace."
+        ),
+        "inputSchema": _schema({}),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "kdo_testing_schedules",
+        "description": "List durable recurring test schedules for the caller workspace.",
+        "inputSchema": _schema({}),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
             "openWorldHint": False,
         },
     },
@@ -605,6 +710,7 @@ class KdoSystemTestingMcpAdapter:
                 mode=args.get("mode", MODE_READ_ONLY),
                 idempotency_key=args.get("idempotency_key"),
                 max_attempts=args.get("max_attempts", 3),
+                suite=args.get("suite", "local_contract"),
             ),
             "kdo_testing_execute_run": lambda principal, args: self.engine.execute_run(
                 principal,
@@ -629,6 +735,30 @@ class KdoSystemTestingMcpAdapter:
             "kdo_testing_certify": lambda principal, args: self.engine.certify(
                 principal,
                 include_staging_mutation=bool(args.get("include_staging_mutation", False)),
+                whole_kdo=bool(args.get("whole_kdo", False)),
+            ),
+            "kdo_testing_registry": lambda principal, args: discover_components(),
+            "kdo_testing_verify_run": lambda principal, args: EvidenceVerifier(
+                self.engine
+            ).verify_run(
+                principal,
+                args["run_id"],
+                max_age_seconds=args.get("max_age_seconds"),
+            ),
+            "kdo_testing_certification_gate": lambda principal, args: EvidenceVerifier(
+                self.engine
+            ).certification_gate(principal, args["manifest"]),
+            "kdo_testing_director_advisory": lambda principal, args: safe_build_advisory(
+                self.engine,
+                principal,
+                run_id=args.get("run_id"),
+                manifest=args.get("manifest"),
+            ),
+            "kdo_testing_worker_state": lambda principal, args: self.engine.worker_state(
+                principal
+            ),
+            "kdo_testing_schedules": lambda principal, args: self.engine.list_schedules(
+                principal
             ),
         }
 

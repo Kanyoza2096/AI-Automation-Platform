@@ -144,8 +144,8 @@ def plan_swarm(
     # Cover the mission's earliest dependency-ordered tasks before spending
     # capacity on additional specialists for tasks already covered. Task IDs
     # are opaque identifiers and must never determine execution priority.
-    # Equal-priority candidates keep their caller-provided order so a replay
-    # produces the same roster.
+    # Stable sort preserves caller order for equal priority; engine IDs are
+    # not a proxy for execution priority. Explicit input order makes replay ties durable.
     validated_with_order = list(enumerate(validated))
     validated_with_order.sort(
         key=lambda item: (
@@ -186,6 +186,7 @@ def plan_swarm(
     }
     for candidate in ordered_candidates:
         task_count = per_task.get(candidate.task_id, 0)
+        # Report the most specific binding constraint first; selection is unchanged.
         if len(selected) >= target:
             reason = "target_reached"
         elif task_count >= limits.max_agents_per_task:
@@ -234,7 +235,6 @@ def plan_swarm(
         max_parallel_agents=limits.max_parallel_agents,
         rationale=tuple(rationale),
     )
-
 
 
 def partition_existing_candidates(

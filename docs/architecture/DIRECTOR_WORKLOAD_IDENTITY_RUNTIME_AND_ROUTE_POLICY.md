@@ -104,3 +104,79 @@ The restricted registry repository sets transaction-local `app.workspace_id` and
 ## Deployment status
 
 The production KDO workspace already has an active Director workload identity, public-key binding, workload session and explicit `director:read`, `director:dispatch`, and `director:swarm` grants. The previously registered proof private key was held only in the browser and is not available to the backend runtime. A new runtime-held proof key must therefore be generated, its public JWK enrolled against the existing identity, and token issuance plus DPoP verification tested before enabling `KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED`. The restricted Vault signer connection must also be verified in the live KDO backend. Keep autonomous dispatch disabled until those checks pass. This integration does not enable the Engineering Worker, approve tasks, or grant publishing/deployment authority.
+
+## Session renewal probe (no dispatch)
+
+`POST /director/workload/session-renewal-probe` verifies the live signed
+renewal path for the configured Director workload identity without dispatching
+anything. It exists so an operator can confirm session auto-renewal after a
+session-expiry or registry change without waiting for a scheduled mission.
+
+The route:
+
+- Requires a verified human Supabase-JWT workspace owner or admin (or a
+  verified platform super-admin) for the same workspace. The existing
+  `require_auth_context` dependency and the `_human_workspace_operator` check
+  are reused; no new authentication mechanism is introduced.
+- Accepts no body. The workspace comes from the verified operator context and
+  the agent, key, origin and environment come from the service environment.
+  Callers cannot select a workspace, agent, scope or key.
+- Is not in the workload route allowlist, so workload/agent principals are
+  rejected exactly like every other non-allowlisted Director route.
+- Calls only the real `DirectorWorkloadClient` /
+  `DirectorWorkloadSessionManager` renewal path. It never imports or calls the
+  scheduled mission processor, mission admission, swarm execution, or a
+  dispatch route, and it returns `dispatch_triggered: false` and
+  `authority_added: false`.
+
+The probe is off unless `KDO_DIRECTOR_WORKLOAD_SESSION_PROBE_ENABLED=true`. The
+optional settings are:
+
+- `KDO_DIRECTOR_WORKLOAD_WORKSPACE_ID`: pins the probe to one workspace. When
+  set, an operator from any other workspace is rejected.
+- `KDO_DIRECTOR_WORKLOAD_SESSION_PROBE_TIMEOUT_SECONDS`: per-socket timeout,
+  clamped to 2–30 seconds (default 10). The route itself waits at most 25
+  seconds.
+
+### Behavior
+
+- If the process manager already knows the session expiry and the session is
+  not due, nothing is renewed (`status: "not_due"`,
+  `renewal_attempted: false`).
+- Otherwise exactly one renewal runs. The registry reuses a live session whose
+  expiry is already within the renewal grace window, extends it in place
+  (keeping the session id) or replaces an expired session. Repeated probes
+  therefore do not create duplicate sessions or add authority.
+- A failure returns HTTP 502 with a bounded reason such as
+  `renewal_failed:request_rejected`. No response or log line contains tokens,
+  possession proofs, private keys, or raw session identifiers; the session is
+  identified only by `session_id_fingerprint` (first 16 hex characters of its
+  SHA-256 digest).
+
+The response reports `status`, `renewal_attempted`, `renewal_succeeded`,
+`reason`, `previous_expires_at`, `new_expires_at`, `session_reused`,
+`session_id_fingerprint`, and an `audit` block. The `audit.confirmed` flag is
+true only when a validated renewal receipt was returned, because the registry
+inserts the `director_workload_session_renewed` audit row in the same
+transaction that returns that receipt.
+
+### One-shot CLI fallback
+
+If the route cannot be exercised in a deployment (for example because the
+service cannot reach its own origin), run the same probe from the shell of the
+deployed KDO backend service that already holds the Director proof key. The
+command reads the existing runtime configuration, prints a sanitized JSON
+result, and never prints the proof key or a session id:
+
+```bash
+# In the deployed backend service shell; the proof key is already in the
+# process environment of that service.
+KDO_DIRECTOR_WORKLOAD_SESSION_PROBE_ENABLED=true \
+KDO_DIRECTOR_WORKLOAD_WORKSPACE_ID=<registered-director-workspace> \
+python -m scripts.director_workload_session_renewal_probe
+```
+
+Exit codes: `0` renewed or not due, `1` renewal failed, `2` blocked (missing
+opt-in, missing workspace, or invalid identity configuration). Do not paste
+secret values into the command line; only the two non-secret settings above are
+needed because the proof key is inherited from the service environment.
