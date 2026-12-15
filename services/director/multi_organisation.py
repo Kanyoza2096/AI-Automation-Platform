@@ -237,6 +237,7 @@ class MultiOrganisationPlatform:
         workspace_id: str,
         policy_version: str,
         limits: ResourceLimits | None = None,
+        registered_by: str = "system_registration",
     ) -> TenantWorkspace:
         entry = TenantWorkspace(
             tenant_id=_text(tenant_id, "organisation_tenant_id"),
@@ -257,7 +258,7 @@ class MultiOrganisationPlatform:
                     tenant_id=entry.tenant_id,
                     workspace_id=entry.workspace_id,
                     policy_version=entry.policy_version,
-                    registered_by="system_registration",
+                    registered_by=registered_by,
                 )
             except Exception as exc:
                 raise MultiOrganisationError(
@@ -274,7 +275,7 @@ class MultiOrganisationPlatform:
                 "tenant_id": entry.tenant_id,
                 "workspace_id": entry.workspace_id,
                 "policy_version": entry.policy_version,
-                "granted_by": "system_registration",
+                "granted_by": registered_by,
                 "reason": "workspace registered",
             }
         )
@@ -320,13 +321,14 @@ class MultiOrganisationPlatform:
                 context, resource_type=resource_type, resource_id=resource_id
             )
         except TenantBoundaryError as exc:
-            self._audit.append(
+            self._record_audit(
                 {
                     "event": "organisation.access_denied",
-                    "tenant_id": tenant_id,
-                    "workspace_id": workspace_id,
+                    "source_tenant_id": tenant_id,
+                    "source_workspace_id": workspace_id,
                     "resource_type": resource_type,
                     "resource_id": resource_id,
+                    "principal_id": principal_id,
                     "reason": str(exc),
                 }
             )
@@ -466,10 +468,14 @@ class MultiOrganisationPlatform:
                 resource_id=grant.resource_id,
             )
         except TenantBoundaryError as exc:
-            self._audit.append(
+            self._record_audit(
                 {
                     "event": "organisation.cross_tenant_denied",
                     "grant_id": grant.grant_id,
+                    "source_tenant_id": grant.source_tenant_id,
+                    "source_workspace_id": grant.source_workspace_id,
+                    "target_tenant_id": grant.target_tenant_id,
+                    "target_workspace_id": grant.target_workspace_id,
                     "principal_id": principal_id,
                     "reason": str(exc),
                 }
@@ -490,16 +496,43 @@ class MultiOrganisationPlatform:
         )
         return grant
 
-    def revoke_cross_tenant(self, grant_id: str) -> CrossTenantGrant:
+    def revoke_cross_tenant(
+        self,
+        grant_id: str,
+        *,
+        actor_id: str,
+        principal_id: str,
+        session_id: str,
+        reason: str,
+    ) -> CrossTenantGrant:
         grant = self._grants.get(str(grant_id))
+        if self._grant_store is not None:
+            try:
+                stored = self._grant_store.get_grant(str(grant_id))
+                grant = self._grant_from_store(stored) if stored is not None else None
+            except Exception as exc:
+                raise MultiOrganisationError("durable_cross_tenant_grant_lookup_unavailable") from exc
         if grant is None:
             raise MultiOrganisationError("cross_tenant_grant_not_found")
+        context = self._context(
+            grant.source_tenant_id,
+            grant.source_workspace_id,
+            actor_id,
+            principal_id,
+            session_id,
+        )
+        try:
+            self._boundary.verify_context(context)
+        except TenantBoundaryError as exc:
+            raise CrossTenantAccessDenied(str(exc)) from exc
+        if not str(reason or "").strip():
+            raise MultiOrganisationError("cross_tenant_grant_revocation_reason_required")
         if self._grant_store is not None:
             try:
                 stored = self._grant_store.revoke_grant(
                     grant_id=grant_id,
-                    revoked_by=grant.granted_by,
-                    reason="grant revoked by issuing workspace",
+                    revoked_by=actor_id,
+                    reason=reason,
                 )
                 revoked = self._grant_from_store(stored)
             except Exception as exc:
@@ -514,8 +547,9 @@ class MultiOrganisationPlatform:
             "source_workspace_id": grant.source_workspace_id,
             "target_tenant_id": grant.target_tenant_id,
             "target_workspace_id": grant.target_workspace_id,
-            "revoked_by": grant.granted_by,
-            "reason": "grant revoked by issuing workspace",
+            "revoked_by": actor_id,
+            "principal_id": principal_id,
+            "reason": reason,
         })
         return revoked
 
