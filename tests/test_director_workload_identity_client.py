@@ -1570,6 +1570,8 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
     assert result["status"] == "dispatched"
     assert result["canonical_task_state_changed"] is False
     assert result["external_actions_permitted"] is False
+    assert result["mission_finalization"]["status"] == "partial"
+    assert any(path.endswith("/advisory/finalize") for path, _ in calls)
 
 
 def test_director_workload_dispatch_never_replays_an_uncertain_agent():
@@ -1622,3 +1624,4 @@ def test_director_workload_dispatch_never_replays_an_uncertain_agent():
     assert wave_calls[0]["agent_ids"] == ["agent-uncertain"]
     assert assessment_count == 1
     assert result["stop_reason"] == "uncertain_worker_wave_requires_reconciliation"
+    assert not any(path.endswith("/advisory/finalize") for path, _ in calls)
