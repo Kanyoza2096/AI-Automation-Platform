@@ -773,9 +773,9 @@ class EventConsumer:
             try:
                 from services.email_service import email_service
                 email_service.send_telegram(
-                    f"🚨 <b>CRITICAL INCIDENT — DIRECTOR INVESTIGATING</b>\\n"
-                    f"Engine: {engine}\\n"
-                    f"Mission: {result.get('mission_id')}\\n"
+                    f"🚨 <b>CRITICAL INCIDENT — DIRECTOR INVESTIGATING</b>\n"
+                    f"Engine: {engine}\n"
+                    f"Mission: {result.get('mission_id')}\n"
                     f"<i>{datetime.now(timezone.utc).strftime('%H:%M UTC')}</i>"
                 )
             except Exception:
