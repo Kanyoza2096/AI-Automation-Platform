@@ -2,7 +2,7 @@
 
 Status: implementation is on the draft PR branch; not enabled in production.
 
-Branch implementation now includes the separate `director:publish_handoff` capability and audited grant route, mission-specific `/orchestration/publish/handoff` endpoint, manual/scheduled durable trigger-receipt checks, plan fingerprint and KB evidence validation, brand publication/schedule/rate checks, a Redis brand admission lock, and canonical DecisionGate/outbox handoff. Migration `230_director_manual_mission_receipt_lookup.sql` must be applied before manual-trigger handoffs can pass their durable receipt check.
+Branch implementation now includes the separate `director:publish_handoff` capability and audited grant route, mission-specific `/orchestration/publish/handoff` endpoint, manual/scheduled durable trigger-receipt checks, plan fingerprint and KB evidence validation, brand publication/schedule/rate checks, a Redis brand admission lock, and canonical DecisionGate/outbox handoff. Migrations `230_director_manual_mission_receipt_lookup.sql` and `231_director_publish_handoff_audit_event.sql` must be applied before manual-trigger receipt verification and audited grant activation can work.
 
 The grant has not been activated in production. The branch has not been merged or deployed, no production policy/identity was changed, and no post was published. CI and staging verification remain required.
 
@@ -60,12 +60,11 @@ A replay with the same mission/item/idempotency key returns the existing handoff
 
 ## Required implementation sequence
 
-1. Add a narrowly scoped Director publish-handoff capability distinct from `director:swarm`; update token allowlists, route mapping, live registry grant validation, renewal contract, and tests. Do not widen the existing advisory swarm grant.
-2. Add a mission-specific handoff endpoint that verifies the trusted trigger receipt and mission evidence contract. The endpoint must be idempotent and workspace-bound.
-3. Add the durable decision/outbox adapter that binds the DecisionGate decision to the exact action digest and canonical idempotency key.
-4. Route both manual and scheduled mission completions through the same backend handoff. Remove the editorial-draft review checkpoint from this autonomous path; retain it only as an explicitly separate legacy/manual editorial workflow if still needed.
-5. Add end-to-end tests for both trigger modes, forged/missing receipts, cross-workspace/brand mismatches, incomplete KB evidence, duplicate handoff, changed-content replay, brand limits, worker decision absence, and uncertain provider outcomes.
-6. Deploy only after CI and staging dry-run evidence pass. Do not use a real social post as a test.
+1. Implemented on the draft branch: distinct Director publish-handoff capability, route mapping, audited grant endpoint, registry validation, renewal support, and focused tests. Production grant remains inactive.
+2. Implemented on the draft branch: mission-specific handoff endpoint verifies manual/scheduled durable receipts, plan fingerprint, canonical task manifest, KB evidence, and workspace/brand binding.
+3. Implemented on the draft branch: bounded DecisionGate decision and deterministic canonical outbox handoff, with brand lock, daily cap, minimum interval, due-slot, and publication-enable checks.
+4. Remaining: add comprehensive endpoint-level integration tests for both trigger modes, forged/missing receipts, cross-workspace/brand mismatches, incomplete KB evidence, duplicate handoff, changed-content replay, brand limits, worker decision absence, and uncertain provider outcomes.
+5. Deploy only after all CI checks pass, migrations 230/231 are applied in staging, and staging dry-run evidence is reviewed. Do not use a real social post as a test.
 
 ## Explicit non-goals
 
