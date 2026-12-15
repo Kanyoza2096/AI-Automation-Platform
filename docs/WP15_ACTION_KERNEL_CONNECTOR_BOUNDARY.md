@@ -35,6 +35,9 @@ evidence reference, and unexpired certification.
 The connector contract catalog is server-owned configuration. It supplies the
 declared provider, connector version, supported outbound actions and
 per-action risk classification. A caller cannot add capabilities or lower risk.
+Resource-scoped actions also require the connection and certification rows to
+bind the same exact workspace social account and brand; a workspace match alone
+is not sufficient.
 
 For high/critical actions, the kernel passes its own decision ID only after
 DecisionGate has validated and atomically consumed that decision for the exact
