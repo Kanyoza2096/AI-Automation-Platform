@@ -594,6 +594,49 @@ class MultiOrganisationPlatform:
             session_id=session_id,
         )
 
+    def list_cross_tenant_grants(
+        self,
+        *,
+        source_tenant_id: str,
+        source_workspace_id: str,
+        limit: int = 200,
+    ) -> tuple[CrossTenantGrant, ...]:
+        if self._grant_store is not None:
+            try:
+                rows = self._grant_store.list_grants(
+                    source_tenant_id=source_tenant_id,
+                    source_workspace_id=source_workspace_id,
+                    limit=limit,
+                )
+                return tuple(self._grant_from_store(row) for row in rows)
+            except Exception as exc:
+                raise MultiOrganisationError("durable_cross_tenant_grant_list_unavailable") from exc
+        return tuple(
+            item for item in self._grants.values()
+            if item.source_tenant_id == source_tenant_id
+            and item.source_workspace_id == source_workspace_id
+        )[:limit]
+
+    def audit_for_workspace(
+        self, *, workspace_id: str, limit: int = 200
+    ) -> tuple[dict[str, Any], ...]:
+        if self._grant_store is not None:
+            try:
+                return tuple(
+                    self._grant_store.list_audit(
+                        workspace_id=workspace_id,
+                        limit=limit,
+                    )
+                )
+            except Exception as exc:
+                raise MultiOrganisationError("durable_cross_tenant_audit_unavailable") from exc
+        return tuple(
+            item for item in self._audit
+            if item.get("workspace_id") == workspace_id
+            or item.get("source_workspace_id") == workspace_id
+            or item.get("target_workspace_id") == workspace_id
+        )[-limit:]
+
     @property
     def audit(self) -> tuple[dict[str, Any], ...]:
         return tuple(self._audit)
