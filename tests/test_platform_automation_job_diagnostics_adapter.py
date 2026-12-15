@@ -1,6 +1,10 @@
 import asyncio
 
 import pytest
+from types import SimpleNamespace
+
+from services.director.orchestration.contracts import AdapterRegistry
+from services.director.orchestration.workspace_authorization import WorkspaceAuthorizationGate
 
 from services.director.orchestration.automation_job_diagnostics_adapter import (
     AutomationJobDiagnosticsMissionAdapter,
@@ -96,3 +100,36 @@ def test_platform_job_diagnostics_rejects_workspace_scoped_context():
             scope_type="workspace",
             workspace_id="workspace-1",
         )))
+
+
+@pytest.mark.asyncio
+async def test_platform_job_diagnostics_adapter_passes_platform_scope_gate():
+    adapter = AutomationJobDiagnosticsMissionAdapter(job_stats_service=FakeJobStats({"status": "unavailable"}))
+    registry = AdapterRegistry()
+    registry.register(adapter)
+
+    class NoWorkspacePolicy:
+        async def get_workspace_admission_policy_record(self, workspace_id):
+            raise AssertionError("platform authorization must not read workspace policy")
+
+    gate = WorkspaceAuthorizationGate(policy_provider=NoWorkspacePolicy(), adapters=registry)
+    decision = await gate.authorize(
+        boundary="spawn",
+        workspace_id=None,
+        mission_id="platform-mission-1",
+        task_id="platform-task-1",
+        engine_id="automation_job_diagnostics",
+        capability="automation.jobs.diagnose",
+        actor_id="director",
+        mission_snapshot=SimpleNamespace(
+            scope_type="platform",
+            workspace_id=None,
+            task_ids=("platform-task-1",),
+        ),
+    )
+
+    assert adapter.scope_type == "platform"
+    assert decision.allowed is True
+    assert decision.reason == "platform_mission_authority_outside_workspace_policy"
+    assert decision.authority_granted is False
+    assert decision.external_action_authority_granted is False
