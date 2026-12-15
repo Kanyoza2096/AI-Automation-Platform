@@ -11,7 +11,7 @@ MIGRATION = Path(
 def _body() -> str:
     sql = MIGRATION.read_text(encoding="utf-8")
     match = re.search(
-        r"CREATE OR REPLACE FUNCTION public\\.sweep_unrestorable_held_publish_jobs\\(.*?\\n\\$\\$;",
+        r"CREATE OR REPLACE FUNCTION public\.sweep_unrestorable_held_publish_jobs\(.*?\n\$\$;",
         sql,
         re.S,
     )
