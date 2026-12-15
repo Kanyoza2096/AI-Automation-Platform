@@ -604,12 +604,22 @@ class DirectorWorkloadClient:
             # explicit operation and is not performed by scheduled dispatch.
             agents = [item for item in reported_agents if item not in dispatched_agent_ids]
             if not agents:
-                if round_index == 0 and not all(
-                    task in completed_task_ids for task in ordered_tasks
-                ):
-                    raise DirectorWorkloadDispatchError(
-                        "director_workload_assessment_spawned_no_specialists"
-                    )
+                incomplete_tasks = [
+                    task for task in ordered_tasks if task not in completed_task_ids
+                ]
+                if round_index == 0 and incomplete_tasks:
+                    return {
+                        "mission_id": mission,
+                        "assessment": assessments[0],
+                        "follow_up_assessments": [],
+                        "follow_up_rounds": 0,
+                        "worker_waves": [],
+                        "status": "blocked_no_active_specialist",
+                        "stop_reason": "director_workload_assessment_spawned_no_specialists",
+                        "blocked_task_ids": incomplete_tasks,
+                        "external_actions_permitted": False,
+                        "canonical_task_state_changed": False,
+                    }
                 stop_reason = (
                     "already_completed" if round_index == 0
                     else "no_additional_specialists_recommended"
@@ -626,14 +636,29 @@ class DirectorWorkloadClient:
                     )
                 agents_by_task[task_id].append(agent_id)
 
+            incomplete_tasks_without_specialists = [
+                task_id for task_id in ordered_tasks
+                if not agents_by_task[task_id]
+                and task_id not in completed_task_ids
+            ]
+            if round_index == 0 and incomplete_tasks_without_specialists:
+                return {
+                    "mission_id": mission,
+                    "assessment": assessments[0],
+                    "follow_up_assessments": [],
+                    "follow_up_rounds": 0,
+                    "worker_waves": [],
+                    "status": "blocked_no_active_specialist",
+                    "stop_reason": "director_workload_task_without_active_specialist",
+                    "blocked_task_ids": incomplete_tasks_without_specialists,
+                    "external_actions_permitted": False,
+                    "canonical_task_state_changed": False,
+                }
+
             round_wave_start = len(waves)
             for task_id in ordered_tasks:
                 task_agents = agents_by_task[task_id]
                 if not task_agents:
-                    if round_index == 0 and task_id not in completed_task_ids:
-                        raise DirectorWorkloadDispatchError(
-                            "director_workload_task_without_active_specialist"
-                        )
                     continue
                 for offset in range(0, len(task_agents), self.MAX_WAVE_AGENTS):
                     batch = task_agents[offset:offset + self.MAX_WAVE_AGENTS]
