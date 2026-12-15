@@ -460,11 +460,11 @@ def test_canonical_director_app_installs_workload_identity_boundary():
 
 
 def test_publish_handoff_route_requires_its_dedicated_scope():
-    from services.director.workload_identity_api import _required_scope_for_route
+    from services.director.workload_identity_api import _route_policy
 
-    assert _required_scope_for_route("POST", "/missions/mission-a/orchestration/publish/handoff") == "director:publish_handoff"
-    assert _required_scope_for_route("POST", "/missions/mission-a/orchestration/advisory/finalize") == "director:swarm"
-    assert _required_scope_for_route("GET", "/missions/mission-a/orchestration/publish/handoff") is None
+    assert _route_policy("POST", "/missions/mission-a/orchestration/publish/handoff") == "director:publish_handoff"
+    assert _route_policy("POST", "/missions/mission-a/orchestration/advisory/finalize") == "director:swarm"
+    assert _route_policy("GET", "/missions/mission-a/orchestration/publish/handoff") is None
 
 
 def test_advisory_swarm_workload_guard_requires_exact_signed_agent_scope():
