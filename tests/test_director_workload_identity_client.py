@@ -156,41 +156,48 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
 
 
 
-def test_director_workload_dispatch_rejects_empty_assessment_instead_of_success():
+def test_director_workload_dispatch_holds_incomplete_task_without_specialist():
     client = DirectorWorkloadClient(
         origin="https://kdo.example",
         workspace_id="workspace-a",
         agent_id="director-agent-a",
         private_key_b64=_seed_b64(),
     )
+    wave_calls = []
 
     def fake_authorized_post(path, body):
         if path.endswith("/swarm/assess"):
             return {"spawned_agents": [], "agents": {}}
-        raise AssertionError("worker-wave must not run without spawned specialists")
+        if path.endswith("/worker-wave"):
+            wave_calls.append(body)
+            raise AssertionError("worker-wave must not run without active specialists")
+        raise AssertionError(path)
 
     client._authorized_post = fake_authorized_post
-    with pytest.raises(
-        DirectorWorkloadDispatchError,
-        match="spawned_no_specialists",
-    ):
-        client.dispatch_mission(
-            mission_id="mission-a",
-            task_ids=["task-a"],
-            correlation_id="correlation-a",
-            request_id="request-a",
-            task_dependencies={"task-a": []},
-            candidate_assignments=[{
-                "agent_id": "agent-a",
-                "task_id": "task-a",
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
-                "role": "Researcher",
-                "priority": 10,
-                "estimated_tokens": 500,
-            }],
-            complexity_score=0.4,
-        )
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-a"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-a": []},
+        candidate_assignments=[{
+            "agent_id": "agent-a",
+            "task_id": "task-a",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "Researcher",
+            "priority": 10,
+            "estimated_tokens": 500,
+        }],
+        complexity_score=0.4,
+    )
+    assert result["status"] == "blocked_no_active_specialist"
+    assert result["blocked_task_ids"] == ["task-a"]
+    assert result["stop_reason"] == "director_workload_assessment_spawned_no_specialists"
+    assert result["worker_waves"] == []
+    assert wave_calls == []
+    assert result["external_actions_permitted"] is False
+    assert result["canonical_task_state_changed"] is False
 
 @pytest.mark.parametrize(
     ("detail", "safe_code"),
@@ -1631,3 +1638,51 @@ def test_director_workload_dispatch_never_replays_an_uncertain_agent():
     assert assessment_count == 1
     assert result["stop_reason"] == "uncertain_worker_wave_requires_reconciliation"
     assert not any(path.endswith("/advisory/finalize") for path, _ in calls)
+
+ 
+ 
+def test_director_workload_dispatch_preflights_all_tasks_before_any_wave():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    wave_calls = []
+
+    def fake_authorized_post(path, body):
+        if path.endswith("/swarm/assess"):
+            return {
+                "spawned_agents": ["agent-task-a"],
+                "agents": {
+                    "agent-task-a": {"task_id": "task-a", "status": "spawned"},
+                },
+            }
+        if path.endswith("/worker-wave"):
+            wave_calls.append(body)
+            return {"status": "completed"}
+        raise AssertionError(path)
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-a", "task-b"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-a": [], "task-b": ["task-a"]},
+        candidate_assignments=[{
+            "agent_id": "agent-task-a",
+            "task_id": "task-a",
+            "engine_id": "knowledge_base",
+            "capability": "knowledge.retrieve_brand_material",
+            "role": "Knowledge retriever",
+            "priority": 10,
+            "estimated_tokens": 500,
+        }],
+        complexity_score=0.4,
+    )
+    assert result["status"] == "blocked_no_active_specialist"
+    assert result["blocked_task_ids"] == ["task-b"]
+    assert result["worker_waves"] == []
+    assert wave_calls == []
+    assert result["canonical_task_state_changed"] is False
