@@ -10,9 +10,35 @@ from services.director.organisational_intelligence import (
     MemoryRecord,
     OrganisationalIntelligenceError,
 )
-from services.director.organisation­al_intelligence_persistence import (
+from services.director.organisational_intelligence_persistence import (
     SupabaseOrganisationalIntelligenceStore,
 )
+from services.director.evidence_verification import (
+    EvidenceRegistry, build_evidence_record, build_verification_record,
+    evidence_hashes_for_refs,
+)
+from tests.verification_support import issue_with_authority_key, trusted_authority
+
+
+def evidence_registry():
+    authority, _, _ = trusted_authority("wp13-persistence-verifier")
+    registry = EvidenceRegistry(verification_authority=authority)
+    for ref in ("evidence:1", "evidence:goal-1"):
+        registry.add_evidence(build_evidence_record(
+            evidence_id=ref, workspace_id="workspace-a", mission_id="mission-a",
+            task_id="task-a", source="test-source", source_type="system",
+            content=f"verified:{ref}", trust_class="authoritative",
+        ))
+        verification = build_verification_record(
+            verification_id=f"verification:{ref}", workspace_id="workspace-a",
+            mission_id="mission-a", task_id="task-a",
+            verifier_id="wp13-persistence-verifier", producer_id="producer",
+            method="independent_review", independent=True, evidence_refs=(ref,),
+            checked_evidence_hashes=evidence_hashes_for_refs((ref,)),
+            result="PASS", reason="independently checked",
+        )
+        registry.add_verification(issue_with_authority_key(authority, verification))
+    return registry
 
 
 class FakeQuery:
@@ -75,7 +101,7 @@ def memory(**overrides):
         "kind": "knowledge",
         "content": "Verified operating constraint",
         "content_hash": "sha256:2f1e6c9b",
-        "evidence_refs": ("evidence:verified-1",),
+        "evidence_refs": ("evidence:1",),
         "verified": True,
         "created_at": "2026-12-15T08:00:00+00:00",
     }
@@ -105,7 +131,7 @@ def goal(**overrides):
 
 def test_memory_survives_store_reconstruction_and_is_idempotent():
     db = FakeDatabase()
-    first_store = SupabaseOrganisationalIntelligenceStore(db)
+    first_store = SupabaseOrganisationalIntelligenceStore(db, evidence_registry=evidence_registry())
     expected = memory()
     first_store.write_memory(expected)
 
@@ -120,7 +146,7 @@ def test_memory_survives_store_reconstruction_and_is_idempotent():
 
 
 def test_memory_read_enforces_tenant_and_workspace_scope():
-    store = SupabaseOrganisationalIntelligenceStore(FakeDatabase())
+    store = SupabaseOrganisationalIntelligenceStore(FakeDatabase(), evidence_registry=evidence_registry())
     expected = memory()
     store.write_memory(expected)
 
