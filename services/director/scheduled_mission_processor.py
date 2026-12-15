@@ -677,9 +677,26 @@ class ScheduledMissionProposalProcessor:
             if (
                 not isinstance(dispatch, Mapping)
                 or not isinstance(worker_waves, list)
-                or (not worker_waves and dispatch_status != "already_completed")
+                or (
+                    not worker_waves
+                    and dispatch_status not in {
+                        "already_completed", "blocked_no_active_specialist"
+                    }
+                )
             ):
                 raise RuntimeError("director_workload_dispatch_receipt_missing_worker_wave")
+            if dispatch_status == "blocked_no_active_specialist":
+                blocked_tasks = dispatch.get("blocked_task_ids") or []
+                log.error(
+                    "Director admitted mission held for specialist reconciliation mission_id=%s blocked_task_count=%d stop_reason=%s; scheduled inbox replay will be acknowledged",
+                    mission,
+                    len(blocked_tasks) if isinstance(blocked_tasks, list) else 0,
+                    str(dispatch.get("stop_reason") or "no_active_specialist")[:80],
+                )
+                # A deterministic capability gap is not a missing proposal or
+                # transient delivery failure. Stop replaying the same inbox
+                # event; preserve mission and worker evidence for reconciliation.
+                return True
             log.info(
                 "Director workload dispatch receipt mission_id=%s status=%s waves=%s follow_up_rounds=%s stop_reason=%s",
                 mission,
