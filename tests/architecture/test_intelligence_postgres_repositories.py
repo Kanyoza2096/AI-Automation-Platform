@@ -424,7 +424,9 @@ def test_receipts_and_replays_are_workspace_scoped():
     # two workspaces without changing the historical fingerprint algorithm.
     shared_receipt = _receipt(correlation_id="shared")
     shared_a = receipts.append(shared_receipt, workspace_id=WS_A)
+    shared_a_duplicate = receipts.append(shared_receipt, workspace_id=WS_A)
     shared_b = receipts.append(shared_receipt, workspace_id=WS_B)
+    assert shared_a.receipt_fingerprint == shared_a_duplicate.receipt_fingerprint
     assert shared_a.receipt_fingerprint == shared_b.receipt_fingerprint
     assert receipts.get_receipt(shared_a.receipt_fingerprint, workspace_id=WS_A) == shared_receipt
     assert receipts.get_receipt(shared_b.receipt_fingerprint, workspace_id=WS_B) == shared_receipt
