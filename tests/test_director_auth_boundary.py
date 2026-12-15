@@ -558,6 +558,21 @@ def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(mo
                     "mission_id": "mission-owned",
                     "objective": "Prepare the scheduled content research",
                     "expected_outcome": "Verified research brief",
+                    "brand_id": "brand-a",
+                    "request_id": "request-a",
+                    "correlation_id": "correlation-a",
+                    "source_job": {
+                        "source_type": "scheduled_automation_job",
+                        "workspace_id": "ws-a",
+                        "brand_id": "brand-a",
+                        "automation_job_id": "automation-job-a",
+                        "scheduler_job_id": "scheduler-job-a",
+                        "automation_job_idempotency_key": "brand-a-slot-a",
+                        "idempotency_key": "scheduled-content:brand-a-slot-a",
+                        "request_id": "request-a",
+                        "correlation_id": "correlation-a",
+                        "request_fingerprint": "b" * 64,
+                    },
                     "canonical_task_ids": ["task-canonical"],
                     "execution_started": False,
                     "agents_spawned": False,
@@ -577,6 +592,8 @@ def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(mo
     assert body["workspace_plan_id"] == "wplan-owned"
     assert body["objective"] == "Prepare the scheduled content research"
     assert body["expected_outcome"] == "Verified research brief"
+    assert body["source_job"]["automation_job_id"] == "automation-job-a"
+    assert body["source_job"]["idempotency_key"] == "scheduled-content:brand-a-slot-a"
     assert body["task_ids"] == ["task-canonical"]
     assert body["execution_authority_granted"] is False
     assert body["external_action_authority_granted"] is False
