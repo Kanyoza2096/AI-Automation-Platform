@@ -1589,7 +1589,13 @@ def test_default_registry_requires_explicit_workspace_brand_verifier():
         meta_engine=FakeMetaEngine(),
     )
     descriptions = {item["engine_id"]: item for item in registry.describe()}
-    assert set(descriptions) == {"content_intelligence", "content_drafting", "condition_engine", "meta_engine"}
+    assert set(descriptions) == {
+        "content_intelligence", "content_drafting", "condition_engine",
+        "knowledge_base", "meta_engine",
+    }
+    assert descriptions["knowledge_base"]["scope_type"] == "workspace"
+    assert descriptions["knowledge_base"]["authority"] == "none"
+    assert "knowledge.retrieve_brand_material" in descriptions["knowledge_base"]["capabilities"]
     assert "platform.health.snapshot" in descriptions["meta_engine"]["capabilities"]
     assert "calculate_brand_health" in descriptions["condition_engine"]["capabilities"]
     assert descriptions["condition_engine"]["authority"] == "none"

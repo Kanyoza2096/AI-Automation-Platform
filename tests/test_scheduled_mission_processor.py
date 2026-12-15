@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 import hashlib
+import json
 
 import pytest
 
@@ -41,10 +42,10 @@ def _brand():
 
 def _adapters():
     return [{
-        "engine_id": "content_intelligence",
+        "engine_id": "knowledge_base",
         "scope_type": "workspace",
         "authority": "none",
-        "capabilities": ["research.analyze"],
+        "capabilities": ["knowledge.retrieve_brand_material"],
     }]
 
 
@@ -58,8 +59,8 @@ def _plan(**overrides):
                 "step_id": "research",
                 "title": "Gather supporting evidence",
                 "objective": "Collect evidence relevant to the scheduled objective.",
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
                 "sector": "research",
                 "depends_on": [],
                 "acceptance_criteria": ["Sources are relevant", "Limitations are recorded"],
@@ -70,8 +71,8 @@ def _plan(**overrides):
                 "step_id": "synthesis",
                 "title": "Review the findings",
                 "objective": "Summarise findings and identify gaps.",
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
                 "sector": "research",
                 "depends_on": ["research"],
                 "acceptance_criteria": ["Findings are compared", "Evidence gaps are identified"],
@@ -122,8 +123,8 @@ def test_plan_validator_creates_deterministic_workspace_scoped_proposal_tasks():
     assert tasks[0]["brand_id"] == "brand-a"
     assert tasks[0]["scope_type"] == "workspace"
     assert tasks[0]["allowed_specialists"] == [{
-        "engine_id": "content_intelligence",
-        "capability": "research.analyze",
+        "engine_id": "knowledge_base",
+        "capability": "knowledge.retrieve_brand_material",
     }]
     assert tasks[1]["depends_on"] == [tasks[0]["task_id"]]
     assert summary["task_count"] == 2
@@ -164,6 +165,7 @@ def test_plan_validator_projects_workspace_brand_context_into_text_draft_task():
         "capability": "content.draft_text",
     }]
     assert draft["inputs_preview"] == {
+        "brand_id": "brand-a",
         "topic": "Write one Facebook caption about the approved topic.",
         "brief": "Write one Facebook caption about the approved topic.",
         "brand_name": "Brand A",
@@ -205,6 +207,100 @@ def test_plan_validator_rejects_capabilities_outside_registered_workspace_adapte
         _validate_plan(
             invalid, request=_request(), brand=_brand(),
             workspace_adapters=_adapters(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_scheduled_planner_does_not_expose_internet_research_specialist():
+    class FakeGateway:
+        def __init__(self):
+            self.prompt = ""
+
+        async def complete_async_structured(self, prompt, **_kwargs):
+            self.prompt = prompt
+            return SimpleNamespace(
+                ok=True,
+                data=_plan(),
+                provider="test-provider",
+                model="test-model",
+                request_id="test-request",
+            )
+
+    gateway = FakeGateway()
+    processor = object.__new__(ScheduledMissionProposalProcessor)
+    processor.gateway = gateway
+    adapters = [
+        *_adapters(),
+        {
+            "engine_id": "content_intelligence",
+            "scope_type": "workspace",
+            "authority": "none",
+            "capabilities": ["research.analyze"],
+        },
+        {
+            "engine_id": "content_drafting",
+            "scope_type": "workspace",
+            "authority": "none",
+            "capabilities": ["content.draft_text"],
+        },
+    ]
+    with pytest.raises(
+        ScheduledProposalValidationError,
+        match="content_draft_task_required",
+    ):
+        await processor._create_plan(
+            request=_request(),
+            brand=_brand(),
+            workspace_adapters=adapters,
+        )
+    prompt_payload = json.loads(gateway.prompt.split("INPUT JSON:\n", 1)[1])
+    registered = prompt_payload["registered_workspace_advisory_adapters"]
+    assert all(item["engine_id"] != "content_intelligence" for item in registered)
+    assert all("research.analyze" not in item["capabilities"] for item in registered)
+    assert any(item["engine_id"] == "knowledge_base" for item in registered)
+
+
+def test_plan_validator_rejects_internet_research_even_if_registered():
+    invalid = _plan()
+    invalid["tasks"][0]["engine_id"] = "content_intelligence"
+    invalid["tasks"][0]["capability"] = "research.analyze"
+    adapters = [
+        *_adapters(),
+        {
+            "engine_id": "content_intelligence",
+            "scope_type": "workspace",
+            "authority": "none",
+            "capabilities": ["research.analyze"],
+        },
+    ]
+    with pytest.raises(
+        ScheduledProposalValidationError,
+        match="internet_research_forbidden",
+    ):
+        _validate_plan(
+            invalid, request=_request(), brand=_brand(),
+            workspace_adapters=adapters,
+        )
+
+
+def test_plan_validator_requires_brand_knowledge_retrieval():
+    invalid = _plan()
+    for task in invalid["tasks"]:
+        task["engine_id"] = "content_drafting"
+        task["capability"] = "content.draft_text"
+    adapters = [{
+        "engine_id": "content_drafting",
+        "scope_type": "workspace",
+        "authority": "none",
+        "capabilities": ["content.draft_text"],
+    }]
+    with pytest.raises(
+        ScheduledProposalValidationError,
+        match="brand_knowledge_task_required",
+    ):
+        _validate_plan(
+            invalid, request=_request(), brand=_brand(),
+            workspace_adapters=adapters,
         )
 
 
@@ -356,8 +452,8 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
                 "step_id": "research",
                 "title": "Gather relevant evidence",
                 "objective": "Gather evidence relevant to the scheduled objective.",
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
                 "sector": "research",
                 "depends_on": [],
                 "acceptance_criteria": ["Sources are relevant"],
@@ -385,8 +481,8 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
         "assignments": [
             {
                 "task_id": research_id,
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
                 "role": "Evidence researcher",
                 "priority": 10,
                 "estimated_tokens": 1000,
@@ -421,8 +517,8 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
         def describe(self):
             return [
                 {
-                    "engine_id": "content_intelligence",
-                    "capabilities": ["research.analyze"],
+                    "engine_id": "knowledge_base",
+                    "capabilities": ["knowledge.retrieve_brand_material"],
                     "scope_type": "workspace",
                     "authority": "none",
                 },
@@ -442,7 +538,7 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
 
         def get(self, engine_id):
             capabilities = {
-                "content_intelligence": {"research.analyze"},
+                "knowledge_base": {"knowledge.retrieve_brand_material"},
                 "condition_engine": {"calculate_brand_health"},
             }
             return SimpleNamespace(capabilities=capabilities[engine_id])
@@ -508,7 +604,7 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
                             "max_estimated_tokens": 12000,
                             "max_tasks": 5,
                             "allowed_specialists": [
-                                {"engine_id": "content_intelligence", "capability": "research.analyze"},
+                                {"engine_id": "knowledge_base", "capability": "knowledge.retrieve_brand_material"},
                                 {"engine_id": "condition_engine", "capability": "calculate_brand_health"},
                             ],
                         },

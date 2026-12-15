@@ -1,0 +1,292 @@
+"""Workspace- and brand-scoped Knowledge Base retrieval for Director missions.
+
+This adapter is deliberately offline: it never calls internet research providers.
+It selects a topic from the exact brand's KDO Knowledge Base and returns bounded
+source excerpts for dependent drafting specialists.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
+
+from domain.content.topic_selector import TopicSelector, UNCONFIGURED_CATEGORY
+from repositories.knowledge_repository import KnowledgeRepository
+from services.knowledge_base import KnowledgeBase
+
+from .contracts import EngineContribution, MissionTaskContext
+
+
+def _is_new_nature_brand(brand: Any) -> bool:
+    try:
+        from services.new_nature_scripture_context import (
+            is_new_nature_bible_teaching_brand,
+        )
+        return bool(is_new_nature_bible_teaching_brand(brand))
+    except Exception:
+        return False
+
+
+class BrandKnowledgeBaseMissionAdapter:
+    engine_id = "knowledge_base"
+    scope_type = "workspace"
+    capabilities = frozenset({"knowledge.retrieve_brand_material"})
+    max_concurrency = 2
+    timeout_seconds = 45.0
+
+    def __init__(self, repository_client: Any = None) -> None:
+        self._repository_client = repository_client
+
+    async def invoke(self, context: MissionTaskContext) -> EngineContribution:
+        if context.scope_type != "workspace" or not str(context.workspace_id or "").strip():
+            raise ValueError("brand_knowledge_requires_workspace_scope")
+        if context.capability != "knowledge.retrieve_brand_material":
+            raise ValueError("brand_knowledge_capability_mismatch")
+
+        started = datetime.now(timezone.utc)
+        brand_id = str(context.inputs.get("brand_id") or "").strip()
+        if not brand_id:
+            raise ValueError("brand_knowledge_brand_id_required")
+        workspace_id = str(context.workspace_id).strip()
+        if workspace_id.lower() in {"default", "unbound", "platform"}:
+            raise ValueError("brand_knowledge_active_workspace_required")
+        if self._repository_client is None:
+            raise RuntimeError("brand_knowledge_repository_unavailable")
+
+        # Resolve the brand inside the already-authorized workspace. The
+        # model-generated objective cannot choose or widen this identity.
+        response = await asyncio.to_thread(
+            lambda: self._repository_client.table("brands")
+            .select("id,workspace_id,name,slug,style_category")
+            .eq("id", brand_id)
+            .eq("workspace_id", workspace_id)
+            .limit(1)
+            .execute()
+        )
+        rows = list(getattr(response, "data", None) or [])
+        if not rows:
+            raise ValueError("brand_knowledge_brand_not_found_in_workspace")
+        brand_row = rows[0]
+        brand = SimpleNamespace(
+            id=brand_id,
+            workspace_id=workspace_id,
+            name=str(brand_row.get("name") or "")[:200],
+            slug=str(brand_row.get("slug") or ""),
+            style_category=str(brand_row.get("style_category") or ""),
+        )
+
+        repository = KnowledgeRepository(supabase_client=self._repository_client)
+        selector = await asyncio.to_thread(
+            TopicSelector,
+            brand=brand,
+            knowledge_repo=repository,
+            knowledge_base_only=True,
+        )
+        topic, category = selector.pick()
+        if category == UNCONFIGURED_CATEGORY:
+            return EngineContribution(
+                engine_id=self.engine_id,
+                capability=context.capability,
+                task_id=context.task_id,
+                mission_id=context.mission_id,
+                workspace_id=workspace_id,
+                status="unavailable",
+                summary="No topic is available in this brand's Knowledge Base; drafting is held.",
+                limitations=["The brand-scoped Knowledge Base contains no eligible topic source."],
+                source_metadata={
+                    "source": "kdo_brand_knowledge_base",
+                    "brand_id": brand_id,
+                    "knowledge_base_only": True,
+                    "internet_research_used": False,
+                },
+                correlation_id=context.correlation_id,
+                started_at=started,
+                finished_at=datetime.now(timezone.utc),
+                authority="none",
+                side_effect_class="read_only",
+            )
+
+        knowledge_base = KnowledgeBase(
+            brand_id=brand_id,
+            workspace_id=workspace_id,
+            repository=repository,
+        )
+        try:
+            if _is_new_nature_brand(brand):
+                # New Nature's 31k+ verse corpus has an exact-reference lookup;
+                # use it instead of hydrating the entire corpus into TF-IDF.
+                from services.new_nature_scripture_context import (
+                    is_lightweight_web_scripture_passage,
+                )
+                from services.scripture_passage_evidence import (
+                    normalize_scripture_reference,
+                    scripture_reference_from_topic,
+                    scripture_verse_references,
+                )
+                passage_reference = scripture_reference_from_topic(topic)
+                verse_references = scripture_verse_references(passage_reference or "")
+                if not passage_reference or not verse_references:
+                    raise ValueError("new_nature_kb_topic_reference_invalid")
+                entries = await knowledge_base.find_scripture_entries_by_references(
+                    [passage_reference, *verse_references]
+                )
+                expected = {
+                    normalize_scripture_reference(reference)
+                    for reference in verse_references
+                }
+                eligible_entries = [
+                    entry for entry in entries
+                    if is_lightweight_web_scripture_passage(
+                        entry,
+                        workspace_id=workspace_id,
+                        brand_id=brand_id,
+                    )
+                ]
+                available = {
+                    normalize_scripture_reference(
+                        (getattr(entry, "metadata", None) or {}).get("scripture_reference")
+                    )
+                    for entry in eligible_entries
+                }
+                if not expected.issubset(available):
+                    eligible_entries = []
+                eligible = [(entry, 1.0) for entry in eligible_entries]
+            else:
+                await knowledge_base.initialize()
+                matches = await knowledge_base.search(
+                    topic,
+                    top_k=4,
+                    exclude_retrieval_excluded=True,
+                )
+                eligible = [
+                    (entry, score)
+                    for entry, score in matches
+                    if str(getattr(entry, "brand_id", "") or "") == brand_id
+                    and str(getattr(entry, "workspace_id", "") or "") == workspace_id
+                    and str(getattr(entry, "content", "") or "").strip()
+                ]
+        except Exception:
+            return EngineContribution(
+                engine_id=self.engine_id,
+                capability=context.capability,
+                task_id=context.task_id,
+                mission_id=context.mission_id,
+                workspace_id=workspace_id,
+                status="unavailable",
+                summary="The brand Knowledge Base could not be read; drafting is held.",
+                limitations=["Knowledge Base retrieval failed; no external research fallback is permitted."],
+                source_metadata={
+                    "source": "kdo_brand_knowledge_base",
+                    "brand_id": brand_id,
+                    "knowledge_base_only": True,
+                    "internet_research_used": False,
+                },
+                correlation_id=context.correlation_id,
+                started_at=started,
+                finished_at=datetime.now(timezone.utc),
+                authority="none",
+                side_effect_class="read_only",
+            )
+        if not eligible and not _is_new_nature_brand(brand):
+            # TopicSelector derives candidates from KB titles/themes. If a
+            # legacy entry's title is not repeated in its body, resolve that
+            # exact selected title back to its own scoped KB record rather than
+            # falling back to generic content or an external source.
+            scoped_entries = await asyncio.to_thread(
+                repository.find_by_brand, brand_id, workspace_id
+            )
+            for entry in scoped_entries or []:
+                metadata = getattr(entry, "metadata", None)
+                metadata = metadata if isinstance(metadata, dict) else {}
+                if (
+                    str(getattr(entry, "brand_id", "") or "") != brand_id
+                    or str(getattr(entry, "workspace_id", "") or "") != workspace_id
+                    or metadata.get("retrieval_excluded") is True
+                ):
+                    continue
+                title = str(
+                    metadata.get("title") or getattr(entry, "title", "") or ""
+                ).strip()
+                if (
+                    title.casefold() == topic.casefold()
+                    and str(getattr(entry, "content", "") or "").strip()
+                ):
+                    eligible = [(entry, 1.0)]
+                    break
+        if not eligible:
+            return EngineContribution(
+                engine_id=self.engine_id,
+                capability=context.capability,
+                task_id=context.task_id,
+                mission_id=context.mission_id,
+                workspace_id=workspace_id,
+                status="unavailable",
+                summary="A candidate topic exists, but no matching Knowledge Base material was retrieved; drafting is held.",
+                limitations=["No relevant brand-scoped source excerpts were found."],
+                source_metadata={
+                    "source": "kdo_brand_knowledge_base",
+                    "brand_id": brand_id,
+                    "knowledge_base_only": True,
+                    "internet_research_used": False,
+                },
+                correlation_id=context.correlation_id,
+                started_at=started,
+                finished_at=datetime.now(timezone.utc),
+                authority="none",
+                side_effect_class="read_only",
+            )
+
+        excerpts = []
+        evidence = []
+        for entry, score in eligible:
+            metadata = getattr(entry, "metadata", None)
+            metadata = metadata if isinstance(metadata, dict) else {}
+            title = str(metadata.get("title") or getattr(entry, "title", "") or topic).strip()[:180]
+            excerpt = str(entry.content or "").strip()[:1300]
+            if not excerpt:
+                continue
+            excerpts.append(f"[{title}] {excerpt}")
+            evidence.append({
+                "ref": f"kdo-kb:{entry.id}",
+                "title": title,
+                "source": "kdo_brand_knowledge_base",
+                "score": round(float(score), 4),
+            })
+        if not excerpts:
+            raise RuntimeError("brand_knowledge_retrieval_returned_empty_excerpts")
+
+        summary = (
+            f"KB_TOPIC: {topic}\n"
+            f"KB_CATEGORY: {category}\n"
+            "KB_SOURCE_MATERIAL:\n"
+            + "\n\n".join(excerpts)
+        )[:4000]
+        return EngineContribution(
+            engine_id=self.engine_id,
+            capability=context.capability,
+            task_id=context.task_id,
+            mission_id=context.mission_id,
+            workspace_id=workspace_id,
+            status="completed",
+            summary=summary,
+            findings=[f"Selected topic from the brand Knowledge Base: {topic}"],
+            evidence=evidence[:4],
+            limitations=[
+                "Source material is internal brand Knowledge Base content; it is not independently verified."
+            ],
+            confidence=max(0.0, min(1.0, float(eligible[0][1]))),
+            source_metadata={
+                "source": "kdo_brand_knowledge_base",
+                "brand_id": brand_id,
+                "category": category,
+                "entries_retrieved": len(evidence),
+                "knowledge_base_only": True,
+                "internet_research_used": False,
+            },
+            correlation_id=context.correlation_id,
+            started_at=started,
+            finished_at=datetime.now(timezone.utc),
+            authority="none",
+            side_effect_class="read_only",
+        )

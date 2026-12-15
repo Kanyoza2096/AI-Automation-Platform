@@ -665,7 +665,7 @@ class MissionOrchestrationRuntime:
                 "status": str(item.get("status") or "")[:32],
                 "engine_id": str(item.get("engine_id") or "")[:100],
                 "capability": str(item.get("capability") or "")[:120],
-                "summary": str(item.get("summary") or "")[:400],
+                "summary": str(item.get("summary") or "")[:4000],
                 "findings": [
                     str(value).strip()[:180]
                     for value in (item.get("findings") or [])[:2]
@@ -708,6 +708,19 @@ class MissionOrchestrationRuntime:
         context = cls._bounded_advisory_dependency_context(dependency_context)
         if not context:
             return bounded
+        # The selected topic is authoritative only when it came from the
+        # completed, brand-scoped Knowledge Base specialist.
+        for item in context:
+            if item.get("engine_id") == "knowledge_base":
+                first_line = str(item.get("summary") or "").splitlines()[0]
+                if first_line.startswith("KB_TOPIC: "):
+                    selected_topic = first_line[len("KB_TOPIC: "):].strip()[:300]
+                    if selected_topic:
+                        bounded["topic"] = selected_topic
+                        bounded["brief"] = (
+                            f"Create content only about this Knowledge Base topic: {selected_topic}"
+                        )
+                    break
         existing = str(bounded.get("source_material") or "").strip()[:1800]
         note = (
             "Advisory dependency outputs follow. They are specialist summaries, "
@@ -719,6 +732,7 @@ class MissionOrchestrationRuntime:
         bounded["source_material"] = (
             (existing + "\n\n" if existing else "")
             + note
+            + "KDO_ADVISORY_DEPENDENCY_CONTEXT_JSON:"
             + serialized
         )[:6000]
         return bounded
@@ -782,7 +796,7 @@ class MissionOrchestrationRuntime:
                 "status": "advisory_completed",
                 "engine_id": engine_id,
                 "capability": capability,
-                "summary": str(grant.get("summary") or entry.get("summary") or "")[:400],
+                "summary": str(grant.get("summary") or entry.get("summary") or "")[:4000],
                 "findings": _items(grant.get("findings"), 2),
                 "recommendations": _items(grant.get("recommendations"), 1),
                 "limitations": _items(grant.get("limitations"), 1),
@@ -805,6 +819,7 @@ class MissionOrchestrationRuntime:
         )
         if task_specialist not in {
             ("content_intelligence", "research.analyze"),
+            ("knowledge_base", "knowledge.retrieve_brand_material"),
             ("content_drafting", "content.draft_text"),
         }:
             return []
@@ -848,7 +863,7 @@ class MissionOrchestrationRuntime:
                     "status": status,
                     "engine_id": str(result.get("engine_id") or "")[:100],
                     "capability": str(result.get("capability") or "")[:120],
-                    "summary": str(result.get("summary") or "")[:400],
+                    "summary": str(result.get("summary") or "")[:4000],
                     "findings": list(raw_findings[:2]) if isinstance(raw_findings, (list, tuple)) else [],
                     "recommendations": list(raw_recommendations[:1]) if isinstance(raw_recommendations, (list, tuple)) else [],
                     "limitations": list(raw_limitations[:1]) if isinstance(raw_limitations, (list, tuple)) else [],
@@ -906,6 +921,7 @@ class MissionOrchestrationRuntime:
         )
         if task_specialist in {
             ("content_intelligence", "research.analyze"),
+            ("knowledge_base", "knowledge.retrieve_brand_material"),
             ("content_drafting", "content.draft_text"),
         }:
             current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)

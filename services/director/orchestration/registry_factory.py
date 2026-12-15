@@ -5,6 +5,7 @@ from typing import Any
 
 from .contracts import AdapterRegistry
 from .native_adapters import ContentIntelligenceMissionAdapter
+from .knowledge_base_adapter import BrandKnowledgeBaseMissionAdapter
 from .content_drafting_adapter import TextOnlyContentDraftingMissionAdapter
 from .condition_engine_adapter import ConditionEngineMissionAdapter
 from .meta_engine_adapter import MetaEngineMissionAdapter
@@ -69,6 +70,9 @@ def build_default_adapter_registry(
     registry = AdapterRegistry()
     adapters = (
         ContentIntelligenceMissionAdapter(),
+        BrandKnowledgeBaseMissionAdapter(
+            repository_client=getattr(director_store, "supabase", None)
+        ),
         TextOnlyContentDraftingMissionAdapter(),
         MetaEngineMissionAdapter(meta_engine),
         ConditionEngineMissionAdapter(
