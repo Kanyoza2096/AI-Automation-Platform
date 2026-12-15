@@ -581,6 +581,109 @@ def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(mo
     assert body["external_action_authority_granted"] is False
 
 
+def test_scheduled_proposal_detail_projects_exact_persisted_mission_plan(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+    import services.director.orchestration.store as mission_store_module
+
+    class ProposalQuery:
+        def __init__(self):
+            self.filters = []
+
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+
+        def limit(self, value):
+            assert value == 1
+            return self
+
+        def execute(self):
+            assert self.filters == [
+                ("workspace_id", "ws-a"), ("proposal_id", "proposal-a")
+            ]
+            return SimpleNamespace(data=[{
+                "proposal_id": "proposal-a",
+                "request_id": "request-a",
+                "brand_id": "brand-a",
+                "status": "admitted",
+                "payload": {"mission_id": "mission-a"},
+            }])
+
+    class FakeSupabase:
+        def table(self, name):
+            assert name == "director_scheduled_mission_proposals"
+            return ProposalQuery()
+
+    class FakeMissionStore:
+        def __init__(self, _director_store):
+            pass
+
+        async def get_mission(self, *, mission_id, scope_type, workspace_id):
+            assert (mission_id, scope_type, workspace_id) == (
+                "mission-a", "workspace", "ws-a"
+            )
+            return {
+                "mission_id": "mission-a",
+                "scope_type": "workspace",
+                "workspace_id": "ws-a",
+                "workspace_plan_id": "wplan-a",
+                "plan_id": None,
+                "task_ids": ["task-a"],
+            }
+
+        async def get_workspace_mission_plan(self, *, workspace_id, plan_id):
+            assert (workspace_id, plan_id) == ("ws-a", "wplan-a")
+            return {
+                "workspace_id": "ws-a",
+                "plan_id": "wplan-a",
+                "schema_version": "kdo.director.workspace-mission-plan.v1",
+                "plan_fingerprint": "b" * 64,
+                "objective": "Plan objective",
+                "plan_payload": {
+                    "workspace_id": "ws-a",
+                    "mission_id": "mission-a",
+                    "objective": "Plan objective",
+                    "canonical_task_ids": ["task-a"],
+                    "execution_started": False,
+                    "agents_spawned": False,
+                    "external_actions_authorized": False,
+                },
+            }
+
+    monkeypatch.setattr(mission_store_module, "MissionRuntimeStore", FakeMissionStore)
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    app = create_app(Director(supabase_client=FakeSupabase()))
+
+    @app.middleware("http")
+    async def canonical_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a",
+            principal_id="trusted-user-123",
+            role="viewer",
+            species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).get(
+        "/scheduled-mission-proposals/proposal-a",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mission_plan"]["record_state"] == "workspace_plan_recorded"
+    assert body["mission_plan"]["workspace_plan_id"] == "wplan-a"
+    assert body["proposal"]["payload"]["mission_plan"]["objective"] == "Plan objective"
+    assert body["external_action_authority_granted"] is False
+
+
 def test_native_mission_index_rejects_unsigned_species_service_context(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
     app = _build_director_app(monkeypatch)
