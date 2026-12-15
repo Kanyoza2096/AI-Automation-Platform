@@ -768,8 +768,10 @@ class PostgresAgentRegistryRepository:
                 or set(identity.declared_capabilities) not in (
                     {"director:read", "director:dispatch"},
                     {"director:read", "director:dispatch", "director:swarm"},
+                    {"director:read", "director:dispatch", "director:publish_handoff"},
+                    {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
                 )
-                or len(identity.declared_capabilities) not in (2, 3)
+                or len(identity.declared_capabilities) not in (2, 3, 4)
             ):
                 raise RegistryRecordConflict("Director identity is inactive or outside the least-privilege contract")
 
@@ -985,7 +987,7 @@ class PostgresAgentRegistryRepository:
 
         actor = "machine:" + agent
         creation_reason = "Director workload self-renewal after registered-key possession proof"
-        required_capabilities = {"director:read", "director:dispatch", "director:swarm"}
+        required_capabilities = None  # Set from the fingerprint-verified identity below.
 
         with self._transaction(workspace) as cursor:
             cursor.execute(
@@ -1017,8 +1019,12 @@ class PostgresAgentRegistryRepository:
                 or identity.status != AgentStatus.ACTIVE
                 or identity.agent_class != "director"
                 or identity.identity_fingerprint != identity.fingerprint()
-                or set(identity.declared_capabilities) != required_capabilities
-                or len(identity.declared_capabilities) != 3
+                or set(identity.declared_capabilities) not in (
+                    {"director:read", "director:dispatch", "director:swarm"},
+                    {"director:read", "director:dispatch", "director:publish_handoff"},
+                    {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                )
+                or len(identity.declared_capabilities) not in (3, 4)
             ):
                 raise RegistryRecordConflict(
                     "Director identity is inactive or outside the swarm workload contract"
@@ -1063,6 +1069,7 @@ class PostgresAgentRegistryRepository:
                     ORDER BY capability FOR SHARE""",
                 (workspace, agent),
             )
+            required_capabilities = set(identity.declared_capabilities)
             grants = cursor.fetchall()
             normalized = []
             for capability, effect, scope in grants:
