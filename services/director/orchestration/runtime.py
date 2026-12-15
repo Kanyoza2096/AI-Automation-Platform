@@ -3466,8 +3466,14 @@ class MissionOrchestrationRuntime:
         )
         if current.status in {"completed", "partial", "failed", "cancelled"}:
             return current
-        if current.scope_type != "platform":
-            raise MissionTransitionRejected("advisory_finalization_requires_platform_scope")
+        if current.scope_type == "platform":
+            if workspace_id is not None or current.workspace_id is not None:
+                raise MissionTransitionRejected("advisory_finalization_scope_mismatch")
+        elif current.scope_type == "workspace":
+            if not workspace_id or current.workspace_id != workspace_id:
+                raise MissionTransitionRejected("advisory_finalization_workspace_scope_mismatch")
+        else:
+            raise MissionTransitionRejected("advisory_finalization_scope_invalid")
         state = dict(current.state_snapshot or {})
         agents = dict(state.get("agents") or {})
         if any(
