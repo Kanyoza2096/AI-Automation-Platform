@@ -1566,7 +1566,8 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
         ["agent-writer"],
     ]
     assert result["follow_up_rounds"] == 2
-    assert result["stop_reason"] == "no_additional_specialists_recommended"
+    assert assessment_count == 1
+    assert result["stop_reason"] == "uncertain_worker_wave_requires_reconciliation"
     assert result["status"] == "dispatched"
     assert result["canonical_task_state_changed"] is False
     assert result["external_actions_permitted"] is False
