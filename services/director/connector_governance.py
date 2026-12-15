@@ -48,6 +48,8 @@ def _approval_is_valid(
     if getattr(approval, "revoked_at", None) is not None:
         return False
     expires_at = getattr(approval, "expires_at", None)
+    if expires_at is None and getattr(approval, "decision_gate_verified", False) is True:
+        return True
     if not isinstance(expires_at, datetime) or expires_at.tzinfo is None:
         return False
     return now < expires_at.astimezone(timezone.utc)
@@ -64,6 +66,7 @@ class ConnectorInvocation:
     payload_hash: str
     risk: str = "low"
     approval_ids: tuple[str, ...] = ()
+    decision_action: str = ""
 
     def __post_init__(self) -> None:
         for name in (
@@ -225,6 +228,7 @@ class ConnectorGovernance:
                 invocation.requested_by,
                 invocation.payload_hash,
                 invocation.risk,
+                invocation.decision_action,
                 ",".join(sorted(invocation.approval_ids)),
             )
         )
@@ -327,6 +331,59 @@ class ConnectorGovernance:
         return tuple(self._audit)
 
 
+class DecisionGateConnectorApprovalAuthority:
+    """Per-invocation adapter for an already-consumed Action Kernel decision."""
+
+    def __init__(self, decision_gate: Any, invocation: ConnectorInvocation) -> None:
+        self._gate = decision_gate
+        self._invocation = invocation
+
+    def get(self, approval_id: str) -> Any | None:
+        if approval_id not in self._invocation.approval_ids:
+            return None
+        decision = self._gate.get(str(approval_id), fresh=True)
+        if decision is None or getattr(decision, "approved", False) is not True:
+            return None
+        from core.decision_gate import DecisionSource
+        if getattr(decision, "source", None) is not DecisionSource.DIRECTOR_AUTO:
+            return None
+        metadata = getattr(decision, "metadata", {}) or {}
+        if (
+            metadata.get("revoked") is True
+            or metadata.get("revoked_at")
+            or metadata.get("consumption_key") != self._invocation.invocation_id
+            or metadata.get("consumed_workspace_id") != self._invocation.workspace_id
+            or metadata.get("consumed_action") != self._invocation.decision_action
+            or str(getattr(decision, "workspace_id", "")) != self._invocation.workspace_id
+            or str(getattr(decision, "action_name", "")) != self._invocation.decision_action
+        ):
+            return None
+        binding = metadata.get("decision_binding")
+        approved_by = str(
+            (binding.get("approved_by") if isinstance(binding, Mapping) else "")
+            or metadata.get("approved_by")
+            or ""
+        ).strip()
+        if not approved_by:
+            return None
+        expires_at = metadata.get("expires_at")
+        if expires_at:
+            try:
+                from datetime import datetime
+                expires_at = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                return None
+        return type("DecisionGateApproval", (), {
+            "workspace_id": self._invocation.workspace_id,
+            "scope": "sensitive_action",
+            "subject_id": self._invocation.invocation_id,
+            "approved_by": approved_by,
+            "revoked_at": metadata.get("revoked_at"),
+            "expires_at": expires_at,
+            "decision_gate_verified": True,
+        })()
+
+
 class DatabaseConnectorPolicyResolver:
     """Resolve connector execution policy from the tenant-owned DB registries.
 
@@ -341,12 +398,14 @@ class DatabaseConnectorPolicyResolver:
         *,
         contract_catalog: Mapping[str, ConnectorContract],
         approval_authority: ConnectorApprovalAuthority | None = None,
+        decision_gate: Any | None = None,
     ) -> None:
         if db is None:
             raise ValueError("connector_policy_database_required")
         self._db = db
         self._catalog = dict(contract_catalog)
         self._approval_authority = approval_authority
+        self._decision_gate = decision_gate
 
     @staticmethod
     def _one_row(query: Any) -> dict[str, Any] | None:
@@ -442,8 +501,17 @@ class DatabaseConnectorPolicyResolver:
                 tenant_scoped=spec.tenant_scoped,
                 certified=certified,
             )
+            approval_authority = self._approval_authority
+            if (
+                approval_authority is None
+                and self._decision_gate is not None
+                and invocation.risk in {"high", "critical"}
+            ):
+                approval_authority = DecisionGateConnectorApprovalAuthority(
+                    self._decision_gate, invocation
+                )
             governance = ConnectorGovernance(
-                approval_authority=self._approval_authority
+                approval_authority=approval_authority
             )
             governance.register(contract, connection)
             return governance.authorize(invocation, connection=connection)
@@ -460,4 +528,5 @@ __all__ = [
     "ConnectorGovernanceError",
     "ConnectorInvocation",
     "DatabaseConnectorPolicyResolver",
+    "DecisionGateConnectorApprovalAuthority",
 ]
