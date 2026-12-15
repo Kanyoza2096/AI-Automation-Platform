@@ -1597,7 +1597,7 @@ def create_app(director: Director, *, redis_client=None):
                 or manual_receipt.get("idempotency_key") != "manual-content:" + str(plan.get("request_id") or "")
                 or not re.fullmatch(r"[0-9a-f]{64}", str(manual_receipt.get("request_fingerprint") or ""))):
                 raise HTTPException(409, "Manual trigger provenance is not bound to this mission")
-            supabase = getattr(runtime.store, "supabase", None)
+            supabase = getattr(getattr(runtime.store, "_store", None), "supabase", None)
             if supabase is None:
                 raise HTTPException(503, "Manual trigger receipt storage is unavailable")
             try:
@@ -1704,7 +1704,7 @@ def create_app(director: Director, *, redis_client=None):
         if not brand_id or not platform:
             raise HTTPException(409, "Mission plan has no valid brand/platform binding")
 
-        supabase = getattr(runtime.store, "supabase", None)
+        supabase = getattr(getattr(runtime.store, "_store", None), "supabase", None)
         if supabase is None:
             raise HTTPException(503, "Brand policy storage is unavailable")
         try:
