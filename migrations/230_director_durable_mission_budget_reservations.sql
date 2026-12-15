@@ -81,7 +81,7 @@ BEGIN
 
     SELECT COALESCE(SUM(estimated_tokens), 0) INTO v_reserved
       FROM public.director_workspace_mission_budget_reservations
-     WHERE workspace_id = p_workspace_id AND status = 'reserved';
+     WHERE workspace_id = p_workspace_id AND status IN ('reserved', 'uncertain');
     IF v_reserved + p_estimated_tokens > v_limit THEN
         RETURN jsonb_build_object('reserved', false, 'error', 'director_mission_budget_capacity_exceeded');
     END IF;
