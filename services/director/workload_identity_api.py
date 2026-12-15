@@ -429,6 +429,10 @@ def _route_policy(method: str, path: str) -> str | None:
         r"/missions/[^/]{1,128}/orchestration/worker-wave", path
     ):
         return "director:swarm"
+    if method == "POST" and re.fullmatch(
+        r"/missions/[^/]{1,128}/orchestration/advisory/finalize", path
+    ):
+        return "director:swarm"
     if method == "POST" and re.fullmatch(r"/strategic-plans/[^/]{1,128}/stage", path):
         return "director:dispatch"
     return None

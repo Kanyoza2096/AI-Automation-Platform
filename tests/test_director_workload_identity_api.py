@@ -71,6 +71,7 @@ def test_workload_json_object_normalization(value, expected):
         ("POST", "/strategic-plans/plan-123/stage", "director:dispatch"),
         ("POST", "/missions/mission-1/orchestration/swarm/assess", "director:swarm"),
         ("POST", "/missions/mission-1/orchestration/worker-wave", "director:swarm"),
+        ("POST", "/missions/mission-1/orchestration/advisory/finalize", "director:swarm"),
     ],
 )
 def test_workload_route_allowlist(method, path, expected):
@@ -101,6 +102,8 @@ def test_normalize_mounted_workload_route_path(path, root_path, expected):
         ("POST", "/missions/mission-1/complete"),
         ("POST", "/agents/agent-1/execute"),
         ("POST", "/missions/mission-1/orchestration/swarm/spawn"),
+        ("POST", "/missions/mission-1/orchestration/advisory/finalize/extra"),
+        ("POST", "/missions/mission-1/orchestration/advisory/finalize/approve"),
         ("POST", "/missions/mission-1/orchestration/tasks/task-1/assign"),
         ("POST", "/missions/mission-1/orchestration/tasks/task-1/verify"),
         ("POST", "/missions/mission-1/orchestration/worker-waves/wave-1/reconcile"),
