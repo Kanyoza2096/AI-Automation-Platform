@@ -55,7 +55,8 @@ def _kernel(*, authorizer=None, handler_calls=None):
 
 
 @pytest.mark.asyncio
-async def test_connector_execution_fails_closed_without_authoritative_resolver():
+async def test_connector_execution_fails_closed_without_authoritative_resolver(monkeypatch):
+    monkeypatch.setenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY", "test-key-material-that-is-at-least-32-bytes")
     clear_request_context()
     set_request_context(_context())
     try:
@@ -77,7 +78,8 @@ async def test_connector_execution_fails_closed_without_authoritative_resolver()
 
 
 @pytest.mark.asyncio
-async def test_connector_boundary_uses_authenticated_requester_and_contract_risk():
+async def test_connector_boundary_uses_authenticated_requester_and_contract_risk(monkeypatch):
+    monkeypatch.setenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY", "test-key-material-that-is-at-least-32-bytes")
     clear_request_context()
     set_request_context(_context())
     try:
@@ -124,7 +126,8 @@ async def test_connector_boundary_uses_authenticated_requester_and_contract_risk
 
 
 @pytest.mark.asyncio
-async def test_connector_boundary_rejects_resolver_that_claims_execution_authority():
+async def test_connector_boundary_rejects_resolver_that_claims_execution_authority(monkeypatch):
+    monkeypatch.setenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY", "test-key-material-that-is-at-least-32-bytes")
     clear_request_context()
     set_request_context(_context())
     try:
