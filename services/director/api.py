@@ -1830,8 +1830,8 @@ def create_app(director: Director, *, redis_client=None):
                 container=None, workspace_id=workspace_id, brand_id=brand_id, platform=platform,
                 topic=topic, caption=caption.strip(), source=trigger_source, risk_level="low",
                 decision_id=str(getattr(decision, "decision_id", "")), durable=True,
-                idempotency_key=idempotency_key, automation_job_id=automation_job_id, brand=brand,
-                director_handoff=handoff_evidence,
+                idempotency_key=idempotency_key, correlation_id=str(plan.get("correlation_id") or mission_id),
+                automation_job_id=automation_job_id, brand=brand, director_handoff=handoff_evidence,
             )
         except Exception as exc:
             log.warning("Director autonomous publish handoff failed closed: %s", type(exc).__name__)
