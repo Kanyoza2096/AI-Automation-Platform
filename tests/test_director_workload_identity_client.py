@@ -1479,3 +1479,146 @@ def test_session_manager_next_wakeup_does_not_busy_loop_during_min_interval():
     # wait for the interval instead of polling every second.
     delay = manager.next_wakeup_delay(now=now + 1)
     assert delay >= 30
+
+
+def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_wave():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    assessments = [
+        {
+            "spawned_agents": ["agent-research"],
+            "agents": {
+                "agent-research": {"task_id": "task-a", "status": "spawned"},
+            },
+        },
+        {
+            "spawned_agents": ["agent-writer"],
+            "agents": {
+                "agent-research": {
+                    "task_id": "task-a",
+                    "status": "completed",
+                    "contribution": {"status": "completed"},
+                },
+                "agent-writer": {"task_id": "task-a", "status": "spawned"},
+            },
+        },
+        {
+            "spawned_agents": [],
+            "agents": {
+                "agent-research": {
+                    "task_id": "task-a",
+                    "status": "completed",
+                    "contribution": {"status": "completed"},
+                },
+                "agent-writer": {
+                    "task_id": "task-a",
+                    "status": "completed",
+                    "contribution": {"status": "completed"},
+                },
+            },
+        },
+    ]
+
+    def fake_authorized_post(path, body):
+        calls.append((path, dict(body)))
+        if path.endswith("/swarm/assess"):
+            return assessments.pop(0)
+        return {"status": "completed", "results": [{"status": "completed"}]}
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-dynamic",
+        task_ids=["task-a"],
+        correlation_id="correlation-dynamic",
+        request_id="request-dynamic",
+        task_dependencies={
+            "task-a": [],
+        },
+        candidate_assignments=[{
+            "agent_id": "agent-research",
+            "task_id": "task-a",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "Researcher",
+            "priority": 10,
+            "estimated_tokens": 500,
+        }],
+        complexity_score=0.5,
+    )
+
+    assess_calls = [
+        body for path, body in calls if path.endswith("/swarm/assess")
+    ]
+    wave_calls = [
+        body for path, body in calls if path.endswith("/worker-wave")
+    ]
+    assert len(assess_calls) == 3
+    assert "candidate_assignments" not in assess_calls[1]
+    assert "candidate_assignments" not in assess_calls[2]
+    assert assess_calls[1]["idempotency_prefix"] != assess_calls[2]["idempotency_prefix"]
+    assert [body["agent_ids"] for body in wave_calls] == [
+        ["agent-research"],
+        ["agent-writer"],
+    ]
+    assert result["follow_up_rounds"] == 2
+    assert result["stop_reason"] == "no_additional_specialists_recommended"
+    assert result["status"] == "dispatched"
+    assert result["canonical_task_state_changed"] is False
+    assert result["external_actions_permitted"] is False
+
+
+def test_director_workload_dispatch_never_replays_an_uncertain_agent():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    assessment_count = 0
+
+    def fake_authorized_post(path, body):
+        nonlocal assessment_count
+        calls.append((path, dict(body)))
+        if path.endswith("/swarm/assess"):
+            assessment_count += 1
+            return {
+                "spawned_agents": ["agent-uncertain"],
+                "agents": {
+                    "agent-uncertain": {
+                        "task_id": "task-a",
+                        "status": "outcome_unknown" if assessment_count > 1 else "spawned",
+                    },
+                },
+            }
+        return {"status": "outcome_unknown", "results": []}
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-uncertain",
+        task_ids=["task-a"],
+        correlation_id="correlation-uncertain",
+        request_id="request-uncertain",
+        task_dependencies={"task-a": []},
+        candidate_assignments=[{
+            "agent_id": "agent-uncertain",
+            "task_id": "task-a",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "Researcher",
+            "priority": 10,
+            "estimated_tokens": 500,
+        }],
+        complexity_score=0.4,
+    )
+
+    wave_calls = [body for path, body in calls if path.endswith("/worker-wave")]
+    assert len(wave_calls) == 1
+    assert wave_calls[0]["agent_ids"] == ["agent-uncertain"]
+    assert assessment_count == 1
+    assert result["stop_reason"] == "uncertain_worker_wave_requires_reconciliation"

@@ -732,7 +732,7 @@ async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monk
 
         def dispatch_mission(self, **kwargs):
             dispatch_calls.append(kwargs)
-            return {"status": "dispatched", "worker_waves": [{"status": "completed"}]}
+            return {"status": "already_completed", "worker_waves": [], "canonical_task_state_changed": False}
 
     monkeypatch.setattr(client_module, "DirectorWorkloadClient", FakeClient)
     monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")

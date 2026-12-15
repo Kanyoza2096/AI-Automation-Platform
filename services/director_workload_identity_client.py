@@ -485,6 +485,8 @@ class DirectorWorkloadClient:
             proof=proof,
         )
 
+    MAX_FOLLOW_UP_ASSESSMENTS = 2
+
     def dispatch_mission(
         self,
         *,
@@ -496,7 +498,13 @@ class DirectorWorkloadClient:
         candidate_assignments: Sequence[Mapping[str, Any]] | None = None,
         complexity_score: float | None = None,
     ) -> dict[str, Any]:
-        """Assess, register and execute advisory specialists in dependency order."""
+        """Assess, execute bounded waves, then let Director reassess actual findings.
+
+        Follow-up assessments receive the durable agent findings through the
+        Director API. Only newly registered agent IDs are dispatched; an agent
+        that was already attempted (including an uncertain outcome) is never
+        submitted to a second worker wave by this client.
+        """
         mission = str(mission_id or "").strip()
         tasks = [str(item).strip() for item in task_ids if str(item).strip()]
         correlation = str(correlation_id or "").strip()
@@ -551,13 +559,25 @@ class DirectorWorkloadClient:
                 if isinstance(complexity_score, bool) or not isinstance(complexity_score, (int, float)) or not 0 <= float(complexity_score) <= 1:
                     raise DirectorWorkloadDispatchError("director_workload_complexity_score_invalid")
                 assess_body["complexity_score"] = float(complexity_score)
+
         assessment = self._authorized_post(
             self._endpoint(f"/missions/{mission}/orchestration/swarm/assess"),
             assess_body,
         )
-        agent_records = assessment.get("agents") or {}
-        completed_task_ids: set[str] = set()
-        if isinstance(agent_records, Mapping):
+        assessments = [assessment]
+        waves: list[dict[str, Any]] = []
+        dispatched_agent_ids: set[str] = set()
+        stop_reason = "follow_up_limit_reached"
+
+        # Initial roster plus at most two model-led follow-up assessments.
+        # The Director endpoint enforces the mission's persisted specialist
+        # allowlist, total-agent/token caps, and the existing advisory boundary.
+        for round_index in range(self.MAX_FOLLOW_UP_ASSESSMENTS + 1):
+            agent_records = assessment.get("agents") or {}
+            if not isinstance(agent_records, Mapping):
+                raise DirectorWorkloadDispatchError("director_workload_agent_receipt_invalid")
+
+            completed_task_ids: set[str] = set()
             for record in agent_records.values():
                 if not isinstance(record, Mapping):
                     continue
@@ -574,68 +594,109 @@ class DirectorWorkloadClient:
                 ):
                     completed_task_ids.add(task_id)
 
-        agents = [
-            str(item).strip()
-            for item in (assessment.get("spawned_agents") or [])
-            if isinstance(item, str) and item.strip()
-        ]
-        if not agents and all(task in completed_task_ids for task in ordered_tasks):
-            return {
-                "mission_id": mission,
-                "assessment": assessment,
-                "worker_waves": [],
-                "status": "already_completed",
-                "external_actions_permitted": False,
-            }
-        if not agents:
-            raise DirectorWorkloadDispatchError("director_workload_assessment_spawned_no_specialists")
+            reported_agents = [
+                str(item).strip()
+                for item in (assessment.get("spawned_agents") or [])
+                if isinstance(item, str) and item.strip()
+            ]
+            # Never replay an agent that has already been submitted to a wave.
+            # This includes uncertain outcomes; reconciliation is a separate,
+            # explicit operation and is not performed by scheduled dispatch.
+            agents = [item for item in reported_agents if item not in dispatched_agent_ids]
+            if not agents:
+                if round_index == 0 and not all(
+                    task in completed_task_ids for task in ordered_tasks
+                ):
+                    raise DirectorWorkloadDispatchError(
+                        "director_workload_assessment_spawned_no_specialists"
+                    )
+                stop_reason = (
+                    "already_completed" if round_index == 0
+                    else "no_additional_specialists_recommended"
+                )
+                break
 
-        agents_by_task: dict[str, list[str]] = {task: [] for task in ordered_tasks}
-        for agent_id in agents:
-            record = agent_records.get(agent_id) if isinstance(agent_records, Mapping) else None
-            task_id = str(record.get("task_id") or "").strip() if isinstance(record, Mapping) else ""
-            if task_id not in agents_by_task:
-                raise DirectorWorkloadDispatchError("director_workload_spawned_agent_task_out_of_scope")
-            agents_by_task[task_id].append(agent_id)
+            agents_by_task: dict[str, list[str]] = {task: [] for task in ordered_tasks}
+            for agent_id in agents:
+                record = agent_records.get(agent_id)
+                task_id = str(record.get("task_id") or "").strip() if isinstance(record, Mapping) else ""
+                if task_id not in agents_by_task:
+                    raise DirectorWorkloadDispatchError(
+                        "director_workload_spawned_agent_task_out_of_scope"
+                    )
+                agents_by_task[task_id].append(agent_id)
 
-        waves = []
-        for task_id in ordered_tasks:
-            task_agents = agents_by_task[task_id]
-            if not task_agents:
-                if task_id in completed_task_ids:
+            round_wave_start = len(waves)
+            for task_id in ordered_tasks:
+                task_agents = agents_by_task[task_id]
+                if not task_agents:
+                    if round_index == 0 and task_id not in completed_task_ids:
+                        raise DirectorWorkloadDispatchError(
+                            "director_workload_task_without_active_specialist"
+                        )
                     continue
-                raise DirectorWorkloadDispatchError(
-                    "director_workload_task_without_active_specialist"
+                for offset in range(0, len(task_agents), self.MAX_WAVE_AGENTS):
+                    batch = task_agents[offset:offset + self.MAX_WAVE_AGENTS]
+                    batch_identity = hashlib.sha256(
+                        f"{task_id}|{'|'.join(batch)}".encode("utf-8")
+                    ).hexdigest()[:12]
+                    wave = self._authorized_post(
+                        self._endpoint(f"/missions/{mission}/orchestration/worker-wave"),
+                        {
+                            "agent_ids": batch,
+                            "idempotency_prefix": (
+                                f"wvw_{digest[:10]}_{round_index}_{batch_identity}"
+                            ),
+                            "correlation_id": correlation[:128],
+                            "timeout_seconds": 120,
+                        },
+                    )
+                    waves.append(wave)
+                    dispatched_agent_ids.update(batch)
+
+            round_waves = waves[round_wave_start:]
+            uncertain_wave = any(
+                str(wave.get("status") or "").lower() in {"needs_reconciliation", "outcome_unknown", "unknown"}
+                or any(
+                    isinstance(item, Mapping)
+                    and str(item.get("status") or "").lower() in {"outcome_unknown", "timeout"}
+                    for item in (wave.get("results") or [])
                 )
-            for offset in range(0, len(task_agents), self.MAX_WAVE_AGENTS):
-                batch = task_agents[offset:offset + self.MAX_WAVE_AGENTS]
-                batch_identity = hashlib.sha256(
-                    f"{task_id}|{'|'.join(batch)}".encode("utf-8")
-                ).hexdigest()[:12]
-                wave = self._authorized_post(
-                    self._endpoint(f"/missions/{mission}/orchestration/worker-wave"),
-                    {
-                        "agent_ids": batch,
-                        "idempotency_prefix": f"wvw_{digest[:10]}_{batch_identity}",
-                        "correlation_id": correlation[:128],
-                        "timeout_seconds": 120,
-                    },
-                )
-                waves.append(wave)
-        if not waves:
-            return {
-                "mission_id": mission,
-                "assessment": assessment,
-                "worker_waves": [],
-                "status": "already_completed",
-                "external_actions_permitted": False,
+                for wave in round_waves
+                if isinstance(wave, Mapping)
+            )
+            if uncertain_wave:
+                stop_reason = "uncertain_worker_wave_requires_reconciliation"
+                break
+
+            if round_index >= self.MAX_FOLLOW_UP_ASSESSMENTS:
+                stop_reason = "follow_up_limit_reached"
+                break
+
+            # Re-enter Director with the durable findings from the just-finished
+            # wave. Omitting candidate_assignments invokes model assessment over
+            # the persisted mission, adapter catalogue and existing agent results.
+            follow_up_body = {
+                "task_ids": ordered_tasks,
+                "idempotency_prefix": f"swf_{digest[:8]}_f{round_index + 1}",
+                "correlation_id": correlation[:128],
             }
+            assessment = self._authorized_post(
+                self._endpoint(f"/missions/{mission}/orchestration/swarm/assess"),
+                follow_up_body,
+            )
+            assessments.append(assessment)
+
         return {
             "mission_id": mission,
-            "assessment": assessment,
+            "assessment": assessments[0],
+            "follow_up_assessments": assessments[1:],
+            "follow_up_rounds": len(assessments) - 1,
             "worker_waves": waves,
-            "status": "dispatched",
+            "status": "dispatched" if waves else "already_completed",
+            "stop_reason": stop_reason,
             "external_actions_permitted": False,
+            "canonical_task_state_changed": False,
         }
 
 
