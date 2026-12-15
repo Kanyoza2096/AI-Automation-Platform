@@ -78,11 +78,31 @@ class TextOnlyContentDraftingMissionAdapter:
         brand_scoped_mission = bool(
             str(context.inputs.get("brand_id") or "").strip()
         )
-        if brand_scoped_mission and (
-            '"engine_id":"knowledge_base"' not in source_material
-            or "KB_TOPIC: " not in source_material
-            or "KB_SOURCE_MATERIAL:" not in source_material
-        ):
+        has_completed_brand_knowledge = False
+        dependency_marker = "KDO_ADVISORY_DEPENDENCY_CONTEXT_JSON:"
+        marker_index = source_material.rfind(dependency_marker)
+        if marker_index >= 0:
+            try:
+                dependency_items = json.loads(
+                    source_material[marker_index + len(dependency_marker):]
+                )
+            except (TypeError, ValueError):
+                dependency_items = []
+            if isinstance(dependency_items, list):
+                has_completed_brand_knowledge = any(
+                    isinstance(item, Mapping)
+                    and item.get("status") == "advisory_completed"
+                    and item.get("engine_id") == "knowledge_base"
+                    and str(item.get("summary") or "").startswith("KB_TOPIC: ")
+                    and "KB_SOURCE_MATERIAL:" in str(item.get("summary") or "")
+                    and any(
+                        isinstance(evidence, Mapping)
+                        and str(evidence.get("ref") or "").startswith("kdo-kb:")
+                        for evidence in (item.get("evidence") or [])
+                    )
+                    for item in dependency_items
+                )
+        if brand_scoped_mission and not has_completed_brand_knowledge:
             return EngineContribution(
                 engine_id=self.engine_id,
                 capability=context.capability,
