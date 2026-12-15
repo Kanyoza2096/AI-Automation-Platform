@@ -1221,6 +1221,120 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(404, "Mission task not found")
         return payload
 
+    @app.get("/platform/incidents")
+    async def list_platform_incident_missions(
+        request: Request,
+        limit: int = 25,
+        offset: int = 0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List durable platform incident investigations for trusted platform operators."""
+        await _require_auth(request, credentials)
+        _require_platform_scope(request)
+        if limit < 1 or limit > 100:
+            raise HTTPException(422, "limit must be between 1 and 100")
+        if offset < 0 or offset > 100_000:
+            raise HTTPException(422, "offset must be between 0 and 100000")
+        runtime = _get_mission_runtime()
+        try:
+            return await runtime.store.list_platform_incident_missions(
+                limit=limit, offset=offset
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            log.warning("Director platform incident index read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Platform incident index is temporarily unavailable") from exc
+
+    @app.get("/platform/incidents/{mission_id}/control")
+    async def get_platform_incident_control(
+        mission_id: str,
+        request: Request,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only projection for one admitted platform incident investigation."""
+        await _require_auth(request, credentials)
+        _require_platform_scope(request)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=None
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            if state.get("mission_type") != "platform_incident_investigation":
+                raise HTTPException(404, "Platform incident investigation not found")
+            incident = state.get("incident") if isinstance(state.get("incident"), dict) else {}
+            events = await runtime.store.list_events(
+                mission_id=mission_id,
+                scope_type="platform",
+                workspace_id=None,
+                limit=limit,
+            )
+            agents = state.get("agents") if isinstance(state.get("agents"), dict) else {}
+            contributions = []
+            for agent_id, raw_agent in agents.items():
+                agent = raw_agent if isinstance(raw_agent, dict) else {}
+                contribution = agent.get("contribution")
+                if not isinstance(contribution, dict):
+                    contribution = {}
+                contributions.append({
+                    "agent_id": str(agent_id)[:128],
+                    "role": str(agent.get("role") or agent.get("engine_id") or "specialist")[:120],
+                    "engine_id": str(agent.get("engine_id") or "")[:100] or None,
+                    "status": str(contribution.get("status") or agent.get("status") or "unknown")[:40],
+                    "summary": str(contribution.get("summary") or "")[:2000],
+                    "findings": contribution.get("findings", [])[:20] if isinstance(contribution.get("findings"), list) else [],
+                    "recommendations": contribution.get("recommendations", [])[:20] if isinstance(contribution.get("recommendations"), list) else [],
+                    "limitations": contribution.get("limitations", [])[:20] if isinstance(contribution.get("limitations"), list) else [],
+                    "confidence": contribution.get("confidence"),
+                    "evidence": contribution.get("evidence", [])[:20] if isinstance(contribution.get("evidence"), list) else [],
+                    "recorded_at": contribution.get("recorded_at"),
+                })
+            decision_event = next((
+                event for event in reversed(events)
+                if event.get("event_type") == "mission.partial"
+                and event.get("actor_type") == "director"
+                and isinstance(event.get("payload"), dict)
+                and isinstance(event["payload"].get("reason"), str)
+            ), None)
+            return {
+                "mission_id": mission_id,
+                "scope_type": "platform",
+                "mission_type": "platform_incident_investigation",
+                "incident": incident,
+                "mission_status": snapshot.status,
+                "mission_phase": snapshot.phase,
+                "mission_version": snapshot.version,
+                "task_ids": state.get("task_ids", [])[:50] if isinstance(state.get("task_ids"), list) else [],
+                "specialists": contributions[:20],
+                "evidence_refs": state.get("evidence_refs", [])[:50] if isinstance(state.get("evidence_refs"), list) else [],
+                "final_advisory_decision": (
+                    decision_event.get("payload", {}).get("reason")
+                    if decision_event else None
+                ),
+                "decision_event": ({
+                    "event_id": decision_event.get("event_id"),
+                    "sequence_number": decision_event.get("sequence_number"),
+                    "created_at": decision_event.get("created_at"),
+                } if decision_event else None),
+                "events": events,
+                "investigation": {
+                    "execution_authority": "none",
+                    "automatic_remediation_allowed": False,
+                },
+                "read_only": True,
+                "execution_authority_granted": False,
+                "automatic_retry_permitted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director platform incident detail read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Platform incident detail is temporarily unavailable") from exc
+
     @app.get("/missions")
     async def list_workspace_missions(
         request: Request,

@@ -718,6 +718,63 @@ class MissionRuntimeStore:
             "next_offset": int(offset) + int(limit) if has_more else None,
         }
 
+    async def list_platform_incident_missions(
+        self, *, limit: int = 25, offset: int = 0
+    ) -> dict[str, Any]:
+        """List platform-scoped incident investigations from their typed mission aggregate."""
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("platform_incident_list_limit_out_of_range")
+        if not 0 <= int(offset) <= 100_000:
+            raise ValueError("platform_incident_list_offset_out_of_range")
+        query = (
+            self._store.supabase.table("director_missions")
+            .select(
+                "mission_id,scope_type,workspace_id,task_ids,status,phase,version,"
+                "created_at,updated_at,state_snapshot"
+            )
+            .eq("scope_type", "platform")
+            .is_("workspace_id", "null")
+            .eq("state_snapshot->>mission_type", "platform_incident_investigation")
+            .order("updated_at", desc=True)
+            .order("mission_id", desc=True)
+            .range(int(offset), int(offset) + int(limit))
+        )
+        response = await self._execute(
+            "list platform incident investigation aggregates",
+            lambda: query.execute(),
+        )
+        rows = [dict(row) for row in (getattr(response, "data", None) or [])]
+        has_more = len(rows) > int(limit)
+        incidents = []
+        for row in rows[:int(limit)]:
+            state = row.get("state_snapshot")
+            if not isinstance(state, Mapping) or state.get("mission_type") != "platform_incident_investigation":
+                continue
+            incident = state.get("incident")
+            incident = incident if isinstance(incident, Mapping) else {}
+            incidents.append({
+                "mission_id": row.get("mission_id"),
+                "incident_id": incident.get("incident_id"),
+                "incident": dict(incident),
+                "status": row.get("status"),
+                "phase": row.get("phase"),
+                "version": row.get("version"),
+                "task_count": len(row.get("task_ids") or []),
+                "created_at": row.get("created_at"),
+                "updated_at": row.get("updated_at"),
+                "execution_authority": "none",
+                "automatic_remediation_allowed": False,
+            })
+        return {
+            "incidents": incidents,
+            "limit": int(limit),
+            "offset": int(offset),
+            "has_more": has_more,
+            "next_offset": int(offset) + int(limit) if has_more else None,
+            "read_only": True,
+            "execution_authority_granted": False,
+        }
+
     async def get_workspace_mission_plan(
         self, *, workspace_id: str, plan_id: str
     ) -> dict[str, Any] | None:
