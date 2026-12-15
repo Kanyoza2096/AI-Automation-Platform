@@ -1,0 +1,391 @@
+{
+  "schema_version": 1,
+  "audit": {
+    "repository": "Kanyoza2096/AI-Automation-Platform",
+    "inspected_commit": "bb210697e3eb8ccad93ef47e700c5b036b2a7c71",
+    "pull_request_base_commit": "dce4e53bc1f0c4d3a520ecf946dd1ffc1095eaf1",
+    "snapshot_note": "The audit snapshot is one commit behind the PR base; the intervening commit touched email-triage files only.",
+    "assessed_on": "2026-12-13",
+    "scope": "Repository source and recorded local/CI evidence only; no staging or production runtime certification.",
+    "source_documents": [
+      "docs/architecture/UNIVERSAL_DIGITAL_ORGANISM_READINESS.md",
+      "docs/architecture/UNIVERSAL_DIGITAL_ORGANISM_TARGET_ARCHITECTURE.md",
+      "docs/architecture/UNIVERSAL_DIGITAL_ORGANISM_ROADMAP.md"
+    ]
+  },
+  "status_definitions": {
+    "VERIFIED IMPLEMENTED": "Complete capability at declared scope, passing acceptance tests, and evidence from the environment required by the claim; runtime claims require current runtime evidence.",
+    "PARTIAL": "Material implementation exists and is evidenced, but required behaviour, boundaries, acceptance tests or operating conditions remain incomplete or failing.",
+    "DESIGN ONLY": "A contract, proposal, architecture or roadmap exists, but no working implementation has been demonstrated.",
+    "MISSING": "The in-scope capability was not found in the inspected repository snapshot; this is not a claim about external systems.",
+    "UNVERIFIED": "Evidence is unavailable, inaccessible, stale or insufficient to determine whether the capability exists or works."
+  },
+  "rollup": {
+    "unit": "area",
+    "rule": "An area is PARTIAL when at least one material sub-capability is implemented but the full area acceptance bar is not met. Sub-capability counts are reported separately.",
+    "expected_counts": {
+      "VERIFIED IMPLEMENTED": 0,
+      "PARTIAL": 10,
+      "DESIGN ONLY": 0,
+      "MISSING": 0,
+      "UNVERIFIED": 0
+    }
+  },
+  "areas": [
+    {
+      "id": "A",
+      "name": "Domain and context understanding",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "B",
+      "name": "Adaptive specialist ecosystem",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "C",
+      "name": "Mission intelligence and planning",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "D",
+      "name": "Governed execution",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "E",
+      "name": "Evidence and verification",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "F",
+      "name": "OODA and learning",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "G",
+      "name": "Resource, model routing and budgets",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "H",
+      "name": "Native integrations and tool contracts",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I",
+      "name": "Truthful observability and command center",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "J",
+      "name": "Security and governance across layers",
+      "status": "PARTIAL"
+    }
+  ],
+  "sub_capabilities": [
+    {
+      "id": "A-01",
+      "area_id": "A",
+      "name": "Generic discovery from arbitrary organisational documents, interviews and connected systems",
+      "status": "MISSING",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/business_discovery.py",
+        "services/vnext_sector_platform_read_model.py"
+      ],
+      "missing_evidence_note": "Existing fact-slot discovery and predefined sector packs do not provide a general multi-source pipeline that builds a validated, provenance-bearing domain model."
+    },
+    {
+      "id": "A-02",
+      "area_id": "A",
+      "name": "Runtime validation, compatibility and activation lifecycle for domain manifests",
+      "status": "MISSING",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/sector_action_contract_registry.py"
+      ],
+      "missing_evidence_note": "Sector declarations are code-registered; a complete schema-validation, compatibility, signing and activation lifecycle was not found."
+    },
+    {
+      "id": "B-01",
+      "area_id": "B",
+      "name": "Universal specialist manifest lifecycle, including sandbox profile and retirement",
+      "status": "MISSING",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/director/orchestration/contracts.py",
+        "services/director/orchestration/registry_factory.py"
+      ],
+      "missing_evidence_note": "Native adapter contracts and identity lifecycle exist, but not the complete universal manifest and lifecycle contract."
+    },
+    {
+      "id": "B-02",
+      "area_id": "B",
+      "name": "Workspace policy authorization on every specialist spawn and execution path",
+      "status": "PARTIAL",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/director/workspace_admission_policy_store.py",
+        "services/director/scheduled_mission_admission.py"
+      ],
+      "missing_evidence_note": "Scheduled/advisory paths enforce allowlists; operator-initiated paths are not uniformly covered."
+    },
+    {
+      "id": "C-01",
+      "area_id": "C",
+      "name": "Deterministic swarm candidate ordering and cap-rationale acceptance",
+      "status": "PARTIAL",
+      "evidence_class": "local_tests_and_github_actions",
+      "evidence_paths": [
+        "services/director/orchestration/swarm_planning.py",
+        "tests/test_director_swarm_planning.py"
+      ],
+      "test_ids": [
+        "tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale",
+        "tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate"
+      ],
+      "missing_evidence_note": "The planner exists, but the two named acceptance tests fail."
+    },
+    {
+      "id": "C-02",
+      "area_id": "C",
+      "name": "Evidence-driven bounded replanning with uncertainty propagation",
+      "status": "MISSING",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/director/planning.py"
+      ],
+      "missing_evidence_note": "Manual plan revision exists; an end-to-end evidence-driven replanning loop satisfying the stated contract was not found."
+    },
+    {
+      "id": "D-01",
+      "area_id": "D",
+      "name": "General compensating rollback for consequential multi-step missions",
+      "status": "MISSING",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/director/orchestration/recovery.py",
+        "services/director/execution_authority.py"
+      ],
+      "missing_evidence_note": "Recovery and reconciliation exist, but a general mission rollback/compensation mechanism was not found."
+    },
+    {
+      "id": "D-02",
+      "area_id": "D",
+      "name": "Staging runtime proof of the integrated execution path",
+      "status": "UNVERIFIED",
+      "evidence_class": "runtime_evidence_unavailable",
+      "evidence_paths": [
+        "tests/reliability/test_wp7_end_to_end_integration.py"
+      ],
+      "missing_evidence_note": "The available integration harness uses local fakes; no staging runtime trace was obtained."
+    },
+    {
+      "id": "E-01",
+      "area_id": "E",
+      "name": "Independent mission-level verifier, distinct from operator attestation",
+      "status": "MISSING",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/director/api.py",
+        "services/autonomous_knowledge_evidence_reviewer.py"
+      ],
+      "missing_evidence_note": "The knowledge reviewer is not an independent mission verifier; mission verification remains operator-attested."
+    },
+    {
+      "id": "E-02",
+      "area_id": "E",
+      "name": "Business outcome verification against an independently sourced KPI",
+      "status": "MISSING",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/outcome_verification.py"
+      ],
+      "missing_evidence_note": "Receipt verification exists; trusted business-outcome verification defaults false."
+    },
+    {
+      "id": "F-01",
+      "area_id": "F",
+      "name": "Durable learning that survives restart and demonstrably influences later planning",
+      "status": "UNVERIFIED",
+      "evidence_class": "runtime_evidence_unavailable",
+      "evidence_paths": [
+        "services/v72_8_business_outcome_closed_loop_learning.py",
+        "services/director/cognition/causality.py"
+      ],
+      "missing_evidence_note": "Advisory learning signals exist; restart persistence and subsequent planning influence were not demonstrated."
+    },
+    {
+      "id": "G-01",
+      "area_id": "G",
+      "name": "Unified adaptive resource controller across workspaces, missions, workers and providers",
+      "status": "MISSING",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/ai_policy.py",
+        "services/v71_6_agent_budgets.py"
+      ],
+      "missing_evidence_note": "Separate budget and routing components exist; the unified lease/accounting/controller contract is not present."
+    },
+    {
+      "id": "H-01",
+      "area_id": "H",
+      "name": "Live provider certification and health evidence for every declared integration",
+      "status": "UNVERIFIED",
+      "evidence_class": "runtime_evidence_unavailable",
+      "evidence_paths": [
+        "services/vnext_connector_fabric_read_model.py",
+        "services/action_kernel.py"
+      ],
+      "missing_evidence_note": "Catalog health/certification is not exposed and live provider checks were not run."
+    },
+    {
+      "id": "I-01",
+      "area_id": "I",
+      "name": "Working command-center UI backed by the inspected repository",
+      "status": "UNVERIFIED",
+      "evidence_class": "repository_scope_and_runtime_evidence_unavailable",
+      "evidence_paths": [
+        "services/v72_2_command_center_read_model.py",
+        "services/vnext_platform_control_plane_read_model.py"
+      ],
+      "missing_evidence_note": "This backend repository contains read models and diagnostics, but no command-center UI evidence."
+    },
+    {
+      "id": "J-01",
+      "area_id": "J",
+      "name": "Independent tenant isolation for the shared specialist registry",
+      "status": "PARTIAL",
+      "evidence_class": "repository_source_review",
+      "evidence_paths": [
+        "services/director/workload_identity_api.py",
+        "services/v71_19_agent_registry_postgres_repository.py",
+        "services/director/orchestration/tenant_boundary.py"
+      ],
+      "missing_evidence_note": "Workspace/RLS controls exist, but a shared registry DSN is not proof of independent tenant isolation."
+    }
+  ],
+  "regressions": [
+    {
+      "id": "REG-001",
+      "test_id": "tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale",
+      "area_id": "C",
+      "status": "FAILING",
+      "owner_team": "Director swarm-planning maintainers",
+      "observed": "Expected deferred_per_task_cap:1 is absent from the planner rationale.",
+      "evidence_runs": [
+        "local planner suite: 33 passed, 2 failed",
+        "GitHub Actions run 49123725183: 2 failed, 75 passed in aggregate acceptance step",
+        "GitHub Actions run 49124260540: same two planner tests failed in WP4-WP15 acceptance step"
+      ]
+    },
+    {
+      "id": "REG-002",
+      "test_id": "tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate",
+      "area_id": "C",
+      "status": "FAILING",
+      "owner_team": "Director swarm-planning maintainers",
+      "observed": "Expected deterministic selection order a1 before a2; planner selected a2.",
+      "evidence_runs": [
+        "local planner suite: 33 passed, 2 failed",
+        "GitHub Actions run 49123725183: 2 failed, 75 passed in aggregate acceptance step",
+        "GitHub Actions run 49124260540: same two planner tests failed in WP4-WP15 acceptance step"
+      ]
+    },
+    {
+      "id": "REG-003",
+      "test_id": "tests/test_autonomous_knowledge_evidence_reviewer.py::test_knowledge_ingestion_uses_lightweight_checks_not_case_management",
+      "area_id": "E",
+      "status": "FAILING",
+      "owner_team": "Knowledge ingestion maintainers",
+      "observed": "Create and bulk-create route expectations for lightweight knowledge checks are not met.",
+      "evidence_runs": [
+        "focused local suite: 161 passed, 3 failed"
+      ]
+    },
+    {
+      "id": "REG-004",
+      "test_id": "tests/test_phase94_command_center_truth.py::test_command_center_critical_source_uses_canonical_system_health_key",
+      "area_id": "I",
+      "status": "FAILING",
+      "owner_team": "Command-center integration maintainers",
+      "observed": "Test cannot read sibling-repository path /workspace/project/gateway/src/routes/commandCenter.js in this backend checkout.",
+      "evidence_runs": [
+        "focused local suite: 161 passed, 3 failed"
+      ]
+    },
+    {
+      "id": "REG-005",
+      "test_id": "tests/test_phase94_command_center_truth.py::test_event_api_wrapper_source_contains_summary_field",
+      "area_id": "I",
+      "status": "FAILING",
+      "owner_team": "Command-center integration maintainers",
+      "observed": "Test cannot read sibling-repository path /workspace/project/kdo19/core/event_api.py in this backend checkout.",
+      "evidence_runs": [
+        "focused local suite: 161 passed, 3 failed"
+      ]
+    }
+  ],
+  "validation_runs": [
+    {
+      "id": "LOCAL-FOCUSED-01",
+      "command": "python -m pytest -q --tb=short [12 focused test files]",
+      "result": "161 passed, 3 failed",
+      "scope": "local repository tests"
+    },
+    {
+      "id": "LOCAL-PLANNER-01",
+      "command": "python -m pytest -q --tb=short tests/test_director_swarm_planning.py tests/test_adaptive_ai_routing.py tests/test_v71_6_agent_budgets.py",
+      "result": "33 passed, 2 failed",
+      "scope": "local repository tests"
+    },
+    {
+      "id": "LOCAL-POSTGRES-01",
+      "command": "python -m pytest -q --tb=short [3 PostgreSQL test files]",
+      "result": "3 skipped",
+      "scope": "local tests; database unavailable"
+    },
+    {
+      "id": "LOCAL-WP7-01",
+      "command": "python -m pytest -q --tb=short tests/reliability/test_wp7_end_to_end_integration.py",
+      "result": "7 passed",
+      "scope": "local fake-backed integration tests; not staging/runtime proof"
+    },
+    {
+      "id": "CI-49120909481",
+      "workflow_run_id": 49120909481,
+      "result": "failure",
+      "failing_step": "WP4-WP15 acceptance scripts (deterministic local fakes)",
+      "detail": "The run metadata does not identify the exact assertion; its subsequent focused suite was skipped.",
+      "scope": "GitHub Actions"
+    },
+    {
+      "id": "CI-49123725183",
+      "workflow_run_id": 49123725183,
+      "result": "failure",
+      "failing_step": "WP4-WP15 acceptance scripts (deterministic local fakes)",
+      "detail": "Job log identified REG-001 and REG-002; step reported 2 failed and 75 passed.",
+      "scope": "GitHub Actions"
+    },
+    {
+      "id": "CI-49124260540",
+      "workflow_run_id": 49124260540,
+      "result": "failure",
+      "baseline_validation": "PASS; 4 validator tests passed",
+      "failing_step": "WP4-WP15 acceptance scripts (deterministic local fakes)",
+      "detail": "The workflow log identifies REG-001 and REG-002 as the two failing planner tests. The focused governance/tenant/worker/Director step was skipped after the aggregate step failed.",
+      "scope": "GitHub Actions"
+    }
+  ],
+  "evidence_policy": {
+    "rules": [
+      "Source presence alone never yields VERIFIED IMPLEMENTED.",
+      "A runtime or production claim requires current evidence from that environment.",
+      "A documented failing test remains a failure and is not relabelled UNVERIFIED.",
+      "MISSING is bounded to the inspected repository snapshot.",
+      "UNVERIFIED means the required evidence was not obtained.",
+      "Area roll-up counts and sub-capability counts are distinct."
+    ]
+  }
+}
