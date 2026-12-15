@@ -499,7 +499,8 @@ class PostgresAgentRegistryRepository:
                 (workspace, agent, actor, why, self._json({"environment": env, "previous_scopes": sorted(base),
                  "granted_scopes": sorted(expanded), "new_scope": "director:swarm",
                  "allowed_routes": ["POST /missions/{mission_id}/orchestration/swarm/assess",
-                                    "POST /missions/{mission_id}/orchestration/worker-wave"],
+                                    "POST /missions/{mission_id}/orchestration/worker-wave",
+                                    "POST /missions/{mission_id}/orchestration/advisory/finalize"],
                  "publishing_authority": False, "unrestricted_execution_authority": False})),
             )
 
