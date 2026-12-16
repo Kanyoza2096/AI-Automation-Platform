@@ -72,8 +72,11 @@ def assertion(**overrides):
     return VerifiedSystemTestingServiceIdentity(**values)
 
 
-def factory(binding=None, identity=None):
-    resolver = Resolver(binding or Binding("tenant-1", "workspace-1"))
+MISSING = object()
+
+
+def factory(binding=MISSING, identity=None):
+    resolver = Resolver(Binding("tenant-1", "workspace-1") if binding is MISSING else binding)
     issuer = Issuer(identity or assertion())
     return CanonicalSystemTestingPrincipalFactory(
         workspace_tenant_resolver=resolver,
@@ -149,6 +152,6 @@ def test_factory_rejects_platform_scope_before_identity_issuance():
 
     import asyncio
     with pytest.raises(ValueError, match="workspace_scope_required"):
-        asyncio.run(subject(context(scope_type="platform")))
+        asyncio.run(subject(context(scope_type="platform", workspace_id=None)))
 
     assert issuer.kwargs is None
