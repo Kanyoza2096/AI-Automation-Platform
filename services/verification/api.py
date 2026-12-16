@@ -15,7 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from services.director.evidence_verification import VerificationRecord
 from .engine import NativeKdoVerificationEngine, VerificationTask
-from .postgres_store import PostgresVerificationRecordStore
 
 
 @dataclass(frozen=True)
@@ -115,6 +114,18 @@ def create_verification_router() -> APIRouter:
             record = await engine.verify_task(
                 task=task, verification_id=body.verification_id
             )
+            if (
+                not isinstance(record, VerificationRecord)
+                or record.workspace_id != workspace_id
+                or record.mission_id != mission_id
+                or record.task_id != task_id
+                or not record.signature.startswith("ed25519:")
+                or record.signer_key_id != record.verifier_id
+                or not record.independent
+                or not record.producer_id
+                or record.producer_id == record.verifier_id
+            ):
+                raise ValueError("verification_engine_returned_untrusted_record")
         except ValueError as exc:
             raise HTTPException(422, "Canonical task could not be verified") from exc
         except Exception as exc:
