@@ -141,6 +141,8 @@ class TextOnlyContentDraftingMissionAdapter:
             "Return only the requested structured draft. This is text drafting only: "
             "do not request or create images, render media, save content history, "
             "create scheduled posts, invoke integrations, or publish.\n\n"
+            "The output topic field must be an exact character-for-character copy of the supplied topic value. " +
+            "Do not paraphrase, shorten, or rename it. " +
             "Draft contract: " + json.dumps(_DRAFT_SCHEMA, separators=(",", ":")) +
             "\nInput: " + json.dumps(prompt_data, ensure_ascii=False, separators=(",", ":"))
         )
@@ -175,13 +177,43 @@ class TextOnlyContentDraftingMissionAdapter:
                 side_effect_class="read_only",
             )
 
-        caption = _bounded(data.get("caption"), 3000, "caption")
-        if caption.endswith("?"):
-            raise ValueError("content_draft_must_not_end_with_question")
-        output_topic = _bounded(data.get("topic"), 300, "output_topic")
-        if brand_scoped_mission and output_topic.casefold() != topic.casefold():
-            raise ValueError("content_draft_topic_must_match_brand_knowledge")
-        rationale = _bounded(data.get("rationale"), 500, "rationale")
+        try:
+            caption = _bounded(data.get("caption"), 3000, "caption")
+            if caption.endswith("?"):
+                raise ValueError("content_draft_must_not_end_with_question")
+            model_topic = _bounded(data.get("topic"), 300, "output_topic")
+            if brand_scoped_mission and model_topic.casefold() != topic.casefold():
+                raise ValueError("content_draft_topic_must_match_brand_knowledge")
+            rationale = _bounded(data.get("rationale"), 500, "rationale")
+        except ValueError as exc:
+            # A structured model response that violates the deterministic
+            # text contract is a known failed draft, not an unknown external
+            # side effect. Returning a failed contribution lets Director
+            # record the exact safe validation code without stranding the
+            # specialist as outcome_unknown.
+            return EngineContribution(
+                engine_id=self.engine_id,
+                capability=context.capability,
+                task_id=context.task_id,
+                mission_id=context.mission_id,
+                workspace_id=context.workspace_id,
+                status="failed",
+                summary="Draft rejected by the deterministic content contract.",
+                findings=[str(exc)[:160]],
+                limitations=["No draft was accepted; no publishing or external action was attempted."],
+                source_metadata={
+                    "mode": mode,
+                    "draft_only": True,
+                    "validation_error": str(exc)[:160],
+                    "publish_invoked": False,
+                },
+                correlation_id=context.correlation_id,
+                started_at=started,
+                finished_at=datetime.now(timezone.utc),
+                authority="none",
+                side_effect_class="read_only",
+            )
+        output_topic = topic if brand_scoped_mission else model_topic
         return EngineContribution(
             engine_id=self.engine_id,
             capability=context.capability,
