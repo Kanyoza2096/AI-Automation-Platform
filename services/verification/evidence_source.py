@@ -379,8 +379,7 @@ class KdoTestingEvidenceSource:
                 "chain_head": row.get("_chain_head"),
             },
             limitations=(
-                "evidence_record_is_run_scoped_not_mission_or_task_scoped",
-                "mission_and_task_binding_relies_on_director_journal",
+                "ledger_chain_is_workspace_scoped; mission_and_task_scope_is_bound_by_immutable_payload_and_director_journal",
             ),
         )
 
