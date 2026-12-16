@@ -1,6 +1,4 @@
 import asyncio
-from types import SimpleNamespace
-
 import pytest
 
 from services.director.orchestration.contracts import MissionTaskContext
@@ -10,6 +8,7 @@ from services.kdo_system_testing_engine import (
     MODE_READ_ONLY,
     MUTATE_SCOPE,
     SUITE_WHOLE,
+    SystemTestingError,
     TestingPrincipal,
 )
 
@@ -176,7 +175,7 @@ def test_adapter_rejects_untrusted_evidence_reference_scheme():
         principal_factory=principal_factory,
     )
 
-    with pytest.raises(Exception, match="evidence_ref_invalid"):
+    with pytest.raises(SystemTestingError, match="evidence_ref_invalid"):
         asyncio.run(adapter.invoke(context()))
 
 
