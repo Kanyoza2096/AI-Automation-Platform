@@ -32,6 +32,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 MIGRATIONS = [
     ROOT / "migrations/212_director_scheduled_mission_request_inbox.sql",
     ROOT / "migrations/213_director_scheduled_mission_proposals.sql",
+    ROOT / "migrations/20261216143500_preserve_scheduler_director_intake_after_job_archive.sql",
 ]
 
 
@@ -69,6 +70,24 @@ def schema():
                 idempotency_key TEXT NOT NULL,
                 status TEXT NOT NULL
             );
+
+            CREATE TABLE public.automation_job_recovery_archive (
+                job_id TEXT PRIMARY KEY,
+                idempotency_key TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                brand_id TEXT NOT NULL,
+                attempt_count INTEGER NOT NULL,
+                archive_reason TEXT NOT NULL,
+                archived_at TIMESTAMPTZ NOT NULL,
+                archived_job JSONB NOT NULL
+            );
+
+            CREATE TABLE public.events (
+                id BIGSERIAL PRIMARY KEY,
+                event_name TEXT NOT NULL,
+                payload JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
         """)
         for migration in MIGRATIONS:
             conn.execute(migration.read_text(encoding="utf-8"))
@@ -92,7 +111,7 @@ def _seed_request(conn, *, workspace_id="workspace-a", brand_id=None):
         """
         INSERT INTO public.automation_jobs(
             id, workspace_id, brand_id, job_id, idempotency_key, status
-        ) VALUES (%s, %s, %s, %s, %s, 'RUNNING')
+        ) VALUES (%s, %s, %s, %s, %s, 'CREATED')
         """,
         (automation_job_id, workspace_id, brand_id, job_id, job_key),
     )
@@ -123,6 +142,13 @@ def _seed_request(conn, *, workspace_id="workspace-a", brand_id=None):
         },
         "request_fingerprint": "a" * 64,
     }
+    conn.execute(
+        """
+        INSERT INTO public.events(event_name, payload, created_at)
+        VALUES ('director.scheduled_content_mission.requested', %s, now() - interval '1 minute')
+        """,
+        (Jsonb(request),),
+    )
     result = conn.execute(
         "SELECT public.record_director_scheduled_mission_request(%s)",
         (Jsonb(request),),
@@ -333,3 +359,130 @@ def test_blocked_proposal_can_be_archived_when_brand_no_longer_exists():
     assert saved["persisted"] is True
     assert saved["status"] == "blocked"
     assert status == "blocked"
+
+
+def _archive_unstarted_job(conn, request, *, archive_reason="abandoned_unstarted_created", attempt_count=0):
+    snapshot = {
+        "id": request["automation_job_id"],
+        "workspace_id": request["workspace_id"],
+        "brand_id": request["brand_id"],
+        "job_id": request["job_id"],
+        "idempotency_key": request["automation_job_idempotency_key"],
+        "status": "CREATED",
+        "source": "scheduled",
+        "workflow_type": "content_publish",
+        "attempt_count": 0,
+        "started_at": None,
+        "completed_at": None,
+        "decision_id": None,
+        "platform_post_id": None,
+        "result": None,
+        "last_error_code": None,
+        "scheduled_for": "2026-12-09T05:00:00+00:00",
+    }
+    conn.execute(
+        """
+        INSERT INTO public.automation_job_recovery_archive(
+            job_id, idempotency_key, workspace_id, brand_id, attempt_count,
+            archive_reason, archived_at, archived_job
+        ) VALUES (%s, %s, %s, %s, %s, %s, now(), %s)
+        """,
+        (
+            request["job_id"],
+            request["automation_job_idempotency_key"],
+            request["workspace_id"],
+            request["brand_id"],
+            attempt_count,
+            archive_reason,
+            Jsonb(snapshot),
+        ),
+    )
+    conn.execute(
+        "DELETE FROM public.automation_jobs WHERE id=%s",
+        (request["automation_job_id"],),
+    )
+
+
+def test_archived_unstarted_job_is_accepted_only_with_exact_prior_scheduler_event():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        conn.execute(
+            "DELETE FROM public.director_scheduled_mission_requests WHERE request_id=%s",
+            (request["request_id"],),
+        )
+        _archive_unstarted_job(conn, request)
+        receipt = conn.execute(
+            "SELECT public.record_director_scheduled_mission_request(%s)",
+            (Jsonb(request),),
+        ).fetchone()[0]
+
+    assert receipt["received"] is True
+    assert receipt["replayed"] is False
+    assert receipt["request_id"] == request["request_id"]
+
+
+def test_archived_unstarted_job_without_prior_scheduler_event_is_rejected():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        conn.execute(
+            "DELETE FROM public.director_scheduled_mission_requests WHERE request_id=%s",
+            (request["request_id"],),
+        )
+        _archive_unstarted_job(conn, request)
+        conn.execute(
+            """
+            DELETE FROM public.events
+             WHERE event_name='director.scheduled_content_mission.requested'
+               AND payload->>'request_id'=%s
+            """,
+            (request["request_id"],),
+        )
+        receipt = conn.execute(
+            "SELECT public.record_director_scheduled_mission_request(%s)",
+            (Jsonb(request),),
+        ).fetchone()[0]
+
+    assert receipt["received"] is False
+    assert receipt["error"] == "automation_job_scope_or_state_mismatch"
+
+
+def test_archived_unstarted_job_rejects_wrong_archive_reason_or_attempt_count():
+    for archive_reason, attempt_count in (
+        ("three_failed_attempts", 0),
+        ("abandoned_unstarted_created", 1),
+    ):
+        with psycopg.connect(DSN) as conn:
+            request = _seed_request(conn)
+            conn.execute(
+                "DELETE FROM public.director_scheduled_mission_requests WHERE request_id=%s",
+                (request["request_id"],),
+            )
+            _archive_unstarted_job(
+                conn,
+                request,
+                archive_reason=archive_reason,
+                attempt_count=attempt_count,
+            )
+            receipt = conn.execute(
+                "SELECT public.record_director_scheduled_mission_request(%s)",
+                (Jsonb(request),),
+            ).fetchone()[0]
+
+        assert receipt["received"] is False
+        assert receipt["error"] == "automation_job_scope_or_state_mismatch"
+
+
+def test_existing_inbox_replay_survives_later_source_job_archive():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        conn.execute(
+            "DELETE FROM public.automation_jobs WHERE id=%s",
+            (request["automation_job_id"],),
+        )
+        replay = conn.execute(
+            "SELECT public.record_director_scheduled_mission_request(%s)",
+            (Jsonb(request),),
+        ).fetchone()[0]
+
+    assert replay["received"] is True
+    assert replay["replayed"] is True
