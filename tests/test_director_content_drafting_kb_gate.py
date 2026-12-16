@@ -138,6 +138,8 @@ async def test_kb_selected_topic_is_canonical_metadata_not_model_generated_outpu
     class TopicFreeGateway:
         async def complete_async_structured(self, _prompt, **kwargs):
             assert "topic" not in kwargs.get("required_keys", [])
+            schema = json.loads(kwargs["schema_hint"])
+            assert "topic" not in schema["properties"]
             return type("Result", (), {
                 "ok": True,
                 "mode": type("Mode", (), {"value": "full"})(),
