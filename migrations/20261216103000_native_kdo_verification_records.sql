@@ -83,6 +83,95 @@ REVOKE ALL ON TABLE public.kdo_verification_workspace_bindings
 GRANT SELECT ON TABLE public.kdo_verification_workspace_bindings
   TO kdo_verification_writer;
 
+-- The verifier may read only the binding for its immutable session_user.
+ALTER TABLE public.kdo_verification_workspace_bindings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.kdo_verification_workspace_bindings FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kdo_verification_writer_own_binding
+  ON public.kdo_verification_workspace_bindings;
+CREATE POLICY kdo_verification_writer_own_binding
+  ON public.kdo_verification_workspace_bindings
+  FOR SELECT TO kdo_verification_writer
+  USING (database_role_name = session_user::text);
+
+-- Give the isolated verifier a read-only, one-workspace view of canonical
+-- Director task state and the System Testing evidence source. The database
+-- login binding and transaction-local workspace pin must both agree.
+GRANT SELECT ON TABLE
+  public.director_tasks,
+  public.director_missions,
+  public.director_mission_events,
+  public.kdo_system_testing_evidence
+  TO kdo_verification_writer;
+
+ALTER TABLE public.director_tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.director_tasks FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.director_missions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.director_missions FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.director_mission_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.director_mission_events FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.kdo_system_testing_evidence ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.kdo_system_testing_evidence FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS kdo_verification_writer_workspace_scope
+  ON public.director_tasks;
+CREATE POLICY kdo_verification_writer_workspace_scope
+  ON public.director_tasks
+  FOR SELECT TO kdo_verification_writer
+  USING (
+    workspace_id = current_setting('app.workspace_id', true)
+    AND EXISTS (
+      SELECT 1 FROM public.kdo_verification_workspace_bindings AS binding
+       WHERE binding.database_role_name = session_user::text
+         AND binding.workspace_id = director_tasks.workspace_id
+         AND binding.enabled IS TRUE
+    )
+  );
+
+DROP POLICY IF EXISTS kdo_verification_writer_workspace_scope
+  ON public.director_missions;
+CREATE POLICY kdo_verification_writer_workspace_scope
+  ON public.director_missions
+  FOR SELECT TO kdo_verification_writer
+  USING (
+    workspace_id = current_setting('app.workspace_id', true)
+    AND EXISTS (
+      SELECT 1 FROM public.kdo_verification_workspace_bindings AS binding
+       WHERE binding.database_role_name = session_user::text
+         AND binding.workspace_id = director_missions.workspace_id
+         AND binding.enabled IS TRUE
+    )
+  );
+
+DROP POLICY IF EXISTS kdo_verification_writer_workspace_scope
+  ON public.director_mission_events;
+CREATE POLICY kdo_verification_writer_workspace_scope
+  ON public.director_mission_events
+  FOR SELECT TO kdo_verification_writer
+  USING (
+    workspace_id = current_setting('app.workspace_id', true)
+    AND EXISTS (
+      SELECT 1 FROM public.kdo_verification_workspace_bindings AS binding
+       WHERE binding.database_role_name = session_user::text
+         AND binding.workspace_id = director_mission_events.workspace_id
+         AND binding.enabled IS TRUE
+    )
+  );
+
+DROP POLICY IF EXISTS kdo_verification_writer_workspace_scope
+  ON public.kdo_system_testing_evidence;
+CREATE POLICY kdo_verification_writer_workspace_scope
+  ON public.kdo_system_testing_evidence
+  FOR SELECT TO kdo_verification_writer
+  USING (
+    workspace_id = current_setting('app.workspace_id', true)
+    AND EXISTS (
+      SELECT 1 FROM public.kdo_verification_workspace_bindings AS binding
+       WHERE binding.database_role_name = session_user::text
+         AND binding.workspace_id = kdo_system_testing_evidence.workspace_id
+         AND binding.enabled IS TRUE
+    )
+  );
+
 ALTER TABLE public.kdo_verification_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.kdo_verification_records FORCE ROW LEVEL SECURITY;
 
