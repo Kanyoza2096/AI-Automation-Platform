@@ -22,7 +22,7 @@ def task(**overrides):
     return VerificationTask(**values)
 
 
-def evidence(evidence_id="ev-1", *, workspace="ws-1", mission="m-1", task_id="t-1", trust="verified_primary"):
+def evidence(evidence_id="ev-1", *, workspace="ws-1", mission="m-1", task_id="t-1", trust="verified_primary", status="passed"):
     return EvidenceRecord(
         evidence_id=evidence_id,
         workspace_id=workspace,
@@ -33,6 +33,14 @@ def evidence(evidence_id="ev-1", *, workspace="ws-1", mission="m-1", task_id="t-
         content_hash="sha256:" + hashlib.sha256(evidence_id.encode()).hexdigest(),
         observed_at="2026-12-16T10:00:00+00:00",
         trust_class=trust,
+        provenance={
+            "verification_facts": {
+                "event_type": "test_result",
+                "test_id": evidence_id,
+                "status": status,
+                "duration_ms": 1,
+            }
+        },
     )
 
 
@@ -136,8 +144,9 @@ async def test_pass_with_unmet_criterion_is_downgraded_to_uncertain():
 async def test_fail_requires_an_unmet_criterion():
     records = (evidence("ev-1"),)
 
-    downgraded, _ = await review(decision(records, result="FAIL", met=True), records)
-    accepted, _ = await review(decision(records, result="FAIL", met=False), records)
+    failed_records = (evidence("ev-1", status="failed"),)
+    downgraded, _ = await review(decision(failed_records, result="FAIL", met=True), failed_records)
+    accepted, _ = await review(decision(failed_records, result="FAIL", met=False), failed_records)
 
     assert downgraded.result == "UNCERTAIN"
     assert "fail_without_unmet_criterion" in downgraded.reason
@@ -290,3 +299,41 @@ def test_sync_completer_is_supported():
     )
 
     assert assessment.result == "PASS"
+
+
+async def test_pass_without_structured_test_observations_is_downgraded():
+    records = (EvidenceRecord(
+        evidence_id="ev-raw",
+        workspace_id="ws-1",
+        mission_id="m-1",
+        task_id="t-1",
+        source="kdo_system_testing_evidence",
+        source_type="kdo_testing_evidence_chain",
+        content_hash="sha256:" + hashlib.sha256(b"raw").hexdigest(),
+        observed_at="2026-12-16T10:00:00+00:00",
+        trust_class="verified_primary",
+    ),)
+
+    assessment, completer = await review(decision(records), records)
+
+    assert assessment.result == "UNCERTAIN"
+    assert "pass_without_structured_test_observations" in assessment.reason
+    assert "structured_test_observation=unavailable" in completer.calls[0][0]
+
+
+async def test_pass_with_failed_structured_observation_is_downgraded():
+    records = (evidence("ev-failed", status="failed"),)
+
+    assessment, _ = await review(decision(records), records)
+
+    assert assessment.result == "UNCERTAIN"
+    assert "pass_with_nonpassing_test_observation" in assessment.reason
+
+
+async def test_fail_without_failed_structured_observation_is_downgraded():
+    records = (evidence("ev-passed", status="passed"),)
+
+    assessment, _ = await review(decision(records, result="FAIL", met=False), records)
+
+    assert assessment.result == "UNCERTAIN"
+    assert "fail_without_failed_test_observation" in assessment.reason
