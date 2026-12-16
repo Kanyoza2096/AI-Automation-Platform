@@ -66,26 +66,36 @@ identity is represented as a service principal, not a human identity. The
 router validates that newly returned records are signed, independent and
 correctly scoped.
 
-The router is not mounted into the production app yet. Its authenticator must
-be backed by KDO's existing cryptographic workload-token/DPoP validation and a
-live registry grant for a dedicated Director caller identity. No new scope or
-identity has been granted by this PR.
+The router remains deliberately unmounted from the production app. The new
+`services/verification/workload_auth.py` adapter now bridges KDO's existing
+short-lived Ed25519 workload tokens, live Agent Registry grants and per-request
+DPoP proof into the router's narrow service-principal contract. It uses a
+configured trusted origin rather than the incoming Host header and rejects
+tokens carrying unrelated Director capabilities. The two verification scopes
+are added to the Director workload allowlist, but remain inert until separately
+declared and explicitly granted to the dedicated caller in the live registry.
+No identity, permission grant, key, or production configuration is provisioned
+by this PR.
 
 ## Remaining integration gates
 
-1. Implement the dedicated verifier workload identity and service composition.
-2. Connect only verified producer-specific evidence adapters. The current
+1. Register a dedicated Director caller identity and explicitly grant only
+   `verification:request` / `verification:read` after review; compose the
+   workload token verifier, live grant resolver and DPoP verifier with the new
+   adapter using a trusted canonical origin.
+2. Implement the dedicated verifier workload identity, isolated key provider,
+   independent reviewer and service composition.
+3. Connect only verified producer-specific evidence adapters. The current
    Facebook health hydrator is a narrow source adapter, not a universal evidence
    source. Unsupported producer types remain blocked.
-3. Add a narrow authenticated internal verification endpoint. Director may
-   request a review and fetch signed results; it cannot invoke signing primitives
-   or access verifier secrets.
-4. Add public-key publication, overlapping rotation, emergency revocation, and
+4. Mount the router only after the independent verifier service composition,
+   durable store and producer-specific evidence source are ready.
+5. Add public-key publication, overlapping rotation, emergency revocation, and
    readiness diagnostics without exposing key material.
-5. Wire the Director verification configuration endpoint to the actual
+6. Wire the Director verification configuration endpoint to the actual
    repository/source connectivity checks. A configured public key alone must
    never report the evidence source as connected.
-6. Add integration tests across service identities, persistence restart/replay,
+7. Add integration tests across service identities, persistence restart/replay,
    cross-workspace access, key rotation/revocation, and negative/uncertain
    verification outcomes.
 
