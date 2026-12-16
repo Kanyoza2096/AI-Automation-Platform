@@ -96,7 +96,9 @@ class CanonicalSystemTestingPrincipalFactory:
             or assertion.audience != SYSTEM_TESTING_AUDIENCE
             or assertion.tenant_id != tenant_id
             or assertion.workspace_id != workspace_id
+            or not isinstance(assertion.actor_id, str)
             or not assertion.actor_id.strip()
+            or not isinstance(assertion.scopes, (set, frozenset))
             or frozenset(assertion.scopes) != frozenset({MUTATE_SCOPE})
         ):
             raise ValueError("system_testing_service_identity_scope_invalid")
@@ -104,7 +106,9 @@ class CanonicalSystemTestingPrincipalFactory:
         if not isinstance(expiry, datetime) or expiry.tzinfo is None:
             raise ValueError("system_testing_service_identity_expiry_invalid")
         now = self._now()
-        if now.tzinfo is None or expiry <= now:
+        if not isinstance(now, datetime) or now.tzinfo is None:
+            raise ValueError("system_testing_clock_invalid")
+        if expiry <= now:
             raise ValueError("system_testing_service_identity_expired")
 
         return TestingPrincipal(
