@@ -87,15 +87,24 @@ BEGIN
     -- accept only the immutable archive of a never-started CREATED scheduled
     -- content job, with every identity field matching and the exact durable
     -- scheduler event demonstrably created before the archive.
-    IF NOT EXISTS (
+    IF EXISTS (
         SELECT 1 FROM public.automation_jobs j
-        WHERE j.id::text = v_automation_job_id
-          AND j.workspace_id::text = v_workspace
-          AND j.brand_id::text = v_brand
-          AND j.job_id::text = v_job_id
-          AND j.idempotency_key::text = v_automation_key
-          AND upper(j.status::text) NOT IN ('PUBLISHED', 'FAILED', 'CANCELLED')
-    ) AND NOT EXISTS (
+         WHERE j.id::text = v_automation_job_id
+    ) THEN
+        -- A live row always takes precedence. Never let an old archive snapshot
+        -- override a present row whose scope or state is now invalid.
+        IF NOT EXISTS (
+            SELECT 1 FROM public.automation_jobs j
+             WHERE j.id::text = v_automation_job_id
+               AND j.workspace_id::text = v_workspace
+               AND j.brand_id::text = v_brand
+               AND j.job_id::text = v_job_id
+               AND j.idempotency_key::text = v_automation_key
+               AND upper(j.status::text) NOT IN ('PUBLISHED', 'FAILED', 'CANCELLED')
+        ) THEN
+            RETURN jsonb_build_object('received', false, 'error', 'automation_job_scope_or_state_mismatch');
+        END IF;
+    ELSIF NOT EXISTS (
         SELECT 1
           FROM public.automation_job_recovery_archive a
          WHERE a.job_id = v_job_id
