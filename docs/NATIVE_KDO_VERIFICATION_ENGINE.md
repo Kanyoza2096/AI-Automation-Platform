@@ -68,7 +68,10 @@ Director committed and refuses to verify anything else. It requires:
 `kdo_verification_writer` member bound to the requested workspace, pins
 `app.workspace_id` transaction-locally, and then issues one exact-scope SELECT.
 It refuses to construct without `KDO_VERIFICATION_DATABASE_URL` and never falls
-back to a privileged client.
+back to a privileged client. The verifier migration grants SELECT and installs
+forced, workspace-bound RLS policies on `director_tasks` and
+`director_missions`; operators provision only the dedicated login and its
+binding.
 
 ## Evidence source
 
@@ -213,10 +216,12 @@ UPDATE/DELETE. RLS requires both the transaction-local `app.workspace_id` and
 an administrator-managed binding from the immutable PostgreSQL `session_user`
 to exactly one workspace. The binding table has a unique database-role key and
 unique workspace key, and the verifier role has SELECT but no write privileges.
-Changing `app.workspace_id` therefore cannot switch tenants. Provision one
-restricted LOGIN role per workspace and its binding out-of-band after security
-review; never share one verifier database login across workspaces. The migration
-does not create login credentials or secrets.
+The migration also installs forced workspace-scoped RLS policies and SELECT-only
+grants for the verifier on canonical Director task, mission, journal, and System
+Testing evidence tables. Changing `app.workspace_id` therefore cannot switch
+tenants. Provision one restricted LOGIN role per workspace and its binding
+out-of-band after security review; never share one verifier database login
+across workspaces. The migration does not create login credentials or secrets.
 
 `services/verification/postgres_store.py` implements insert-once persistence,
 identical retry idempotency, conflict detection and exact-scope reads. Before
