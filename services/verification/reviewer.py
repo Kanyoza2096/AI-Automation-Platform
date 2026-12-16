@@ -33,7 +33,7 @@ from services.kdo_system_testing_engine import MODE_READ_ONLY, TEST_CATALOG
 
 from .engine import VerificationAssessment, VerificationTask
 
-REVIEWER_VERSION = "kdo-independent-reviewer/v1"
+REVIEWER_VERSION = "kdo-independent-reviewer/v2"
 REVIEW_RESULTS = ("PASS", "FAIL", "UNCERTAIN", "INSUFFICIENT_EVIDENCE")
 MAX_EVIDENCE_RECORDS = 100
 MAX_CITATIONS = 100
