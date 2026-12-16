@@ -123,7 +123,13 @@ def build_chain(count=2):
     rows = []
     previous = GENESIS_HASH
     for sequence in range(1, count + 1):
-        payload_json = canonical_json({"event_type": "test_completed", "sequence": sequence})
+        payload_json = canonical_json({
+            "event_type": "test_completed",
+            "sequence": sequence,
+            "workspace_id": WORKSPACE,
+            "mission_id": MISSION,
+            "task_id": TASK,
+        })
         payload_sha256 = sha256_text(payload_json)
         created_at = f"2026-12-16T10:0{sequence}:00+00:00"
         record_hash = evidence_record_hash(
