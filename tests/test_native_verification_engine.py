@@ -7,7 +7,7 @@ from services.director.evidence_verification import (
     VerificationAuthority,
     build_evidence_record,
 )
-from services.director.native_verification_engine import (
+from services.verification.engine import (
     NativeKdoVerificationEngine,
     VerificationAssessment,
     VerificationEngineError,
