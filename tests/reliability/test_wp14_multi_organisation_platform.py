@@ -152,6 +152,37 @@ def test_multi_organisation_platform_resolves_only_enabled_registered_workspaces
         platform.resolve_workspace(WS_B)
 
 
+
+def test_durable_organisation_store_detects_tampered_index_columns(tmp_path):
+    from services.director.multi_organisation import (
+        MultiOrganisationError,
+        SQLiteMultiOrganisationStore,
+        TenantWorkspace,
+    )
+
+    store = SQLiteMultiOrganisationStore(
+        str(tmp_path / "organisations.sqlite3"),
+        "z" * 32,
+    )
+    try:
+        store.put_tenant(TenantWorkspace(
+            tenant_id=TENANT_A,
+            workspace_id=WS_A,
+            policy_version="v1",
+        ))
+        # The HMAC covers the payload; indexed lookup columns must also agree
+        # with that authenticated payload or a row could be misdirected.
+        store._db.execute(
+            "UPDATE organisation_tenants SET tenant_id=? WHERE workspace_id=?",
+            (TENANT_B, WS_A),
+        )
+        store._db.commit()
+        with pytest.raises(MultiOrganisationError, match="tenant_workspace_registry_binding_mismatch"):
+            store.resolve_workspace(WS_A)
+    finally:
+        store.close()
+
+
 def test_isolation_binding_is_fail_closed(isolation):
     binding = isolation.bind("mission", "mission-1", TENANT_A, WS_A)
 
