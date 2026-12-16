@@ -266,6 +266,8 @@ class DirectorWorkloadClient:
                         "Director workload issuer returned an unverifiable token": "workload_issuer_token_unverifiable",
                         "Director workload token issuance failed closed": "workload_token_issuance_failed",
                         "A verified Director publish-handoff grant is required": "publish_handoff_scope_not_granted",
+                        "A trusted workspace identity is required": "trusted_workspace_identity_required",
+                        "Another publish handoff for this brand is already being admitted": "publish_handoff_lock_conflict",
                         "Only a finalized advisory mission in review can enter the publish handoff": "mission_not_finalized_for_handoff",
                         "Mission state is not an advisory-only publish candidate": "mission_authority_contract_invalid",
                         "A persisted workspace-native mission plan is required": "workspace_mission_plan_missing",
