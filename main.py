@@ -1453,6 +1453,24 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("KDO System Testing Engine scheduler failed to start")
 
+    # The Director workload session supervisor runs inside this existing
+    # backend process so proactive renewal never depends on a mission
+    # dispatch. It fails closed on incomplete configuration and never blocks
+    # API boot.
+    try:
+        from services.director_workload_identity_client import (
+            start_director_workload_session_supervisor,
+        )
+        start_director_workload_session_supervisor(
+            service_mode=service_mode,
+            default_workspace_id=(
+                os.getenv("DEFAULT_WORKSPACE_ID", "").strip()
+                or getattr(settings, "default_workspace_id", "")
+            ),
+        )
+    except Exception:
+        logger.exception("Director workload session supervisor failed to start")
+
     # ── YIELD: hand control to the application ──
     try:
         yield

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import io
+import logging
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -1796,4 +1797,316 @@ def test_director_workload_client_renews_with_separately_granted_publish_scope()
     client.renew_session()
     assert client.last_renewal_receipt["session_id"] == "wds-new"
     assert client._scoped_tokens == {}
+
+
+
+# ── Startup supervisor and independent session bootstrap ─────────────────────
+
+from services.director_workload_identity_client import (
+    start_director_workload_session_supervisor,
+)
+
+
+def test_start_supervisor_registers_and_starts_manager(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PROACTIVE_RENEWAL_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", "director-a")
+    monkeypatch.setenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", _seed_b64())
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", "https://kdo.example")
+    stop_director_workload_session_managers()
+
+    class StandardClient(_FakeSessionClient):
+        def __init__(self):
+            super().__init__(_time.time() + 8 * 3600)
+            self.origin = "https://kdo.example"
+            self.workspace_id = "workspace-a"
+            self.agent_id = "director-a"
+            self.public_jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+
+        def bootstrap_session_expiry(self):
+            return self.session_expires_at
+
+    class Factory:
+        @classmethod
+        def from_environment(cls, *, workspace_id):
+            assert workspace_id == "workspace-a"
+            return StandardClient()
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.DirectorWorkloadClient", Factory
+    )
+    try:
+        manager = start_director_workload_session_supervisor(
+            service_mode="full", default_workspace_id="workspace-a"
+        )
+        assert manager is not None
+        assert manager.status()["running"] is True
+        assert get_director_workload_session_manager(
+            workspace_id="workspace-a", start=False
+        ) is manager
+    finally:
+        stop_director_workload_session_managers(timeout=2)
+
+
+def test_start_supervisor_fails_closed_without_required_config(monkeypatch, caplog):
+    for name in (
+        "DEFAULT_WORKSPACE_ID",
+        "KDO_DIRECTOR_WORKLOAD_AGENT_ID",
+        "KDO_DIRECTOR_AGENT_PROOF_KEY_B64",
+        "KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PROACTIVE_RENEWAL_ENABLED", "true")
+    stop_director_workload_session_managers()
+
+    with caplog.at_level(logging.WARNING, logger="kanyoza.director.workload_session"):
+        assert start_director_workload_session_supervisor(
+            service_mode="full", default_workspace_id=""
+        ) is None
+
+    assert "director_workload_session_supervisor_skipped" in caplog.text
+    assert "reason=configuration_missing" in caplog.text
+    assert "KDO_DIRECTOR_AGENT_PROOF_KEY_B64" in caplog.text
+    assert "director_workload_session_supervisor_started" not in caplog.text
+
+
+def test_start_supervisor_skips_when_mode_or_dispatch_not_enabled(monkeypatch, caplog):
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PROACTIVE_RENEWAL_ENABLED", "true")
+    stop_director_workload_session_managers()
+
+    with caplog.at_level(logging.INFO, logger="kanyoza.director.workload_session"):
+        assert start_director_workload_session_supervisor(
+            service_mode="workers", default_workspace_id="workspace-a"
+        ) is None
+    assert "reason=service_mode_not_director" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "false")
+    with caplog.at_level(logging.INFO, logger="kanyoza.director.workload_session"):
+        assert start_director_workload_session_supervisor(
+            service_mode="full", default_workspace_id="workspace-a"
+        ) is None
+    assert "reason=dispatch_not_enabled" in caplog.text
+
+
+def test_start_supervisor_fails_closed_on_invalid_identity(monkeypatch, caplog):
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PROACTIVE_RENEWAL_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", "director-a")
+    monkeypatch.setenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", _seed_b64())
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", "http://kdo.example")
+    stop_director_workload_session_managers()
+
+    with caplog.at_level(logging.WARNING, logger="kanyoza.director.workload_session"):
+        assert start_director_workload_session_supervisor(
+            service_mode="full", default_workspace_id="workspace-a"
+        ) is None
+
+    assert "director_workload_session_supervisor_failed" in caplog.text
+    assert "director_workload_https_origin_required" in caplog.text
+
+
+class _BootstrapClient(_FakeSessionClient):
+    def __init__(self, bootstrap_expiry):
+        super().__init__(None)
+        self.bootstrap_expiry = bootstrap_expiry
+        self.bootstrap_calls = 0
+
+    def bootstrap_session_expiry(self):
+        self.bootstrap_calls += 1
+        self.session_expires_at = self.bootstrap_expiry
+        return self.session_expires_at
+
+
+class _FailingBootstrapClient(_FakeSessionClient):
+    def __init__(self, fail):
+        super().__init__(None)
+        self.fail = fail
+        self.bootstrap_calls = 0
+
+    def bootstrap_session_expiry(self):
+        self.bootstrap_calls += 1
+        raise self.fail
+
+
+def test_session_manager_bootstraps_unknown_expiry_without_renewal():
+    now = 1_800_000_000.0
+    client = _BootstrapClient(now + 8 * 3600)
+    manager = _manager(client)
+
+    assert manager.ensure_session(now=now) is False
+    assert client.bootstrap_calls == 1
+    assert client.renew_calls == 0
+    assert manager.status()["last_outcome"] == "bootstrapped"
+    assert manager.session_expires_at == now + 8 * 3600
+
+    # Once the expiry is known and not due, the loop neither re-bootstraps nor renews.
+    assert manager.ensure_session(now=now + 1) is False
+    assert client.bootstrap_calls == 1
+    assert client.renew_calls == 0
+
+
+def test_session_manager_bootstrap_failure_backs_off_without_tight_loop():
+    now = 1_800_000_000.0
+    client = _FailingBootstrapClient(
+        DirectorWorkloadDispatchError(
+            "director_workload_http_rejected:/director/workload/nonce:"
+            "503:workload_nonce_service_unavailable"
+        )
+    )
+    manager = _manager(client, min_backoff_seconds=30, max_backoff_seconds=900)
+
+    assert manager.ensure_session(now=now) is False
+    assert client.bootstrap_calls == 1
+    status = manager.status()
+    assert status["last_outcome"] == "bootstrap_failed:workload_nonce_service_unavailable"
+    assert status["consecutive_failures"] == 1
+
+    delay = manager.next_wakeup_delay(now=now)
+    assert 30 <= delay <= 36
+
+    # Before the backoff gate elapses, no second attempt.
+    assert manager.ensure_session(now=now + 1) is False
+    assert client.bootstrap_calls == 1
+
+    retry_at = manager._next_attempt_at
+    assert manager.ensure_session(now=retry_at + 1) is False
+    assert client.bootstrap_calls == 2
+
+
+def test_client_bootstrap_hydrates_expiry_via_token_route_only():
+    from datetime import datetime, timedelta, timezone
+
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    expiry = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        if path == "/director/workload/nonce":
+            return {
+                "nonce": "n",
+                "token_endpoint_uri": "https://kdo.example/director/workload/token",
+                "purpose": "issuance",
+            }
+        if path == "/director/workload/token":
+            return {
+                "access_token": "signed.jwt.token",
+                "token_type": "DPoP",
+                "expires_in": 300,
+                "scope": ["director:read", "director:swarm"],
+                "session_expires_at": expiry,
+            }
+        raise AssertionError(path)
+
+    client._post = fake_post
+    result = client.bootstrap_session_expiry()
+
+    assert calls == ["/director/workload/nonce", "/director/workload/token"]
+    assert not any(
+        "mission" in path or "swarm/assess" in path or "session-renewal" in path
+        for path in calls
+    )
+    assert result == datetime.fromisoformat(expiry).timestamp()
+    assert client.session_expires_at == result
+
+
+def test_client_bootstrap_recovers_expired_session_with_sanitized_event(caplog):
+    from datetime import datetime, timedelta, timezone
+
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    attempts = {"token": 0}
+    expiry = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        if path == "/director/workload/nonce":
+            return {
+                "nonce": "n",
+                "token_endpoint_uri": "https://kdo.example/director/workload/token",
+                "purpose": "issuance",
+            }
+        if path == "/director/workload/token":
+            attempts["token"] += 1
+            if attempts["token"] == 1:
+                raise DirectorWorkloadDispatchError(
+                    "director_workload_http_rejected:/director/workload/token:"
+                    "403:no_active_registered_workload_grant"
+                )
+            return {
+                "access_token": "signed.jwt.token",
+                "token_type": "DPoP",
+                "expires_in": 300,
+                "scope": ["director:read", "director:swarm"],
+                "session_expires_at": expiry,
+            }
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            return _renewal_receipt()
+        raise AssertionError(path)
+
+    client._post = fake_post
+    with caplog.at_level(logging.INFO, logger="kanyoza.director.workload_session"):
+        assert client.bootstrap_session_expiry() is not None
+
+    assert calls.count("/director/workload/session-renewal") == 1
+    assert not any("mission" in path for path in calls)
+    assert "director_workload_session_renewed" in caplog.text
+    assert "trigger=expired_session_fallback" in caplog.text
+    # The renewal receipt's session id and any token must never be logged.
+    assert "wds-new" not in caplog.text
+    assert "signed.jwt.token" not in caplog.text
+
+
+def test_manager_renewal_events_are_sanitized(caplog):
+    now = 1_800_000_000.0
+    ok_manager = _manager(
+        _FakeSessionClient(now - 1, next_expiry=now + 8 * 3600)
+    )
+    with caplog.at_level(logging.INFO, logger="kanyoza.director.workload_session"):
+        assert ok_manager.ensure_session(now=now) is True
+    assert "director_workload_session_renewed" in caplog.text
+    assert "trigger=proactive" in caplog.text
+
+    caplog.clear()
+    fail_manager = _manager(
+        _FakeSessionClient(
+            now - 1,
+            fail=DirectorWorkloadDispatchError(
+                "director_workload_http_rejected:/director/workload/session-renewal:"
+                "403:director_session_renewal_rejected"
+            ),
+        )
+    )
+    with caplog.at_level(logging.WARNING, logger="kanyoza.director.workload_session"):
+        assert fail_manager.ensure_session(now=now) is False
+    assert "director_workload_session_renewal_failed" in caplog.text
+    assert "trigger=proactive" in caplog.text
+    assert "director_session_renewal_rejected" in caplog.text
+    assert "possession_proof" not in caplog.text
+    assert "private" not in caplog.text.lower()
+
+
+def test_lifespan_starts_supervisor_before_serving_and_stops_managers():
+    from pathlib import Path
+
+    main = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    lifespan = main[main.index("async def lifespan("):main.index("def create_app()")]
+    assert "start_director_workload_session_supervisor(" in lifespan
+    assert lifespan.index("start_director_workload_session_supervisor(") < lifespan.index("yield")
+    assert "stop_director_workload_session_managers, timeout=5.0" in lifespan
 

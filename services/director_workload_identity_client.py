@@ -29,6 +29,19 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 logger = logging.getLogger("kanyoza.director.workload_session")
 
+# Stable, sanitized event names. Only outcome codes, the renewal trigger and
+# the resulting expiry are logged; session ids, tokens, possession proofs and
+# private key material never are.
+SESSION_RENEWED_EVENT = "director_workload_session_renewed"
+SESSION_RENEWAL_FAILED_EVENT = "director_workload_session_renewal_failed"
+SESSION_BOOTSTRAP_SUCCEEDED_EVENT = "director_workload_session_bootstrap_succeeded"
+SESSION_BOOTSTRAP_FAILED_EVENT = "director_workload_session_bootstrap_failed"
+SESSION_SUPERVISOR_STARTED_EVENT = "director_workload_session_supervisor_started"
+SESSION_SUPERVISOR_SKIPPED_EVENT = "director_workload_session_supervisor_skipped"
+SESSION_SUPERVISOR_FAILED_EVENT = "director_workload_session_supervisor_failed"
+
+DIRECTOR_SERVICE_MODES = frozenset({"full", "core", "director"})
+
 
 class DirectorWorkloadDispatchError(RuntimeError):
     """The Director could not authenticate or dispatch its bounded swarm work."""
@@ -42,6 +55,17 @@ def _safe_outcome(exc: BaseException) -> str:
     """Return only a bounded machine code, never proof/token/body material."""
     match = re.search(r":([a-z][a-z0-9_]{1,79})$", str(exc))
     return match.group(1) if match else type(exc).__name__
+
+
+def _safe_reason(exc: BaseException) -> str:
+    """Return a trailing machine code or a bare code, never free-form text."""
+    match = re.search(r":([a-z][a-z0-9_]{1,79})$", str(exc))
+    if match:
+        return match.group(1)
+    text = str(exc).strip()
+    if re.fullmatch(r"[a-z][a-z0-9_]{1,79}", text):
+        return text
+    return type(exc).__name__
 
 
 def _normalize_mount_path(value: str | None) -> str:
@@ -437,6 +461,39 @@ class DirectorWorkloadClient:
         with self._lock:
             self._renew_session()
 
+    def bootstrap_session_expiry(self) -> float | None:
+        """Hydrate ``session_expires_at`` without admitting or dispatching a mission.
+
+        Only the ordinary bounded DPoP token route is used, so the existing
+        token response records the current session expiry. An already-expired
+        session recovers solely through the existing registered-key possession
+        proof renewal path inside ``_access_token``. No mission, dispatch or
+        probe route is touched.
+        """
+        if self.session_expires_at is not None:
+            return self.session_expires_at
+        self._access_token()
+        return self.session_expires_at
+
+    def _renew_session_for_fallback(self, *, trigger: str) -> None:
+        """Renew an expired session on the implicit path and log one sanitized event."""
+        try:
+            self._renew_session()
+        except Exception as exc:
+            logger.warning(
+                "%s outcome=%s trigger=%s",
+                SESSION_RENEWAL_FAILED_EVENT,
+                _safe_outcome(exc),
+                trigger,
+            )
+            raise
+        logger.info(
+            "%s outcome=renewed trigger=%s session_expires_at=%s",
+            SESSION_RENEWED_EVENT,
+            trigger,
+            _iso_utc(self.session_expires_at),
+        )
+
     def _access_token(self) -> str:
         with self._lock:
             if self._token and self._token_expires_at > int(self.clock()) + 15:
@@ -454,7 +511,7 @@ class DirectorWorkloadClient:
                 # Only the explicit no-active-session rejection may trigger
                 # renewal. Prove the exact registered key once, then retry
                 # nonce/token issuance exactly once; a second failure is final.
-                self._renew_session()
+                self._renew_session_for_fallback(trigger="expired_session_fallback")
                 return self._issue_token(identity)
 
     def _access_token_for_scopes(self, requested_scopes: Sequence[str]) -> str:
@@ -472,7 +529,7 @@ class DirectorWorkloadClient:
             except DirectorWorkloadDispatchError as exc:
                 if not self._is_expired_session_error(exc):
                     raise
-                self._renew_session()
+                self._renew_session_for_fallback(trigger="expired_session_fallback")
                 return self._issue_token(identity, requested_scopes=requested)
 
     def _resource_nonce(self, token: str) -> str:
@@ -835,6 +892,7 @@ class DirectorWorkloadSessionManager:
         clock: Callable[[], float] = time.time,
         random_source: Any = None,
         log: logging.Logger | None = None,
+        bootstrap: Callable[[], Any] | None = None,
     ) -> None:
         self.client = client
         self.renewal_window_seconds = max(60.0, float(renewal_window_seconds))
@@ -859,6 +917,11 @@ class DirectorWorkloadSessionManager:
         self._consecutive_failures = 0
         self._last_outcome = "not_started"
         self.last_failure_context = "none"
+        self._bootstrap = (
+            bootstrap
+            if bootstrap is not None
+            else getattr(client, "bootstrap_session_expiry", None)
+        )
 
     @property
     def session_expires_at(self) -> float | None:
@@ -902,14 +965,64 @@ class DirectorWorkloadSessionManager:
             return True
         return self._renew_at is not None and now >= self._renew_at
 
+    def _bootstrap_locked(self, current: float) -> bool:
+        """Learn the current session expiry without admitting or dispatching work."""
+        if self._bootstrap is None:
+            return False
+        if current < self._next_attempt_at:
+            return False
+        try:
+            self._bootstrap()
+        except Exception as exc:
+            self._consecutive_failures += 1
+            delay = self._backoff_delay(self._consecutive_failures)
+            self._next_attempt_at = current + delay
+            self._last_outcome = "bootstrap_failed:" + _safe_outcome(exc)
+            self.log.warning(
+                "%s outcome=%s trigger=startup consecutive_failures=%s retry_in_seconds=%s",
+                SESSION_BOOTSTRAP_FAILED_EVENT,
+                _safe_outcome(exc),
+                self._consecutive_failures,
+                int(delay),
+            )
+            return False
+        expiry = self.session_expires_at
+        if expiry is None:
+            # The token route succeeded but reported no session expiry. Do not
+            # spin: the idle poll interval gates the next cheap attempt.
+            self._last_outcome = "bootstrap_no_expiry_reported"
+            return False
+        self._consecutive_failures = 0
+        self._next_attempt_at = 0.0
+        self._scheduled_expiry = expiry
+        self._renew_at = self._compute_renew_at(expiry, current)
+        self._last_outcome = "bootstrapped"
+        self.log.info(
+            "%s outcome=bootstrapped trigger=startup session_expires_at=%s",
+            SESSION_BOOTSTRAP_SUCCEEDED_EVENT,
+            _iso_utc(expiry),
+        )
+        return True
+
     def ensure_session(self, *, now: float | None = None) -> bool:
-        """Renew only when due; returns True when a renewal was performed."""
+        """Bootstrap an unknown expiry, then renew only when due.
+
+        Returns True only when a renewal was performed; a bootstrap alone
+        returns False after hydrating the expiry.
+        """
         current = float(self.clock() if now is None else now)
         with self._lock:
             expiry = self._refresh_schedule_locked(current)
             if expiry is None:
-                self._last_outcome = "no_session_expiry_known"
-                return False
+                if self._bootstrap is None:
+                    self._last_outcome = "no_session_expiry_known"
+                    return False
+                if not self._bootstrap_locked(current):
+                    return False
+                expiry = self._refresh_schedule_locked(current)
+                if expiry is None:
+                    self._last_outcome = "no_session_expiry_known"
+                    return False
             if not self._should_renew_locked(current, expiry):
                 return False
             try:
@@ -942,8 +1055,9 @@ class DirectorWorkloadSessionManager:
                 else:
                     self.last_failure_context = "unclassified"
                 self.log.warning(
-                    "director_workload_session_renewal_failed outcome=%s "
+                    "%s outcome=%s trigger=proactive "
                     "consecutive_failures=%s retry_in_seconds=%s failure_context=%s",
+                    SESSION_RENEWAL_FAILED_EVENT,
                     _safe_outcome(exc),
                     self._consecutive_failures,
                     int(delay),
@@ -959,7 +1073,8 @@ class DirectorWorkloadSessionManager:
                 self._renew_at = self._compute_renew_at(new_expiry, current)
             self._last_outcome = "renewed"
             self.log.info(
-                "director_workload_session_renewed session_expires_at=%s",
+                "%s outcome=renewed trigger=proactive session_expires_at=%s",
+                SESSION_RENEWED_EVENT,
                 _iso_utc(new_expiry),
             )
             return True
@@ -969,7 +1084,12 @@ class DirectorWorkloadSessionManager:
         with self._lock:
             expiry = self._refresh_schedule_locked(current)
             if expiry is None:
-                return self.idle_poll_seconds
+                # Until an expiry is known, poll on the idle interval or retry
+                # at the bootstrap backoff gate, whichever is sooner.
+                target = current + self.idle_poll_seconds
+                if self._next_attempt_at > current:
+                    target = min(target, self._next_attempt_at)
+                return max(1.0, min(target - current, self.max_sleep_seconds))
             target = self._renew_at if self._renew_at is not None else expiry
             # Wake only when a renewal can actually happen: after the backoff
             # gate and after the minimum interval between successful renewals.
@@ -984,13 +1104,16 @@ class DirectorWorkloadSessionManager:
     def run(self, stop_event: threading.Event | None = None) -> None:
         stop = stop_event or self._stop
         while not stop.is_set() and not self._stop.is_set():
+            # Bootstrap or renew immediately on start, then sleep only until
+            # the next scheduled action so a fresh process learns its expiry
+            # without waiting for a mission dispatch.
+            self.ensure_session()
+            if stop.is_set() or self._stop.is_set():
+                break
             delay = self.next_wakeup_delay()
             # Always wait on the internal event so stop() interrupts promptly.
             if self._stop.wait(delay):
                 break
-            if stop.is_set() or self._stop.is_set():
-                break
-            self.ensure_session()
 
     def start(self) -> None:
         with self._lock:
@@ -1109,11 +1232,81 @@ def stop_director_workload_session_managers(*, timeout: float = 5.0) -> None:
         manager.stop(timeout=timeout)
 
 
+def start_director_workload_session_supervisor(
+    *,
+    service_mode: str,
+    default_workspace_id: str = "",
+    log: logging.Logger | None = None,
+) -> DirectorWorkloadSessionManager | None:
+    """Start the process-level renewal supervisor during application boot.
+
+    It runs only when the service mode supports the Director and the existing
+    workload dispatch is explicitly enabled and fully configured. Any missing
+    configuration fails closed: the reason is logged without values and boot
+    continues. The canonical workspace is ``DEFAULT_WORKSPACE_ID``.
+    """
+    log = log or logger
+    mode = str(service_mode or "").strip().lower()
+    if mode not in DIRECTOR_SERVICE_MODES:
+        log.info(
+            "%s reason=service_mode_not_director mode=%s",
+            SESSION_SUPERVISOR_SKIPPED_EVENT,
+            mode or "unset",
+        )
+        return None
+    if os.getenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "").strip().lower() != "true":
+        log.info("%s reason=dispatch_not_enabled", SESSION_SUPERVISOR_SKIPPED_EVENT)
+        return None
+    if not _proactive_renewal_enabled():
+        log.info("%s reason=proactive_renewal_disabled", SESSION_SUPERVISOR_SKIPPED_EVENT)
+        return None
+    workspace = str(default_workspace_id or os.getenv("DEFAULT_WORKSPACE_ID", "")).strip()
+    required = {
+        "DEFAULT_WORKSPACE_ID": workspace,
+        "KDO_DIRECTOR_WORKLOAD_AGENT_ID": os.getenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", ""),
+        "KDO_DIRECTOR_AGENT_PROOF_KEY_B64": os.getenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", ""),
+        "KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN": os.getenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", ""),
+    }
+    missing = [name for name, value in required.items() if not str(value).strip()]
+    if missing:
+        log.warning(
+            "%s reason=configuration_missing missing=%s",
+            SESSION_SUPERVISOR_SKIPPED_EVENT,
+            ",".join(missing),
+        )
+        return None
+    try:
+        manager = get_director_workload_session_manager(workspace_id=workspace)
+    except Exception as exc:
+        log.warning(
+            "%s reason=%s",
+            SESSION_SUPERVISOR_FAILED_EVENT,
+            _safe_reason(exc),
+        )
+        return None
+    log.info(
+        "%s workspace_id=%s running=%s",
+        SESSION_SUPERVISOR_STARTED_EVENT,
+        workspace,
+        bool(manager.status().get("running")),
+    )
+    return manager
+
+
 __all__ = [
+    "DIRECTOR_SERVICE_MODES",
     "DirectorWorkloadClient",
     "DirectorWorkloadDispatchError",
     "DirectorWorkloadSessionManager",
+    "SESSION_BOOTSTRAP_FAILED_EVENT",
+    "SESSION_BOOTSTRAP_SUCCEEDED_EVENT",
+    "SESSION_RENEWAL_FAILED_EVENT",
+    "SESSION_RENEWED_EVENT",
+    "SESSION_SUPERVISOR_FAILED_EVENT",
+    "SESSION_SUPERVISOR_SKIPPED_EVENT",
+    "SESSION_SUPERVISOR_STARTED_EVENT",
     "get_director_workload_session_manager",
     "peek_director_workload_session_manager",
+    "start_director_workload_session_supervisor",
     "stop_director_workload_session_managers",
 ]
