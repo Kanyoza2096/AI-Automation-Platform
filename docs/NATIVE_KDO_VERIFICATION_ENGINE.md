@@ -506,3 +506,14 @@ The repository-wide follow-up also checked existing authentication and tenant re
 - The v8.2 isolation store records resource-to-tenant/workspace bindings; it is not a workspace ownership directory and cannot safely be queried as a general workspace-to-tenant resolver without a canonical resource binding and durable authority lifecycle.
 
 **Integration decision remains unchanged:** no current production-wired component provides both (a) an authoritative, durable workspace-to-tenant resolution and (b) a separately authenticated short-lived System Testing service identity. The safe next implementation is to integrate those two authorities once their canonical source, durable deployment, signer trust and revocation lifecycle are explicitly established. Until then, the adapter stays opt-in and production-inactive.
+
+### Tenant-bearing schema cross-check (2026-12-16)
+
+A migration search found several tables that store both `tenant_id` and `workspace_id`, but none is a canonical directory for all production workspaces:
+
+- The KDO Engineering task/workspace tables (migrations 138–151) store tenant/workspace scope on engineering tasks and task worktrees. Their rows are created for engineering workflows and are not a complete, authoritative mapping for ordinary Director workspaces.
+- System Testing durable queue/schedule tables (migrations 229–230) persist a tenant/workspace pair supplied by the authenticated principal; they do not establish that pair independently.
+- Legacy API-token and other resource records carry scope for their own credential/resource. They are not a general workspace ownership registry.
+- The core `workspaces` relation remains workspace-ID based and has no canonical `tenant_id` column in the inspected schema. The legacy `tenants` relation has no canonical workspace foreign key.
+
+Therefore, selecting one of these task/resource records as the tenant directory would create an incomplete and circular trust source. No schema change is justified until the platform defines the canonical owner of workspace-to-tenant relationships.
