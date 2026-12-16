@@ -28,7 +28,7 @@ it does not require a separate cloud provider or Render service.
 
 ## Initial code boundary
 
-`services/director/native_verification_engine.py` defines the verifier-side
+`services/verification/engine.py` defines the verifier-side
 contract and orchestration seam. It deliberately requires injected key,
 evidence-source, reviewer, and durable-record-store dependencies. It does not
 read Director environment variables or silently generate a key.
