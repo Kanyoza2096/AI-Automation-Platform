@@ -392,3 +392,11 @@ async def test_test_result_evidence_rejects_invalid_structured_facts(overrides):
 
     with pytest.raises(EvidenceSourceError, match="evidence_test_result_facts_invalid"):
         await load(rows, [journal_event([ref_for(rows[0])])])
+
+
+@pytest.mark.parametrize("status", ["blocked", "uncertain", "insufficient_evidence", "not_tested"])
+async def test_nonpassing_registry_outcomes_are_preserved_as_structured_facts(status):
+    rows = build_chain(event_type="test_result", status=status)
+    records = await load(rows, [journal_event([ref_for(rows[0])])])
+
+    assert records[0].provenance["verification_facts"]["status"] == status
