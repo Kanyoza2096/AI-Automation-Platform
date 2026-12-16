@@ -151,7 +151,7 @@ class VerificationRuntimeConfig:
     dpop_redis_url: str
     reviewer_caller: str = "verification_reviewer"
     reviewer_allowed_providers: tuple[str, ...] = ()
-    reviewer_max_tokens: int = 900
+    reviewer_max_tokens: int = 1800
     max_chain_records: int = 5000
 
     @classmethod
@@ -220,12 +220,12 @@ class VerificationRuntimeConfig:
             if item.strip()
         )
         try:
-            max_tokens = int(_text(source.get(REVIEWER_MAX_TOKENS_ENV)) or "900")
+            max_tokens = int(_text(source.get(REVIEWER_MAX_TOKENS_ENV)) or "1800")
             if not 128 <= max_tokens <= 4096:
                 raise ValueError("range")
         except ValueError:
             invalid.append(REVIEWER_MAX_TOKENS_ENV)
-            max_tokens = 900
+            max_tokens = 1800
         try:
             max_chain = int(_text(source.get(MAX_CHAIN_RECORDS_ENV)) or "5000")
             if not 1 <= max_chain <= 100_000:
