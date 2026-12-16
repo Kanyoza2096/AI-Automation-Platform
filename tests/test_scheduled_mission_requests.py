@@ -248,5 +248,8 @@ def test_archive_aware_inbox_migration_requires_exact_prior_scheduler_event():
     assert "e.event_name = 'director.scheduled_content_mission.requested'" in migration
     assert "e.payload->>'request_fingerprint' = v_fingerprint" in migration
     assert "e.created_at <= a.archived_at" in migration
+    assert "pg_timezone_names" in migration
+    assert "scheduled_for')::timestamptz" in migration
+    assert "a.archived_job->>'last_error' IS NULL" in migration
     assert "FOR UPDATE" in migration
     assert "GRANT EXECUTE" in migration and "TO service_role" in migration
