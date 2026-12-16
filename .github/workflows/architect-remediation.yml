@@ -116,10 +116,13 @@ jobs:
             tests/test_verification_key_provider.py \
             tests/test_verification_service.py \
             tests/test_verification_canonical_task_source.py \
-            tests/test_verification_evidence_source.py \
-            tests/test_verification_reviewer.py \
             tests/test_verification_runtime.py \
             tests/test_verification_adapter_integration.py
+      - name: Validate structured whole-KDO evidence and reviewer gates
+        run: |
+          python -m pytest -q \
+            tests/test_verification_evidence_source.py \
+            tests/test_verification_reviewer.py
       - name: Focused governance, tenant, worker and Director suites
         run: |
           python -m pytest -q \
