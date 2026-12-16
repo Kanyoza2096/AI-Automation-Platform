@@ -48,7 +48,9 @@ secret. A dedicated restricted login and `KDO_VERIFICATION_DATABASE_URL` must
 be provisioned out-of-band after security review.
 
 `services/verification/postgres_store.py` implements insert-once persistence,
-identical retry idempotency, conflict detection and exact-scope reads. It refuses
+identical retry idempotency, conflict detection and exact-scope reads. The engine
+and API explicitly support both synchronous PostgreSQL adapters and asynchronous
+adapters, so the production store is not accidentally awaited as a coroutine. It refuses
 missing dedicated DSN configuration, privileged role membership, unsigned
 records and records that do not prove verifier/producer separation. It never
 falls back to Supabase service_role or Director credentials.
