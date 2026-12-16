@@ -130,7 +130,7 @@ class KdoSystemTestingMissionAdapter:
             raise SystemTestingError("system_testing_terminal_status_invalid")
 
         raw_refs = result.get("evidence_refs") or []
-        if not isinstance(raw_refs, (list, tuple)) or len(raw_refs) > 30:
+        if not isinstance(raw_refs, (list, tuple)) or len(raw_refs) > 50:
             raise SystemTestingError("system_testing_evidence_refs_invalid")
         evidence: list[dict[str, str]] = []
         seen: set[str] = set()
