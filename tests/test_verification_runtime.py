@@ -1,5 +1,7 @@
 import base64
 import os
+import sys
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -191,10 +193,102 @@ def test_reviewer_readiness_probe_fails_closed_on_missing_provider_or_caller():
         runtime._reviewer_probe(FakeGateway(allowed=False), "verification_reviewer")()
 
 
-def test_database_probe_bundle_contains_only_read_only_checks():
+def test_database_probe_bundle_contains_all_workspace_fenced_sources():
     probes = runtime._database_probes("postgresql://verifier_login@db.internal/verifier")
 
     assert set(probes) == {"database"}
+    assert set(runtime.READABLE_TABLES) == {
+        "kdo_verification_records",
+        "kdo_verification_workspace_bindings",
+        "director_tasks",
+        "director_missions",
+        "director_mission_events",
+        "kdo_system_testing_evidence",
+    }
+
+
+class ProbeCursor:
+    def __init__(self, *, policy_state=(True, True, True, False, False)):
+        self.query = ""
+        self.params = None
+        self.policy_state = policy_state
+        self.source_tables = []
+
+    def execute(self, query, params=None):
+        self.query = query
+        self.params = params
+        if query.startswith("SELECT 1 FROM public."):
+            self.source_tables.append(query.split("public.", 1)[1].split(" ", 1)[0])
+
+    def fetchone(self):
+        if "FROM pg_roles AS r" in self.query:
+            return (False, True, False, True, True)
+        if "FROM public.kdo_verification_workspace_bindings" in self.query:
+            return ("ws-1", True)
+        if "FROM pg_class AS c" in self.query:
+            return self.policy_state
+        return None
+
+    def fetchall(self):
+        if "FROM public.kdo_verification_workspace_bindings" in self.query:
+            return [("ws-1",)]
+        return []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class ProbeConnection:
+    def __init__(self, cursor):
+        self.cursor_instance = cursor
+        self.closed = False
+
+    def cursor(self):
+        return self.cursor_instance
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def close(self):
+        self.closed = True
+
+
+def test_database_readiness_requires_forced_rls_and_workspace_policy(monkeypatch):
+    cursor = ProbeCursor()
+    connection = ProbeConnection(cursor)
+    monkeypatch.setitem(
+        sys.modules,
+        "psycopg",
+        SimpleNamespace(connect=lambda *args, **kwargs: connection),
+    )
+
+    runtime._database_probes(
+        "postgresql://verifier_login@db.internal/verifier"
+    )["database"]()
+
+    assert set(cursor.source_tables) == set(runtime.READABLE_TABLES)
+    assert connection.closed is True
+
+
+def test_database_readiness_fails_when_a_source_is_not_workspace_fenced(monkeypatch):
+    cursor = ProbeCursor(policy_state=(True, False, True, False, False))
+    connection = ProbeConnection(cursor)
+    monkeypatch.setitem(
+        sys.modules,
+        "psycopg",
+        SimpleNamespace(connect=lambda *args, **kwargs: connection),
+    )
+
+    with pytest.raises(RuntimeError, match="verification_table_not_workspace_fenced"):
+        runtime._database_probes(
+            "postgresql://verifier_login@db.internal/verifier"
+        )["database"]()
 
 
 def test_readiness_route_reports_probe_failures_without_details():
