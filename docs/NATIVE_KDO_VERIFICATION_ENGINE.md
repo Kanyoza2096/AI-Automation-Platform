@@ -460,3 +460,10 @@ it. The System Testing adapter remains opt-in until production startup supplies
 a durable registry instance and a separately authenticated service-principal
 factory. No tenant is inferred from task payloads, engineering records, or
 workspace identifiers.
+
+
+### Canonical System Testing service-principal factory
+
+The Director integration now includes `CanonicalSystemTestingPrincipalFactory`. It requires two independently injected dependencies: a workspace-to-tenant resolver exposing `resolve_workspace`, and a trusted workload identity issuer exposing `issue`. It resolves the task's exact workspace first, rejects missing, disabled or mismatched bindings, then requests a short-lived service identity for the `kdo-system-testing` audience with exactly `kdo.testing.mutate`. The returned verified identity must be authenticated, have service principal type, match the resolved tenant/workspace and audience, contain a non-empty actor ID, carry exactly the requested scope, and be unexpired. It produces an operator principal only after all checks pass.
+
+This is a tested composition primitive, not production activation. The real durable registry and workload identity issuer are not yet provisioned or injected by Director startup. No environment-derived tenant/actor fallback or MCP caller identity is accepted by this factory. The default adapter registry remains unchanged and the production adapter remains disabled until those trusted dependencies and live cross-workspace tests exist.
