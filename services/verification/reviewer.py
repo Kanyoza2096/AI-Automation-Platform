@@ -27,6 +27,7 @@ import re
 from typing import Any, Mapping, Protocol, Sequence
 
 from services.director.evidence_verification import EvidenceRecord
+from services.kdo_system_testing_engine import MODE_READ_ONLY, TEST_CATALOG
 
 from .engine import VerificationAssessment, VerificationTask
 
@@ -42,6 +43,9 @@ _TOKEN_PATTERN = re.compile(r"[^A-Za-z0-9._@/-]+")
 _CODE_PATTERN = re.compile(r"^[a-z0-9_]{1,96}$")
 _TEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _TEST_RESULT_STATUSES = frozenset({"passed", "failed", "insufficient_evidence", "not_tested"})
+EXPECTED_WHOLE_KDO_TEST_IDS = frozenset(
+    item.test_id for item in TEST_CATALOG if item.mode == MODE_READ_ONLY
+)
 
 REQUIRED_KEYS = ("result", "reason", "citations", "criteria")
 
@@ -451,6 +455,8 @@ class KdoIndependentReviewer:
             test_ids = [item["test_id"] for item in observations if item is not None]
             if len(test_ids) != len(set(test_ids)):
                 return "pass_with_duplicate_test_observations"
+            if frozenset(test_ids) != EXPECTED_WHOLE_KDO_TEST_IDS:
+                return "pass_with_incomplete_test_catalog_coverage"
             if any(item["status"] != "passed" for item in observations if item is not None):
                 return "pass_with_nonpassing_test_observation"
             if not all(item["met"] for item in criteria):
