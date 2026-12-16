@@ -91,6 +91,20 @@ class PostgresVerificationRecordStore:
                             "database login must be a least-privilege member of kdo_verification_writer only"
                         )
                     cursor.execute(
+                        """SELECT workspace_id, enabled
+                             FROM public.kdo_verification_workspace_bindings
+                            WHERE database_role_name = session_user::text"""
+                    )
+                    workspace_binding = cursor.fetchone()
+                    if (
+                        not workspace_binding
+                        or str(workspace_binding[0]) != workspace
+                        or workspace_binding[1] is not True
+                    ):
+                        raise VerificationStoreUnavailable(
+                            "database login is not bound to the requested workspace"
+                        )
+                    cursor.execute(
                         "SELECT set_config('app.workspace_id', %s, true)",
                         (workspace,),
                     )
