@@ -55,6 +55,8 @@ from .db_boundary import (
 
 EVIDENCE_REF_PREFIX = "kdo.testing.evidence:"
 EVIDENCE_ID_PATTERN = re.compile(r"^ev-[0-9a-f]{32}$")
+TEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+TEST_RESULT_STATUSES = frozenset({"passed", "failed", "insufficient_evidence", "not_tested"})
 MAX_REF_CHARS = 200
 DEFAULT_MAX_EVIDENCE_REFS = 100
 DEFAULT_MAX_CHAIN_RECORDS = 5000
@@ -338,6 +340,26 @@ class KdoTestingEvidenceSource:
             or _text(evidence_payload.get("task_id")) != task_id
         ):
             raise EvidenceSourceError("evidence_payload_task_scope_mismatch")
+        verification_facts: dict[str, Any] = {"event_type": event_type}
+        if event_type == "test_result":
+            test_id = _text(evidence_payload.get("test_id"))
+            status = _text(evidence_payload.get("status")).lower()
+            duration_ms = evidence_payload.get("duration_ms")
+            if (
+                not TEST_ID_PATTERN.fullmatch(test_id)
+                or status not in TEST_RESULT_STATUSES
+                or isinstance(duration_ms, bool)
+                or not isinstance(duration_ms, int)
+                or duration_ms < 0
+                or duration_ms > 3_600_000
+            ):
+                raise EvidenceSourceError("evidence_test_result_facts_invalid")
+            verification_facts.update({
+                "test_id": test_id,
+                "status": status,
+                "duration_ms": duration_ms,
+            })
+
         expected_hash = evidence_record_hash(
             tenant_id=tenant_id,
             workspace_id=workspace_id,
@@ -371,6 +393,7 @@ class KdoTestingEvidenceSource:
                 "run_id": run_id,
                 "scope_seq": scope_seq,
                 "event_type": event_type,
+                "verification_facts": verification_facts,
                 "payload_sha256": payload_sha256,
                 "previous_hash": previous_hash,
                 "record_hash": record_hash,
