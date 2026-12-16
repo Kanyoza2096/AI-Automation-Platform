@@ -227,7 +227,11 @@ def test_migration_defines_append_only_scope_guard_and_no_service_role_grant():
     assert "database_role_name TEXT PRIMARY KEY" in migration
     assert "workspace_id TEXT NOT NULL UNIQUE" in migration
     assert "BEFORE UPDATE OR DELETE" in migration
-    assert "GRANT SELECT, INSERT ON TABLE public.kdo_verification_records TO kdo_verification_writer" in migration
+    normalized_migration = " ".join(migration.split())
+    assert (
+        "GRANT SELECT, INSERT ON TABLE public.kdo_verification_records "
+        "TO kdo_verification_writer" in normalized_migration
+    )
     assert "FROM PUBLIC, anon, authenticated, service_role" in migration
     assert "GRANT" not in "\n".join(
         line for line in migration.splitlines()
