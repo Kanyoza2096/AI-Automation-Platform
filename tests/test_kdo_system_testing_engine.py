@@ -652,3 +652,22 @@ def test_terminal_failed_suite_persists_result_for_idempotent_replay(engine):
     )
     assert replay["run"]["idempotent_replay"] is True
     assert replay["run"]["result"]["evidence_refs"] == result["evidence_refs"]
+
+def test_explicit_testing_service_scope_is_not_expanded_to_role_authority(engine):
+    principal = TestingPrincipal(
+        tenant_id="tenant-1",
+        workspace_id="ws-1",
+        actor_id="director-system-testing",
+        role="operator",
+        scopes=("kdo.testing.mutate",),
+    )
+
+    queued = engine.enqueue_run(
+        principal,
+        mode=MODE_READ_ONLY,
+        test_ids=["catalog.uniqueness"],
+    )
+    assert queued["run"]["status"] == "pending"
+
+    with pytest.raises(SystemTestingAuthorizationError):
+        engine.certify(principal)
