@@ -88,6 +88,7 @@ def test_runtime_config_is_read_from_explicit_environment_only():
     assert config.public_origin == "https://verifier.example.com"
     assert config.reviewer_caller == "verification_reviewer"
     assert config.reviewer_allowed_providers == ()
+    assert config.reviewer_max_tokens == 1800
     assert config.max_chain_records == 5000
 
 
