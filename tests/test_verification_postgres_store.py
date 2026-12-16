@@ -39,10 +39,11 @@ def signed_record():
 
 
 class FakeCursor:
-    def __init__(self, *, rowcount=1, existing=None):
+    def __init__(self, *, rowcount=1, existing=None, workspace_binding=("ws-1", True)):
         self.calls = []
         self.rowcount = rowcount
         self.existing = existing
+        self.workspace_binding = workspace_binding
 
     def execute(self, query, params=None):
         self.calls.append((query, params))
@@ -50,6 +51,8 @@ class FakeCursor:
     def fetchone(self):
         if len(self.calls) == 1:
             return (False, True, False, True, True)
+        if len(self.calls) == 2:
+            return self.workspace_binding
         return self.existing
 
     def __enter__(self):
@@ -60,8 +63,10 @@ class FakeCursor:
 
 
 class FakeConnection:
-    def __init__(self, *, rowcount=1, existing=None):
-        self.cursor_instance = FakeCursor(rowcount=rowcount, existing=existing)
+    def __init__(self, *, rowcount=1, existing=None, workspace_binding=("ws-1", True)):
+        self.cursor_instance = FakeCursor(
+            rowcount=rowcount, existing=existing, workspace_binding=workspace_binding
+        )
         self.closed = False
         self.committed = False
 
@@ -97,10 +102,12 @@ def test_store_persists_signed_record_with_workspace_pinned_transaction():
     calls = connection.cursor_instance.calls
     assert "kdo_verification_writer" in calls[0][0]
     assert "service_role" in calls[0][0]
-    assert calls[1] == (
+    assert "kdo_verification_workspace_bindings" in calls[1][0]
+    assert "session_user::text" in calls[1][0]
+    assert calls[2] == (
         "SELECT set_config('app.workspace_id', %s, true)", ("ws-1",)
     )
-    query, params = calls[2]
+    query, params = calls[3]
     assert "INSERT INTO public.kdo_verification_records" in query
     assert "ON CONFLICT (verification_id) DO NOTHING" in query
     assert params[0:8] == (
@@ -128,7 +135,7 @@ def test_store_duplicate_identical_record_is_idempotent():
     store.persist(record)
 
     assert "SELECT workspace_id, mission_id, task_id, record_hash" in (
-        connection.cursor_instance.calls[3][0]
+        connection.cursor_instance.calls[4][0]
     )
     assert connection.committed is True
 
@@ -145,6 +152,29 @@ def test_store_rejects_duplicate_id_with_different_hash():
     with pytest.raises(VerificationRecordConflict, match="already_bound"):
         store.persist(signed_record())
 
+
+
+def test_store_rejects_database_login_bound_to_another_workspace_before_scope_set():
+    connection = FakeConnection(workspace_binding=("ws-other", True))
+    store = PostgresVerificationRecordStore(connection_factory=lambda: connection)
+
+    with pytest.raises(VerificationStoreUnavailable, match="not bound"):
+        store.persist(signed_record())
+
+    calls = connection.cursor_instance.calls
+    assert len(calls) == 2
+    assert "set_config" not in "\\n".join(query for query, _ in calls)
+    assert connection.committed is False
+
+
+def test_store_rejects_disabled_database_workspace_binding():
+    connection = FakeConnection(workspace_binding=("ws-1", False))
+    store = PostgresVerificationRecordStore(connection_factory=lambda: connection)
+
+    with pytest.raises(VerificationStoreUnavailable, match="not bound"):
+        store.persist(signed_record())
+
+    assert len(connection.cursor_instance.calls) == 2
 
 def test_store_rejects_unsigned_or_non_independent_records_before_connecting():
     record = signed_record()
@@ -190,6 +220,10 @@ def test_migration_defines_append_only_scope_guard_and_no_service_role_grant():
     assert "CREATE ROLE kdo_verification_writer NOLOGIN NOBYPASSRLS" in migration
     assert "FORCE ROW LEVEL SECURITY" in migration
     assert "current_setting('app.workspace_id', true)" in migration
+    assert "kdo_verification_workspace_bindings" in migration
+    assert "database_role_name = session_user::text" in migration
+    assert "database_role_name TEXT PRIMARY KEY" in migration
+    assert "workspace_id TEXT NOT NULL UNIQUE" in migration
     assert "BEFORE UPDATE OR DELETE" in migration
     assert "GRANT SELECT, INSERT ON TABLE public.kdo_verification_records TO kdo_verification_writer" in migration
     assert "FROM PUBLIC, anon, authenticated, service_role" in migration
