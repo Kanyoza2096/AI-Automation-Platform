@@ -112,13 +112,18 @@ generic mission evidence: a ref such as `hash:<...>` is rejected with
 `unsupported_evidence_ref_scheme`. Producer-supplied `EvidenceRecord` objects
 are never accepted by the API or the engine.
 
-Residual limitation: the System Testing ledger records run scope, not mission or
-task scope. Mission/task binding therefore comes from Director's append-only
-journal. A producer entitled to submit evidence for its own task could cite
-another task's run evidence in the same workspace. Closing this requires the
-producing engine to record `mission_id`/`task_id` inside the evidence payload and
-the adapter to require that binding. That is a follow-up change to the producing
-engine, not a verifier-only change, so it is left as an explicit gate below.
+The verifier independently parses each immutable evidence payload and
+requires its embedded `workspace_id`, `mission_id`, and `task_id` to match the
+canonical task being reviewed. A valid hash chain and a matching Director
+journal ref are not sufficient by themselves. This closes same-workspace
+cross-task evidence reuse at the verifier boundary.
+
+No existing producer currently emits this complete scope tuple or the
+`kdo.testing.evidence:<evidence_id>` reference. Consequently, existing
+run-scoped evidence is intentionally rejected for native task verification
+until the producing engine is updated to write the exact mission/task scope
+into its evidence payload and Director records the resulting reference. This
+is a required producer integration gate, not a reason to weaken verifier checks.
 
 ## Independent reviewer
 
