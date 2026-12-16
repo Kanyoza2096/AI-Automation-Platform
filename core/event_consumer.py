@@ -287,9 +287,11 @@ class EventConsumer:
                     receipt.get("status"),
                 )
 
-                # The durable inbox receipt is the trigger for Director-owned
-                # planning. The processor creates a tenant-scoped proposal only;
-                # it never admits a mission, spawns runtime agents, or publishes.
+                # The durable inbox receipt starts Director-owned planning.
+                # The processor may policy-admit the canonical mission and,
+                # behind the separate workload flag, brand allowlist, and live
+                # workload grant, dispatch a bounded advisory swarm. Any publish
+                # handoff remains a separate capability and Action Kernel path.
                 from services.director.scheduled_mission_processor import (
                     ScheduledMissionProposalProcessor,
                 )
