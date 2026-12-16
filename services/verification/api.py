@@ -47,21 +47,23 @@ def _dependencies(request: Request):
     task_source = getattr(state, "kdo_verification_task_source", None)
     engine = getattr(state, "kdo_verification_engine", None)
     store = getattr(state, "kdo_verification_record_store", None)
+    authority = getattr(state, "kdo_verification_authority", None)
     expected_caller = str(
         getattr(state, "kdo_verification_director_service_id", "") or ""
     ).strip()
     if (
         authenticator is None or task_source is None or engine is None
-        or store is None or not expected_caller
+        or store is None or authority is None or not callable(getattr(authority, "verify_signature", None))
+        or not expected_caller
     ):
         raise HTTPException(503, "KDO verification service is not configured")
-    return authenticator, task_source, engine, store, expected_caller
+    return authenticator, task_source, engine, store, authority, expected_caller
 
 
 async def _verified_caller(
     request: Request, *, workspace_id: str, required_scope: str
 ) -> VerificationCaller:
-    authenticator, _, _, _, expected_caller = _dependencies(request)
+    authenticator, _, _, _, _, expected_caller = _dependencies(request)
     try:
         caller = authenticator.authenticate(request)
         if inspect.isawaitable(caller):
@@ -94,7 +96,7 @@ def create_verification_router() -> APIRouter:
         body: VerificationRequestBody,
         request: Request,
     ) -> Mapping[str, Any]:
-        _, task_source, engine, _, _ = _dependencies(request)
+        _, task_source, engine, _, authority, _ = _dependencies(request)
         await _verified_caller(
             request, workspace_id=workspace_id, required_scope="verification:request"
         )
@@ -125,6 +127,7 @@ def create_verification_router() -> APIRouter:
                 or not record.independent
                 or not record.producer_id
                 or record.producer_id == record.verifier_id
+                or not authority.verify_signature(record)
             ):
                 raise ValueError("verification_engine_returned_untrusted_record")
         except ValueError as exc:
@@ -144,7 +147,7 @@ def create_verification_router() -> APIRouter:
         verification_id: str,
         request: Request,
     ) -> Mapping[str, Any]:
-        _, _, _, store, _ = _dependencies(request)
+        _, _, _, store, authority, _ = _dependencies(request)
         await _verified_caller(
             request, workspace_id=workspace_id, required_scope="verification:read"
         )
@@ -159,6 +162,18 @@ def create_verification_router() -> APIRouter:
             raise HTTPException(503, "Verification record store is unavailable") from exc
         if not isinstance(record, VerificationRecord):
             raise HTTPException(404, "Verification record not found")
+        if (
+            record.workspace_id != workspace_id
+            or record.mission_id != mission_id
+            or record.task_id != task_id
+            or record.verification_id != verification_id
+            or record.signer_key_id != record.verifier_id
+            or not record.independent
+            or not record.producer_id
+            or record.producer_id == record.verifier_id
+            or not authority.verify_signature(record)
+        ):
+            raise HTTPException(422, "Persisted verification signature or scope is invalid")
         return record.to_dict()
 
     return router
