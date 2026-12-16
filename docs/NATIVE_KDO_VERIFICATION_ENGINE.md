@@ -339,10 +339,14 @@ must be run by an operator after provisioning:
    `SELECT session_user, workspace_id, enabled FROM public.kdo_verification_workspace_bindings WHERE database_role_name = session_user::text;`.
    Confirm exactly one enabled row for the intended workspace and no
    `service_role` membership.
-2. **Source read privileges.** As that login, read one `director_tasks`,
-   `director_missions`, `director_mission_events` and
-   `kdo_system_testing_evidence` row for the bound workspace. A zero-row result
-   with RLS enabled and no policy means the read path is not provisioned.
+2. **Source read privileges.** The verifier migration installs the SELECT
+   grants and forced workspace-scoped RLS policies for
+   `director_tasks`, `director_missions`, `director_mission_events` and
+   `kdo_system_testing_evidence`. As the dedicated login, confirm the source
+   queries execute under the bound workspace and return no data outside it.
+   The runtime readiness probe verifies the exact policy names, policy roles,
+   workspace/session predicates and that neither the login nor writer role owns
+   the tables.
 3. **Cross-workspace denial.** With the same login, attempt to read another
    workspace's task and mission. Confirm zero rows or an error, never data.
 4. **Append-only denial.** Confirm `UPDATE` and `DELETE` on
@@ -367,10 +371,11 @@ must be run by an operator after provisioning:
    `verification:request` / `verification:read` after review; compose the
    workload token verifier, live grant resolver and DPoP verifier with the new
    adapter using a trusted canonical origin. **Not provisioned.**
-2. Provision a distinct least-privilege database LOGIN per workspace, bind it
-   through the privileged-only workspace-binding table, and grant only the
-   SELECT privileges the canonical task, journal and evidence readers need.
-   Never share one verifier login across workspaces. **Not provisioned.**
+2. Provision a distinct least-privilege database LOGIN per workspace, grant
+   membership in `kdo_verification_writer` only, and insert its one enabled
+   row in the privileged-only workspace-binding table. The migration supplies
+   the SELECT-only table grants and forced workspace RLS policies. Never share
+   one verifier login across workspaces. **Not provisioned.**
 3. Distribute the Director workload **public** verification key to the verifier
    and the verifier public key to Director. Define overlapping rotation,
    revocation, and a key-id rollout plan. The runtime accepts one static public
