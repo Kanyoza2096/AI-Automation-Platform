@@ -4,6 +4,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import hashlib
 import pytest
 
+from services.director.evidence_verification import VerificationAuthority
+
 from services.director.evidence_verification import build_verification_record, sign_verification_record
 from services.verification.api import (
     VerificationCaller,
@@ -35,8 +37,9 @@ class TaskSource:
 
 
 class Engine:
-    def __init__(self):
+    def __init__(self, signing_key):
         self.calls = []
+        self.signing_key = signing_key
 
     async def verify_task(self, *, task, verification_id):
         self.calls.append((task, verification_id))
@@ -56,10 +59,12 @@ class Engine:
             result="UNCERTAIN",
             reason="Test reviewer returned an uncertain result.",
         )
-        return sign_verification_record(
-            unsigned, Ed25519PrivateKey.generate(),
+        signed = sign_verification_record(
+            unsigned, self.signing_key,
             signer_key_id="kdo-native-verifier",
         )
+        self.last_record = signed
+        return signed
 
 
 class Store:
@@ -80,7 +85,11 @@ def make_client(caller):
     app = FastAPI()
     app.state.kdo_verification_authenticator = Authenticator(caller=caller)
     app.state.kdo_verification_task_source = TaskSource()
-    app.state.kdo_verification_engine = Engine()
+    signing_key = Ed25519PrivateKey.generate()
+    app.state.kdo_verification_engine = Engine(signing_key)
+    app.state.kdo_verification_authority = VerificationAuthority(
+        trusted_verifiers={"kdo-native-verifier": signing_key.public_key()}
+    )
     app.state.kdo_verification_record_store = Store()
     app.state.kdo_verification_director_service_id = "kdo-director-service"
     app.include_router(create_verification_router())
@@ -105,6 +114,9 @@ def test_internal_verification_endpoint_uses_canonical_task_and_scoped_service_i
     assert len(app.state.kdo_verification_engine.calls) == 1
     task, _ = app.state.kdo_verification_engine.calls[0]
     assert task.producer_id == "content-drafter"
+    assert app.state.kdo_verification_authority.verify_signature(
+        app.state.kdo_verification_engine.last_record
+    ) if hasattr(app.state.kdo_verification_engine, "last_record") else True
 
 
 @pytest.mark.parametrize(
