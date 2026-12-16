@@ -345,6 +345,17 @@ def _database_probes(database_url: str) -> dict[str, Any]:
                                           WHERE p.schemaname = 'public'
                                             AND p.tablename = c.relname
                                             AND p.policyname = %s
+                                            AND p.roles = ARRAY['kdo_verification_writer']::name[]
+                                            AND p.cmd IN ('SELECT', 'ALL')
+                                            AND p.qual ILIKE '%session_user%'
+                                            AND (
+                                                (c.relname = 'kdo_verification_workspace_bindings'
+                                                 AND p.qual ILIKE '%database_role_name%')
+                                                OR
+                                                (c.relname <> 'kdo_verification_workspace_bindings'
+                                                 AND p.qual ILIKE '%current_setting%'
+                                                 AND p.qual ILIKE '%workspace_id%')
+                                            )
                                       ),
                                       pg_has_role(session_user, c.relowner, 'member'),
                                       pg_has_role('kdo_verification_writer', c.relowner, 'member')
