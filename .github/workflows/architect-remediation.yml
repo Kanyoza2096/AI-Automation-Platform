@@ -118,7 +118,7 @@ jobs:
             tests/test_verification_canonical_task_source.py \
             tests/test_verification_runtime.py \
             tests/test_verification_adapter_integration.py
-      - name: Validate structured whole-KDO evidence and reviewer gates
+      - name: Validate structured whole-KDO evidence and reviewer v2 gates
         run: |
           python -m pytest -q \
             tests/test_verification_evidence_source.py \
