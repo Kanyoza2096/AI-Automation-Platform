@@ -26,17 +26,27 @@ def build_chain(
     event_type="test_completed",
     mission="m-1",
     task="t-1",
+    test_id="catalog.sample",
+    status="passed",
+    duration_ms=1,
 ):
     rows = []
     previous = GENESIS_HASH
     for sequence in range(1, count + 1):
-        payload_json = canonical_json({
+        payload = {
             "event_type": event_type,
             "sequence": sequence,
             "workspace_id": workspace,
             "mission_id": mission,
             "task_id": task,
-        })
+        }
+        if event_type == "test_result":
+            payload.update({
+                "test_id": f"{test_id}.{sequence}",
+                "status": status,
+                "duration_ms": duration_ms,
+            })
+        payload_json = canonical_json(payload)
         payload_sha256 = sha256_text(payload_json)
         created_at = f"2026-12-16T10:0{sequence}:00+00:00"
         record_hash = evidence_record_hash(
@@ -348,3 +358,35 @@ async def test_postgres_reader_rejects_login_bound_to_other_workspace():
 
     with pytest.raises(EvidenceSourceError, match="not bound"):
         await reader.read_workspace_chain(workspace_id="ws-1", limit=5)
+
+
+async def test_test_result_evidence_exposes_only_bounded_structured_facts():
+    rows = build_chain(event_type="test_result", test_id="system.health")
+    records = await load(rows, [journal_event([ref_for(rows[0])])])
+
+    assert records[0].provenance["verification_facts"] == {
+        "event_type": "test_result",
+        "test_id": "system.health.1",
+        "status": "passed",
+        "duration_ms": 1,
+    }
+    assert "detail" not in records[0].provenance["verification_facts"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"test_id": "bad test id"},
+        {"status": "maybe"},
+        {"duration_ms": -1},
+        {"duration_ms": True},
+        {"duration_ms": 3_600_001},
+    ],
+)
+async def test_test_result_evidence_rejects_invalid_structured_facts(overrides):
+    options = {"event_type": "test_result"}
+    options.update(overrides)
+    rows = build_chain(**options)
+
+    with pytest.raises(EvidenceSourceError, match="evidence_test_result_facts_invalid"):
+        await load(rows, [journal_event([ref_for(rows[0])])])
