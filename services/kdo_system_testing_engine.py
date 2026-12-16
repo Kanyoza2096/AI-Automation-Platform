@@ -1027,6 +1027,7 @@ class DurableRunQueue:
         retryable: bool = True,
         retry_delay_seconds: int | None = None,
         dead_letter: bool = False,
+        result: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         row = self.get(run_id, tenant_id=tenant_id, workspace_id=workspace_id)
         if row["status"] in TERMINAL_RUN_STATUSES:
@@ -1060,10 +1061,19 @@ class DurableRunQueue:
                     """
                     UPDATE kdo_system_testing_runs
                     SET status = ?, lease_owner = NULL, lease_expires_at = NULL,
-                        last_error = ?, updated_at = ?, terminal_at = ?
+                        result_json = ?, last_error = ?, updated_at = ?, terminal_at = ?
                     WHERE run_id = ? AND tenant_id = ? AND workspace_id = ?
                     """,
-                    (status, str(error)[:1000], _now_iso(), _now_iso(), run_id, tenant_id, workspace_id),
+                    (
+                        status,
+                        _canonical_json(dict(result)) if isinstance(result, Mapping) else None,
+                        str(error)[:1000],
+                        _now_iso(),
+                        _now_iso(),
+                        run_id,
+                        tenant_id,
+                        workspace_id,
+                    ),
                 )
         return self.get(run_id, tenant_id=tenant_id, workspace_id=workspace_id)
 
@@ -2177,6 +2187,7 @@ class KdoSystemTestingEngine:
                     worker_id=worker_id,
                     error="catalog_test_failures",
                     retryable=False,
+                    result=summary,
                 )
             summary["run_status"] = terminal["status"]
             summary["sandbox_cleaned"] = self._cleanup_sandbox(sandbox)
