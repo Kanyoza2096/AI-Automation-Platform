@@ -34,6 +34,9 @@ CREATE INDEX IF NOT EXISTS idx_director_scheduled_mission_intake_holds_status
 
 ALTER TABLE public.director_scheduled_mission_intake_holds ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.director_scheduled_mission_intake_holds FORCE ROW LEVEL SECURITY;
+CREATE POLICY director_scheduled_mission_intake_holds_service_role
+    ON public.director_scheduled_mission_intake_holds
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 REVOKE ALL ON TABLE public.director_scheduled_mission_intake_holds
     FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.director_scheduled_mission_intake_holds
