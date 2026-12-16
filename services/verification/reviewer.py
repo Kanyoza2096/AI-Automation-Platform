@@ -455,10 +455,10 @@ class KdoIndependentReviewer:
             test_ids = [item["test_id"] for item in observations if item is not None]
             if len(test_ids) != len(set(test_ids)):
                 return "pass_with_duplicate_test_observations"
-            if frozenset(test_ids) != EXPECTED_WHOLE_KDO_TEST_IDS:
-                return "pass_with_incomplete_test_catalog_coverage"
             if any(item["status"] != "passed" for item in observations if item is not None):
                 return "pass_with_nonpassing_test_observation"
+            if frozenset(test_ids) != EXPECTED_WHOLE_KDO_TEST_IDS:
+                return "pass_with_incomplete_test_catalog_coverage"
             if not all(item["met"] for item in criteria):
                 return "pass_with_unmet_criteria"
             return None
