@@ -511,3 +511,34 @@ def test_archived_unstarted_job_requires_scheduler_event_to_precede_archive():
 
     assert receipt["received"] is False
     assert receipt["error"] == "automation_job_scope_or_state_mismatch"
+
+
+def test_invalid_live_job_row_cannot_be_overridden_by_matching_old_archive():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        conn.execute(
+            "DELETE FROM public.director_scheduled_mission_requests WHERE request_id=%s",
+            (request["request_id"],),
+        )
+        _archive_unstarted_job(conn, request)
+        conn.execute(
+            """
+            INSERT INTO public.automation_jobs(
+                id, workspace_id, brand_id, job_id, idempotency_key, status
+            ) VALUES (%s, %s, %s, %s, %s, 'FAILED')
+            """,
+            (
+                request["automation_job_id"],
+                request["workspace_id"],
+                request["brand_id"],
+                request["job_id"],
+                request["automation_job_idempotency_key"],
+            ),
+        )
+        receipt = conn.execute(
+            "SELECT public.record_director_scheduled_mission_request(%s)",
+            (Jsonb(request),),
+        ).fetchone()[0]
+
+    assert receipt["received"] is False
+    assert receipt["error"] == "automation_job_scope_or_state_mismatch"
