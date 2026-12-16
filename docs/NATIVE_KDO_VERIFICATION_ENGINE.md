@@ -517,3 +517,71 @@ A migration search found several tables that store both `tenant_id` and `workspa
 - The core `workspaces` relation remains workspace-ID based and has no canonical `tenant_id` column in the inspected schema. The legacy `tenants` relation has no canonical workspace foreign key.
 
 Therefore, selecting one of these task/resource records as the tenant directory would create an incomplete and circular trust source. No schema change is justified until the platform defines the canonical owner of workspace-to-tenant relationships.
+
+### Platform contract required before production activation
+
+The remaining blocker is a platform ownership and identity contract, not another
+adapter implementation. The following requirements define the acceptance
+boundary for the platform team; they intentionally do not select or create a
+new source of truth.
+
+**1. Canonical workspace ownership**
+
+- The platform must name one authoritative owner for workspace-to-tenant
+  relationships and document who may create, transfer, disable, and audit a
+  binding.
+- Every active workspace must resolve to exactly one active tenant. Missing,
+  duplicate, disabled, or conflicting bindings must fail closed.
+- The resolver must read from the platform's durable production authority,
+  not from task, artifact, API-token, membership, queue, or other resource rows.
+- Workspace transfer must be an explicit audited operation with defined
+  treatment of existing missions, tasks, evidence, database bindings, and
+  verifier records. A resolver must not silently reinterpret historical data.
+- Director startup must receive the resolver as an explicit dependency and
+  verify its availability before registering the System Testing adapter.
+  An empty local registry or an environment-supplied workspace/tenant pair is
+  not an acceptable bootstrap mechanism.
+
+**2. Dedicated System Testing service identity**
+
+- The platform must define a distinct service principal type and issuer. An
+  ordinary Agent Registry token remains an agent identity and must never be
+  relabelled as a service identity.
+- The issued assertion must be signed by a trusted issuer and bind issuer,
+  subject/service actor, audience `kdo-system-testing`, tenant, workspace,
+  exact scope `kdo.testing.mutate`, issued-at, expiry, unique token ID, and
+  key ID.
+- The issuer must verify that the service actor is enabled and has the exact
+  workspace grant at issuance. The receiving boundary must validate signature,
+  issuer, audience, tenant/workspace equality, exact scope, expiry, key status,
+  and revocation/replay policy.
+- Tokens must be short-lived. Key rotation must support an overlap window,
+  explicit key IDs, emergency revocation, and auditable retirement. Private
+  signing material must remain in the issuer's secret boundary.
+- The resulting System Testing principal remains an internal queue/evidence
+  writer only. It must not gain certification, mission admission, task
+  execution, publishing, or general operator authority.
+
+**3. Ordered activation gates**
+
+1. Platform owners document and approve the canonical ownership authority and
+   lifecycle, including transfer and revocation semantics.
+2. Implement and test the resolver against that authority, including unknown,
+   disabled, conflicting, transferred, and cross-tenant workspace cases.
+3. Define and implement the dedicated service-identity issuer and verifier,
+   including short expiry, exact-scope grants, key rotation, revocation, and
+   replay protection.
+4. Add production Director composition that injects both verified dependencies;
+   retain the adapter as unregistered when either dependency is absent or
+   unhealthy.
+5. Run staging integration tests using real isolated identities and durable
+   stores: same-workspace success, cross-workspace denial, disabled binding,
+   expired/revoked token, wrong audience/scope, restart/replay, and evidence
+   persistence/retrieval.
+6. Verify readiness and audit evidence, then obtain a separate explicit
+   production deployment approval. This PR and its passing CI do not authorize
+   migration application, secret provisioning, production wiring, or deploy.
+
+Until all gates pass, the supported state is the current fail-closed one:
+verification components and deterministic tests exist on this branch, while
+the Director System Testing adapter remains absent from production runtime.
