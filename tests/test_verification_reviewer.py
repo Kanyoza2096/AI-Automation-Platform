@@ -356,3 +356,12 @@ async def test_pass_with_incomplete_whole_kdo_catalog_is_downgraded():
 
     assert assessment.result == "UNCERTAIN"
     assert "pass_with_incomplete_test_catalog_coverage" in assessment.reason
+
+
+async def test_pass_with_blocked_test_observation_is_downgraded():
+    records = (evidence("ev-blocked", status="blocked"),)
+
+    assessment, _ = await review(decision(records), records)
+
+    assert assessment.result == "UNCERTAIN"
+    assert "pass_with_nonpassing_test_observation" in assessment.reason
