@@ -55,7 +55,7 @@ from .db_boundary import (
 EVIDENCE_REF_PREFIX = "kdo.testing.evidence:"
 EVIDENCE_ID_PATTERN = re.compile(r"^ev-[0-9a-f]{32}$")
 TEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
-TEST_RESULT_STATUSES = frozenset({"passed", "failed", "insufficient_evidence", "not_tested"})
+TEST_RESULT_STATUSES = frozenset(VALID_OUTCOMES)
 MAX_REF_CHARS = 200
 DEFAULT_MAX_EVIDENCE_REFS = 100
 DEFAULT_MAX_CHAIN_RECORDS = 5000
