@@ -558,7 +558,8 @@ class EventConsumer:
 
             async def admit_and_dispatch():
                 from services.director import get_director
-                from services.director.orchestration.store import MissionRuntimeStore                from services.director.orchestration.runtime import MissionOrchestrationRuntime
+                from services.director.orchestration.store import MissionRuntimeStore
+                from services.director.orchestration.runtime import MissionOrchestrationRuntime
                 from services.director.orchestration.contracts import AdapterRegistry
                 from services.director.orchestration.swarm_planning import SwarmCandidate
                 from services.director.orchestration.automation_job_diagnostics_adapter import (
