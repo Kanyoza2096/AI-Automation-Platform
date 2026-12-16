@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import inspect
 from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -118,11 +119,14 @@ class NativeKdoVerificationEngine:
             raise VerificationEngineError("verification_id_required")
 
         try:
-            evidence = tuple(await self._evidence_source.load_task_evidence(
+            evidence_result = self._evidence_source.load_task_evidence(
                 workspace_id=task.workspace_id,
                 mission_id=task.mission_id,
                 task_id=task.task_id,
-            ))
+            )
+            if inspect.isawaitable(evidence_result):
+                evidence_result = await evidence_result
+            evidence = tuple(evidence_result)
         except Exception as exc:
             raise VerificationEngineError("verification_evidence_source_unavailable") from exc
 
@@ -148,7 +152,10 @@ class NativeKdoVerificationEngine:
             seen.add(item.evidence_id)
 
         try:
-            assessment = await self._reviewer.review(task, evidence)
+            assessment_result = self._reviewer.review(task, evidence)
+            if inspect.isawaitable(assessment_result):
+                assessment_result = await assessment_result
+            assessment = assessment_result
         except Exception as exc:
             raise VerificationEngineError("independent_review_unavailable") from exc
         if not isinstance(assessment, VerificationAssessment):
@@ -190,7 +197,9 @@ class NativeKdoVerificationEngine:
             unsigned, self.__private_signing_key, signer_key_id=self._verifier_id
         )
         try:
-            await self._record_store.persist(signed)
+            persist_result = self._record_store.persist(signed)
+            if inspect.isawaitable(persist_result):
+                await persist_result
         except Exception as exc:
             raise VerificationEngineError("verification_record_persistence_failed") from exc
         return signed
