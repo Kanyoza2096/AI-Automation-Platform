@@ -197,6 +197,7 @@ def test_scheduled_plan_persists_exact_source_job_correlation():
     proposal["trigger_source"] = "scheduled"
     proposal["correlation_id"] = "correlation-123"
     proposal["request_fingerprint"] = "a" * 64
+    proposal["scheduled_slot"] = {"date": "2026-12-15", "hour": 9, "timezone": "Africa/Blantyre"}
     proposal["source_job"] = {
         "source_type": "scheduled_automation_job",
         "workspace_id": "workspace-a",
@@ -219,11 +220,71 @@ def test_scheduled_plan_persists_exact_source_job_correlation():
     assert plan["plan_fingerprint"]
 
 
+def test_manual_plan_persists_exact_authenticated_trigger_receipt():
+    proposal = _proposal()
+    request_id = "8c6eaa9b-cf3a-4f17-8d2a-87e1cfa4fbc2"
+    proposal.update({
+        "trigger_source": "manual",
+        "request_id": request_id,
+        "idempotency_key": "manual-content:" + request_id,
+        "correlation_id": "5a37b7b8-63d4-5e1e-9a1a-6b7e1b8d1d12",
+        "request_fingerprint": "a" * 64,
+        "platform": "facebook",
+    })
+    policy = _policy(
+        auto_admit_actions=["manual_content_research"],
+        approval_modes={"manual_content_research": "none", "content_publish": "dual"},
+    )
+    decision = evaluate_scheduled_mission_admission(
+        workspace_id="workspace-a", proposal=proposal, policy=policy,
+        action_type="manual_content_research",
+    )
+    plan = build_workspace_mission_plan(
+        workspace_id="workspace-a", proposal=proposal, admission_decision=decision,
+    )
+    assert plan["trigger_source"] == "manual"
+    assert plan["manual_trigger_receipt"] == {
+        "source_type": "authenticated_manual_request",
+        "workspace_id": "workspace-a",
+        "brand_id": "brand-a",
+        "request_id": request_id,
+        "idempotency_key": "manual-content:" + request_id,
+        "correlation_id": proposal["correlation_id"],
+        "request_fingerprint": "a" * 64,
+        "platform": "facebook",
+    }
+    assert plan["plan_fingerprint"]
+
+
+def test_manual_plan_rejects_unbound_trigger_receipt():
+    proposal = _proposal()
+    proposal.update({
+        "trigger_source": "manual",
+        "idempotency_key": "manual-content:wrong-request",
+        "correlation_id": "correlation-1",
+        "request_fingerprint": "b" * 64,
+        "platform": "facebook",
+    })
+    policy = _policy(
+        auto_admit_actions=["manual_content_research"],
+        approval_modes={"manual_content_research": "none", "content_publish": "dual"},
+    )
+    decision = evaluate_scheduled_mission_admission(
+        workspace_id="workspace-a", proposal=proposal, policy=policy,
+        action_type="manual_content_research",
+    )
+    with pytest.raises(MissionAdmissionPolicyError, match="manual_trigger_receipt_invalid"):
+        build_workspace_mission_plan(
+            workspace_id="workspace-a", proposal=proposal, admission_decision=decision,
+        )
+
+
 def test_scheduled_plan_rejects_source_job_scope_or_idempotency_mismatch():
     proposal = _proposal()
     proposal["trigger_source"] = "scheduled"
     proposal["correlation_id"] = "correlation-123"
     proposal["request_fingerprint"] = "b" * 64
+    proposal["scheduled_slot"] = {"date": "2026-12-15", "hour": 9, "timezone": "Africa/Blantyre"}
     proposal["source_job"] = {
         "source_type": "scheduled_automation_job",
         "workspace_id": "workspace-other",

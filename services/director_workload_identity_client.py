@@ -152,6 +152,7 @@ class DirectorWorkloadClient:
         self._lock = threading.Lock()
         self._token: str | None = None
         self._token_expires_at = 0
+        self._scoped_tokens: dict[tuple[str, ...], tuple[str, int]] = {}
 
     def _observe_session_expiry(self, value: Any) -> None:
         """Record the registry session expiry when the server reports it."""
@@ -320,7 +321,7 @@ class DirectorWorkloadClient:
             )
         )
 
-    def _issue_token(self, identity: Mapping[str, Any]) -> str:
+    def _issue_token(self, identity: Mapping[str, Any], requested_scopes: Sequence[str] | None = None) -> str:
         challenge = self._post(self._endpoint("/workload/nonce"), identity)
         token_uri = str(challenge.get("token_endpoint_uri") or "")
         parsed = urlsplit(token_uri)
@@ -337,11 +338,12 @@ class DirectorWorkloadClient:
             uri=token_uri,
             nonce=str(challenge.get("nonce") or ""),
         )
+        requested = tuple(sorted(set(requested_scopes or ("director:read", "director:swarm"))))
         token_payload = self._post(
             self._endpoint("/workload/token"),
             {
                 **identity,
-                "requested_scopes": ["director:read", "director:swarm"],
+                "requested_scopes": list(requested),
                 "possession_proof": proof,
             },
         )
@@ -350,11 +352,15 @@ class DirectorWorkloadClient:
         scopes = set(token_payload.get("scope") or [])
         if (
             token_payload.get("token_type") != "DPoP"
-            or not token or expires < 1 or "director:swarm" not in scopes
+            or not token or expires < 1 or not set(requested).issubset(scopes)
         ):
             raise DirectorWorkloadDispatchError("director_workload_token_response_invalid")
-        self._token = token
-        self._token_expires_at = int(self.clock()) + expires
+        expiry = int(self.clock()) + expires
+        if requested == ("director:read", "director:swarm"):
+            self._token = token
+            self._token_expires_at = expiry
+        else:
+            self._scoped_tokens[requested] = (token, expiry)
         self._observe_session_expiry(token_payload.get("session_expires_at"))
         return token
 
@@ -391,7 +397,10 @@ class DirectorWorkloadClient:
         )
         scopes = set(result.get("granted_scopes") or [])
         expiry = self._parse_session_expiry(result.get("expires_at"))
-        expected_scopes = {"director:read", "director:dispatch", "director:swarm"}
+        expected_scope_sets = {
+            frozenset({"director:read", "director:dispatch", "director:swarm"}),
+            frozenset({"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"}),
+        }
         if (
             result.get("status") != "active"
             or result.get("workspace_id") != self.workspace_id
@@ -400,7 +409,7 @@ class DirectorWorkloadClient:
             or not result.get("session_id").strip()
             or not isinstance(result.get("environment"), str)
             or not result.get("environment").strip()
-            or scopes != expected_scopes
+            or frozenset(scopes) not in expected_scope_sets
             or result.get("key_expires_at") is not None
             or result.get("authority_added") is not False
             or result.get("renewal_source") != "director_workload_self_renewal"
@@ -413,6 +422,7 @@ class DirectorWorkloadClient:
             )
         self._token = None
         self._token_expires_at = 0
+        self._scoped_tokens.clear()
         self._observe_session_expiry(expiry)
         self.last_renewal_receipt = {
             "session_id": str(result["session_id"]),
@@ -447,6 +457,24 @@ class DirectorWorkloadClient:
                 self._renew_session()
                 return self._issue_token(identity)
 
+    def _access_token_for_scopes(self, requested_scopes: Sequence[str]) -> str:
+        """Acquire a separately cached token for one exact least-privilege scope set."""
+        requested = tuple(sorted(set(str(scope) for scope in requested_scopes)))
+        if not requested or "director:publish_handoff" not in requested:
+            raise DirectorWorkloadDispatchError("director_workload_scoped_token_request_invalid")
+        with self._lock:
+            cached = self._scoped_tokens.get(requested)
+            if cached and cached[1] > int(self.clock()) + 15:
+                return cached[0]
+            identity = {"workspace_id": self.workspace_id, "agent_id": self.agent_id, "public_jwk": self.public_jwk}
+            try:
+                return self._issue_token(identity, requested_scopes=requested)
+            except DirectorWorkloadDispatchError as exc:
+                if not self._is_expired_session_error(exc):
+                    raise
+                self._renew_session()
+                return self._issue_token(identity, requested_scopes=requested)
+
     def _resource_nonce(self, token: str) -> str:
         nonce_response = self._post(
             self._endpoint("/workload/resource-nonce"),
@@ -458,8 +486,10 @@ class DirectorWorkloadClient:
             raise DirectorWorkloadDispatchError("director_workload_resource_nonce_invalid")
         return nonce
 
-    def _authorized_post(self, path: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        token = self._access_token()
+    def _authorized_post(
+        self, path: str, body: Mapping[str, Any], *, requested_scopes: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        token = self._access_token_for_scopes(requested_scopes) if requested_scopes else self._access_token()
         try:
             nonce = self._resource_nonce(token)
         except DirectorWorkloadDispatchError as exc:
@@ -467,9 +497,13 @@ class DirectorWorkloadClient:
                 raise
             # A token cached just before the session expired must be discarded.
             # Re-acquisition may renew the session once; the retry is bounded.
-            self._token = None
-            self._token_expires_at = 0
-            token = self._access_token()
+            if requested_scopes:
+                self._scoped_tokens.pop(tuple(sorted(set(requested_scopes))), None)
+                token = self._access_token_for_scopes(requested_scopes)
+            else:
+                self._token = None
+                self._token_expires_at = 0
+                token = self._access_token()
             nonce = self._resource_nonce(token)
         target_uri = self.origin + path
         proof = self._proof(
@@ -485,6 +519,28 @@ class DirectorWorkloadClient:
             proof=proof,
         )
 
+    def handoff_publish(self, *, mission_id: str, correlation_id: str) -> dict[str, Any]:
+        """Attempt the autonomous handoff only with the separately granted publish scope."""
+        mission = str(mission_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", mission):
+            return {"status": "held", "reason": "mission_id_invalid", "external_actions_permitted": False}
+        path = self._endpoint(f"/missions/{mission}/orchestration/publish/handoff")
+        for attempt in range(2):
+            try:
+                return self._authorized_post(
+                    path, {},
+                    requested_scopes=("director:read", "director:dispatch", "director:swarm", "director:publish_handoff"),
+                )
+            except DirectorWorkloadDispatchError as exc:
+                reason = _safe_outcome(exc)
+                error_text = str(exc)
+                retryable = bool(re.search(r":(?:500|502|503|504):", error_text)) or "director_workload_endpoint_unavailable" in error_text
+                if attempt == 0 and retryable:
+                    continue
+                logger.warning("Director autonomous publish handoff held mission_id=%s reason=%s", mission, reason)
+                return {"status": "held", "reason": reason, "external_actions_permitted": False}
+
+
     MAX_FOLLOW_UP_ASSESSMENTS = 2
 
     def dispatch_mission(
@@ -497,6 +553,7 @@ class DirectorWorkloadClient:
         task_dependencies: Mapping[str, Sequence[str]] | None = None,
         candidate_assignments: Sequence[Mapping[str, Any]] | None = None,
         complexity_score: float | None = None,
+        publish_handoff: bool = False,
     ) -> dict[str, Any]:
         """Assess, execute bounded waves, then let Director reassess actual findings.
 
@@ -721,6 +778,12 @@ class DirectorWorkloadClient:
                 {},
             )
 
+        publish_handoff_receipt = None
+        if finalization is not None and publish_handoff:
+            publish_handoff_receipt = self.handoff_publish(
+                mission_id=mission, correlation_id=correlation,
+            )
+
         return {
             "mission_id": mission,
             "assessment": assessments[0],
@@ -730,6 +793,7 @@ class DirectorWorkloadClient:
             "status": "dispatched" if waves else "already_completed",
             "stop_reason": stop_reason,
             "mission_finalization": finalization,
+            "publish_handoff": publish_handoff_receipt,
             "external_actions_permitted": False,
             "canonical_task_state_changed": False,
         }

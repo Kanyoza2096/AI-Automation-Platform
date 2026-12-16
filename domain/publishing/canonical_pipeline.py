@@ -76,7 +76,7 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 logger = logging.getLogger("kanyoza.domain.publishing.canonical_pipeline")
 
@@ -333,6 +333,7 @@ async def run_canonical_publish(
     brand: Optional[Any] = None,
     automation_job_id: Optional[str] = None,
     idempotency_key: Optional[str] = None,
+    correlation_id: Optional[str] = None,
     execution_managed: bool = False,
     image_url: Optional[str] = None,
     image_bytes: Optional[bytes] = None,
@@ -344,7 +345,7 @@ async def run_canonical_publish(
     from core.decision_gate import DecisionGateError, decision_gate
     from core.metabolism import MetabolismError
 
-    trace = PipelineTrace()
+    trace = PipelineTrace(correlation_id=str(correlation_id or "").strip() or uuid.uuid4().hex)
     ws = (workspace_id or "").strip()
     if not ws:
         return {
@@ -689,6 +690,8 @@ async def run_canonical_publish(
                 risk_level=risk_level,
                 payload={
                     **content,
+                    **({"director_handoff": dict(kwargs["director_handoff"])}
+                       if isinstance(kwargs.get("director_handoff"), Mapping) else {}),
                     **({"media_url": image_url} if image_url else {}),
                     **(
                         {"image_bytes_b64": base64.b64encode(image_bytes).decode("ascii")}

@@ -181,6 +181,39 @@ def test_manual_request_validator_rejects_tampering_and_scheduled_identity():
         validate_director_mission_request(request)
 
 
+def test_manual_trigger_receipt_lookup_is_exact_read_only_and_service_role_only():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "230_director_manual_mission_receipt_lookup.sql"
+    ).read_text(encoding="utf-8")
+    assert "get_director_manual_mission_request" in migration
+    assert "r.workspace_id = p_workspace_id" in migration
+    assert "r.request_id = p_request_id" in migration
+    assert "r.brand_id = p_brand_id" in migration
+    assert "r.idempotency_key = p_idempotency_key" in migration
+    assert "r.request_fingerprint = p_request_fingerprint" in migration
+    assert "r.trigger_source = 'manual'" in migration
+    assert "GRANT EXECUTE" in migration and "TO service_role" in migration
+    assert "UPDATE public.director_scheduled_mission_requests" not in migration
+
+
+def test_publish_handoff_audit_event_is_allowed_without_granting_authority():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "231_director_publish_handoff_audit_event.sql"
+    ).read_text(encoding="utf-8")
+    assert "director_publish_handoff_authority_granted" in migration
+    assert "director_swarm_authority_granted" in migration
+    assert "ALTER TABLE public.agent_workload_identity_audit" in migration
+    assert "INSERT INTO" not in migration and "UPDATE public.agent_identities" not in migration
+
+
 def test_manual_inbox_migration_is_separate_from_automation_job_binding():
     from pathlib import Path
 

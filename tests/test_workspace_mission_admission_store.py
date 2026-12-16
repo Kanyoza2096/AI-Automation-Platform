@@ -129,7 +129,14 @@ def test_manual_content_research_auto_admits_only_when_explicitly_pre_authorised
     policy["auto_admit_actions"].append("manual_content_research")
     policy["approval_modes"]["manual_content_research"] = "none"
     proposal = _proposal()
-    proposal["trigger_source"] = "manual"
+    proposal.update({
+        "trigger_source": "manual",
+        "request_id": "8c6eaa9b-cf3a-4f17-8d2a-87e1cfa4fbc2",
+        "idempotency_key": "manual-content:8c6eaa9b-cf3a-4f17-8d2a-87e1cfa4fbc2",
+        "correlation_id": "5a37b7b8-63d4-5e1e-9a1a-6b7e1b8d1d12",
+        "request_fingerprint": "a" * 64,
+        "platform": "facebook",
+    })
     db = _DB(
         {"found": True, "policy": policy, "revision": 8},
         {"persisted": True, "mission_id": "manual-mission", "task_ids": ["task-a"]},

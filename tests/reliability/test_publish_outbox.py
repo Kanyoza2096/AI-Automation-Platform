@@ -32,3 +32,69 @@ def test_publish_outbox_reuses_same_idempotency_within_workspace():
         idempotency_key="same-key", platform="facebook"
     )
     assert second.id == first.id
+
+def _director_handoff_outbox_item():
+    import hashlib
+    from core.decision_gate import DecisionSource, decision_gate
+    from core.publish_outbox import OutboxItem
+
+    caption = "A grounded brand update from the Knowledge Base."
+    refs = ["kdo-kb:entry-123"]
+    action_parameters = {
+        "workspace_id": "ws-a", "mission_id": "mission-a", "brand_id": "brand-a",
+        "platform": "facebook", "topic": "Knowledge Base topic",
+        "caption_sha256": hashlib.sha256(caption.encode()).hexdigest(),
+        "knowledge_refs": refs, "trigger_source": "manual",
+        "idempotency_key": "director-mission-publish:mission-a", "correlation_id": "corr-a",
+    }
+    digest = decision_gate.canonical_parameter_digest(action_parameters)
+    item = OutboxItem(
+        id="obx-director-a", workspace_id="ws-a", decision_id="decision-a",
+        correlation_id="corr-a", idempotency_key="director-mission-publish:mission-a",
+        brand_id="brand-a", platform="facebook", caption=caption, topic="Knowledge Base topic",
+        payload={"director_handoff": {
+            "mission_id": "mission-a", "workspace_plan_id": "plan-a", "trigger_source": "manual",
+            "director_agent_id": "director-a", "draft_task_id": "draft-task",
+            "knowledge_task_id": "kb-task", "plan_fingerprint": "a" * 64,
+            "knowledge_evidence": [{"ref": refs[0], "title": "KB entry"}],
+            "caption_sha256": action_parameters["caption_sha256"],
+            "action_parameters": action_parameters,
+        }},
+    )
+    decision = type("Decision", (), {
+        "source": DecisionSource.DIRECTOR_AUTO, "action_name": "publish", "approved": True,
+        "correlation_id": "corr-a",
+        "metadata": {"action_parameter_digest": digest, "trigger_source": "manual",
+            "brand_id": "brand-a", "platform": "facebook", "bounded_auto_authorization": True},
+    })()
+    return item, decision
+
+
+def test_director_outbox_revalidates_exact_decision_and_content_digest(monkeypatch):
+    from core.publish_outbox import PublishOutbox
+
+    item, decision = _director_handoff_outbox_item()
+    monkeypatch.setattr("core.publish_authorization.assert_publish_allowed", lambda *a, **k: decision)
+    PublishOutbox()._validate_director_handoff(item)
+
+
+def test_director_outbox_rejects_content_changed_after_authorization(monkeypatch):
+    import pytest
+    from core.publish_outbox import PublishOutbox
+
+    item, decision = _director_handoff_outbox_item()
+    item.caption = "A different caption."
+    monkeypatch.setattr("core.publish_authorization.assert_publish_allowed", lambda *a, **k: decision)
+    with pytest.raises(RuntimeError, match="payload no longer matches"):
+        PublishOutbox()._validate_director_handoff(item)
+
+
+def test_director_outbox_rejects_non_kb_evidence():
+    import pytest
+    from core.publish_outbox import PublishOutbox
+
+    item, _ = _director_handoff_outbox_item()
+    item.payload["director_handoff"]["knowledge_evidence"][0]["ref"] = "https://example.com"
+    with pytest.raises(RuntimeError, match="Knowledge Base evidence"):
+        PublishOutbox()._validate_director_handoff(item)
+

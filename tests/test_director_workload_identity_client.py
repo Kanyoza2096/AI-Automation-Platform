@@ -1689,3 +1689,111 @@ def test_director_workload_dispatch_preflights_all_tasks_before_any_wave():
     assert result["worker_waves"] == []
     assert wave_calls == []
     assert result["canonical_task_state_changed"] is False
+
+def test_publish_handoff_requests_only_the_separate_director_publish_scope(monkeypatch):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example", workspace_id="workspace-a",
+        agent_id="director-agent-a", private_key_b64=_seed_b64(),
+    )
+    captured = {}
+    scopes = ("director:read", "director:dispatch", "director:swarm", "director:publish_handoff")
+
+    def fake_post(path, body):
+        if path.endswith("/workload/nonce"):
+            return {"token_endpoint_uri": "https://kdo.example/director/workload/token",
+                "nonce": "nonce-a", "purpose": "issuance"}
+        captured.update(body)
+        return {"token_type": "DPoP", "access_token": "scoped-token", "expires_in": 600,
+            "scope": list(scopes), "session_expires_at": None}
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    monkeypatch.setattr(client, "_proof", lambda **kwargs: "signed-proof")
+    token = client._issue_token(
+        {"workspace_id": "workspace-a", "agent_id": "director-agent-a", "public_jwk": client.public_jwk},
+        requested_scopes=scopes,
+    )
+    assert token == "scoped-token"
+    assert captured["requested_scopes"] == sorted(scopes)
+    assert client._scoped_tokens[tuple(sorted(scopes))][0] == "scoped-token"
+
+
+def test_publish_handoff_fails_closed_when_dedicated_scope_is_not_granted(monkeypatch):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example", workspace_id="workspace-a",
+        agent_id="director-agent-a", private_key_b64=_seed_b64(),
+    )
+    captured = {}
+
+    def reject(path, body, *, requested_scopes=None):
+        captured["path"] = path
+        captured["scopes"] = requested_scopes
+        raise DirectorWorkloadDispatchError("director_workload_http_rejected:403:workload_scope_not_granted")
+
+    monkeypatch.setattr(client, "_authorized_post", reject)
+    result = client.handoff_publish(mission_id="mission-a", correlation_id="correlation-a")
+    assert result["status"] == "held"
+    assert result["external_actions_permitted"] is False
+    assert captured["path"].endswith("/missions/mission-a/orchestration/publish/handoff")
+    assert "director:publish_handoff" in captured["scopes"]
+
+
+def test_dispatch_mission_calls_publish_handoff_only_after_advisory_finalization(monkeypatch):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example", workspace_id="workspace-a",
+        agent_id="director-agent-a", private_key_b64=_seed_b64(),
+    )
+    order = []
+
+    def fake_authorized_post(path, body):
+        if path.endswith("/swarm/assess"):
+            order.append("assess")
+            return {"spawned_agents": ["agent-a"], "agents": {"agent-a": {"task_id": "task-a"}}}
+        if path.endswith("/worker-wave"):
+            order.append("worker-wave")
+            return {"status": "completed", "results": [{"status": "completed"}]}
+        if path.endswith("/advisory/finalize"):
+            order.append("finalize")
+            return {"status": "partial", "authority": "none"}
+        raise AssertionError(path)
+
+    def fake_handoff(*, mission_id, correlation_id):
+        order.append("publish-handoff")
+        return {"status": "queued_for_publication", "mission_id": mission_id}
+
+    monkeypatch.setattr(client, "_authorized_post", fake_authorized_post)
+    monkeypatch.setattr(client, "handoff_publish", fake_handoff)
+    result = client.dispatch_mission(
+        mission_id="mission-a", task_ids=["task-a"], correlation_id="corr-a",
+        request_id="request-a", task_dependencies={"task-a": []},
+        candidate_assignments=[{"agent_id": "agent-a", "task_id": "task-a",
+            "engine_id": "content_drafting", "capability": "content.draft_text",
+            "role": "Drafter", "priority": 1, "estimated_tokens": 100}],
+        publish_handoff=True,
+    )
+    assert order == ["assess", "worker-wave", "assess", "finalize", "publish-handoff"]
+    assert result["publish_handoff"]["status"] == "queued_for_publication"
+    assert result["external_actions_permitted"] is False
+
+def test_director_workload_client_renews_with_separately_granted_publish_scope():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example", workspace_id="workspace-a",
+        agent_id="director-agent-a", private_key_b64=_seed_b64(),
+    )
+    client._scoped_tokens[("director:publish_handoff",)] = ("stale-token", 1)
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            receipt = _renewal_receipt()
+            receipt["granted_scopes"] = [
+                "director:read", "director:dispatch", "director:swarm", "director:publish_handoff"
+            ]
+            return receipt
+        raise AssertionError(path)
+
+    client._post = fake_post
+    client.renew_session()
+    assert client.last_renewal_receipt["session_id"] == "wds-new"
+    assert client._scoped_tokens == {}
+

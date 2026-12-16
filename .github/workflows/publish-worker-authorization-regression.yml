@@ -1,0 +1,55 @@
+name: Publish worker authorization regression
+
+on:
+  pull_request:
+    paths:
+      - "services/publish_worker.py"
+      - "core/director_workload_identity.py"
+      - "services/director/workload_identity_api.py"
+      - "services/director/api.py"
+      - "services/v71_19_agent_registry_postgres_repository.py"
+      - "tests/test_staging_e2e_publish.py"
+      - "tests/test_director_workload_identity.py"
+      - "tests/test_director_workload_identity_api.py"
+      - "tests/test_director_auth_boundary.py"
+      - ".github/workflows/publish-worker-authorization-regression.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-worker-authorization-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish-worker-authorization:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install "pytest>=8,<9" "pytest-asyncio>=0.23,<1"
+      - name: Compile authorization and workload identity modules
+        run: |
+          python -m py_compile core/director_workload_identity.py
+          python -m py_compile services/director/workload_identity_api.py
+          python -m py_compile services/director/api.py
+          python -m py_compile services/v71_19_agent_registry_postgres_repository.py
+          python -m py_compile services/publish_worker.py
+      - name: Run Director identity and publish authorization regressions
+        run: |
+          python -m pytest -q tests/test_director_workload_identity.py
+          python -m pytest -q tests/test_director_workload_identity_api.py
+          python -m pytest -q tests/test_director_auth_boundary.py
+          python -m pytest -q tests/test_staging_e2e_publish.py -k "publish_worker"

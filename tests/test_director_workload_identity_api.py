@@ -459,6 +459,14 @@ def test_canonical_director_app_installs_workload_identity_boundary():
 
 
 
+def test_publish_handoff_route_requires_its_dedicated_scope():
+    from services.director.workload_identity_api import _route_policy
+
+    assert _route_policy("POST", "/missions/mission-a/orchestration/publish/handoff") == "director:publish_handoff"
+    assert _route_policy("POST", "/missions/mission-a/orchestration/advisory/finalize") == "director:swarm"
+    assert _route_policy("GET", "/missions/mission-a/orchestration/publish/handoff") is None
+
+
 def test_advisory_swarm_workload_guard_requires_exact_signed_agent_scope():
     from services.director.api import _require_human_or_advisory_swarm_director_context
 
@@ -532,6 +540,42 @@ def test_advisory_swarm_workload_guard_fails_closed_on_scope_identity_or_auth_mi
         _require_human_or_advisory_swarm_director_context(
             context, identity, principal, workspace
         )
+    assert exc.value.status_code == 403
+
+
+def test_director_publish_handoff_guard_requires_its_own_scope():
+    from fastapi import HTTPException
+    from services.director.api import _require_director_publish_handoff_context
+
+    context = SimpleNamespace(principal_type="agent", auth_method="workload_token",
+        species_privileges=False, workspace_id="workspace-a",
+        principal_id="director-agent-a", role="operator")
+    identity = SimpleNamespace(valid=True)
+    swarm_only = SimpleNamespace(actor_type="agent", agent_id="director-agent-a",
+        workspace_id="workspace-a", scopes=frozenset({"director:swarm"}))
+    with pytest.raises(HTTPException) as exc:
+        _require_director_publish_handoff_context(context, identity, swarm_only, "workspace-a")
+    assert exc.value.status_code == 403
+
+    publish = SimpleNamespace(actor_type="agent", agent_id="director-agent-a",
+        workspace_id="workspace-a", scopes=frozenset({"director:read", "director:publish_handoff"}))
+    assert _require_director_publish_handoff_context(context, identity, publish, "workspace-a") == "director-agent-a"
+
+
+def test_director_publish_handoff_guard_rejects_cross_workspace_and_unverified_identity():
+    from fastapi import HTTPException
+    from services.director.api import _require_director_publish_handoff_context
+
+    context = SimpleNamespace(principal_type="agent", auth_method="workload_token",
+        species_privileges=False, workspace_id="workspace-a",
+        principal_id="director-agent-a", role="operator")
+    principal = SimpleNamespace(actor_type="agent", agent_id="director-agent-a",
+        workspace_id="workspace-b", scopes=frozenset({"director:publish_handoff"}))
+    with pytest.raises(HTTPException) as exc:
+        _require_director_publish_handoff_context(context, SimpleNamespace(valid=True), principal, "workspace-a")
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        _require_director_publish_handoff_context(context, SimpleNamespace(valid=False), principal, "workspace-a")
     assert exc.value.status_code == 403
 
 
@@ -1000,7 +1044,7 @@ def test_workload_token_body_accepts_exact_director_swarm_scope_set():
     assert body.requested_scopes == ["director:read", "director:dispatch", "director:swarm"]
 
 
-def test_workload_token_body_rejects_more_than_three_scopes():
+def test_workload_token_body_rejects_more_than_four_scopes():
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
@@ -1008,7 +1052,7 @@ def test_workload_token_body_rejects_more_than_three_scopes():
             workspace_id="workspace-a",
             agent_id="director-a",
             public_jwk={"kty": "OKP", "crv": "Ed25519", "x": "A" * 43},
-            requested_scopes=["director:read", "director:dispatch", "director:swarm", "engineering:execute_build"],
+            requested_scopes=["director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "engineering:execute_build"],
             possession_proof="proof",
         )
 

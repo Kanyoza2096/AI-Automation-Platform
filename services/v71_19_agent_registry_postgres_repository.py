@@ -457,6 +457,58 @@ class PostgresAgentRegistryRepository:
                 })),
             )
 
+    def grant_director_publish_handoff_authority(self, *, identity: Any, expected_fingerprint: str,
+                                               permission: Any, actor_id: str, reason: str,
+                                               environment: str) -> None:
+        """Atomically add only director:publish_handoff and record its dedicated audit event."""
+        from services.v71_1_agent_identity import AgentStatus
+        from services.v71_2_agent_capability_permissions import PermissionEffect
+        workspace = str(identity.workspace_id).strip()
+        agent = str(identity.agent_id).strip()
+        actor, why, env = str(actor_id or "").strip(), str(reason or "").strip(), str(environment or "").strip()
+        expected = str(expected_fingerprint or "").strip()
+        base = {"director:read", "director:dispatch"}
+        target = set(identity.declared_capabilities)
+        if not all((workspace, agent, actor, why, env, expected)):
+            raise ValueError("workspace, agent, actor, reason, environment and fingerprint are required")
+        if (identity.agent_class != "director" or identity.status != AgentStatus.ACTIVE
+            or target != base | {"director:swarm", "director:publish_handoff"}
+            or identity.identity_fingerprint != identity.fingerprint()
+            or permission.workspace_id != workspace or permission.agent_id != agent
+            or permission.capability != "director:publish_handoff"
+            or permission.effect != PermissionEffect.ALLOW
+            or dict(permission.scope) != {"environment": env}
+            or permission.permission_fingerprint != permission.fingerprint()):
+            raise ValueError("Director publish-handoff grant is outside the bounded authority contract")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                "UPDATE public.agent_identities SET declared_capabilities = %s::jsonb, metadata = %s::jsonb, identity_fingerprint = %s, updated_at = now() WHERE workspace_id = %s AND agent_id = %s AND agent_class = 'director' AND status = 'active' AND declared_capabilities = %s::jsonb AND identity_fingerprint = %s",
+                (self._json(list(identity.declared_capabilities)), self._json(dict(identity.metadata)),
+                 identity.identity_fingerprint, workspace, agent, self._json(sorted(target - {"director:publish_handoff"})), expected),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Director identity changed or is not at the expected pre-handoff revision")
+            cursor.execute(
+                """INSERT INTO public.agent_capability_permissions
+                       (permission_id, workspace_id, agent_id, capability, effect, scope_json, version, permission_fingerprint)
+                   VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (permission.permission_id, workspace, agent, permission.capability, permission.effect.value,
+                 self._json(dict(permission.scope)), permission.version, permission.permission_fingerprint),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Director publish-handoff permission insert conflicted; transaction rolled back")
+            cursor.execute(
+                "INSERT INTO public.agent_workload_identity_audit (workspace_id, agent_id, actor_id, event_type, reason, details) VALUES (%s, %s, %s, 'director_publish_handoff_authority_granted', %s, %s::jsonb)",
+                (workspace, agent, actor, why, self._json({
+                    "environment": env, "previous_scopes": sorted(target - {"director:publish_handoff"}),
+                    "granted_scopes": sorted(target), "new_scope": "director:publish_handoff",
+                    "allowed_routes": ["POST /missions/{mission_id}/orchestration/publish/handoff"],
+                    "swarm_scope_is_not_publish_authority": True,
+                    "unrestricted_execution_authority": False,
+                })),
+            )
+
     def upgrade_director_swarm_authority(self, *, identity: Any, expected_fingerprint: str,
                                          permission: Any, actor_id: str, reason: str,
                                          environment: str) -> None:
@@ -768,8 +820,9 @@ class PostgresAgentRegistryRepository:
                 or set(identity.declared_capabilities) not in (
                     {"director:read", "director:dispatch"},
                     {"director:read", "director:dispatch", "director:swarm"},
+                    {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
                 )
-                or len(identity.declared_capabilities) not in (2, 3)
+                or len(identity.declared_capabilities) not in (2, 3, 4)
             ):
                 raise RegistryRecordConflict("Director identity is inactive or outside the least-privilege contract")
 
@@ -845,16 +898,9 @@ class PostgresAgentRegistryRepository:
                     scope = json.loads(scope)
                 normalized.append((capability, effect, scope))
             expected = {
-                ("director:read", "allow", json.dumps({"environment": env}, sort_keys=True)),
-                ("director:dispatch", "allow", json.dumps({"environment": env}, sort_keys=True)),
+                (capability, "allow", json.dumps({"environment": env}, sort_keys=True))
+                for capability in identity.declared_capabilities
             }
-            if set(identity.declared_capabilities) == {
-                "director:read", "director:dispatch", "director:swarm"
-            }:
-                expected.add((
-                    "director:swarm", "allow",
-                    json.dumps({"environment": env}, sort_keys=True),
-                ))
             actual = {
                 (capability, effect, json.dumps(scope, sort_keys=True))
                 for capability, effect, scope in normalized
@@ -985,7 +1031,7 @@ class PostgresAgentRegistryRepository:
 
         actor = "machine:" + agent
         creation_reason = "Director workload self-renewal after registered-key possession proof"
-        required_capabilities = {"director:read", "director:dispatch", "director:swarm"}
+        required_capabilities = None  # Set from the fingerprint-verified identity below.
 
         with self._transaction(workspace) as cursor:
             cursor.execute(
@@ -1017,8 +1063,11 @@ class PostgresAgentRegistryRepository:
                 or identity.status != AgentStatus.ACTIVE
                 or identity.agent_class != "director"
                 or identity.identity_fingerprint != identity.fingerprint()
-                or set(identity.declared_capabilities) != required_capabilities
-                or len(identity.declared_capabilities) != 3
+                or set(identity.declared_capabilities) not in (
+                    {"director:read", "director:dispatch", "director:swarm"},
+                    {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                )
+                or len(identity.declared_capabilities) not in (3, 4)
             ):
                 raise RegistryRecordConflict(
                     "Director identity is inactive or outside the swarm workload contract"
@@ -1063,6 +1112,7 @@ class PostgresAgentRegistryRepository:
                     ORDER BY capability FOR SHARE""",
                 (workspace, agent),
             )
+            required_capabilities = set(identity.declared_capabilities)
             grants = cursor.fetchall()
             normalized = []
             for capability, effect, scope in grants:
@@ -1115,7 +1165,7 @@ class PostgresAgentRegistryRepository:
                     return {
                         "session_id": live_session_id, "key_id": key_id,
                         "expires_at": live_expiry, "environment": env,
-                        "key_expires_at": None, "reused": True,
+                        "key_expires_at": None, "reused": True, "granted_scopes": sorted(required_capabilities),
                     }
 
                 extension_reason = (
@@ -1158,7 +1208,7 @@ class PostgresAgentRegistryRepository:
                 return {
                     "session_id": live_session_id, "key_id": key_id,
                     "expires_at": target_expiry, "environment": env,
-                    "key_expires_at": None, "reused": False,
+                    "key_expires_at": None, "reused": False, "granted_scopes": sorted(required_capabilities),
                 }
 
             cursor.execute(
@@ -1223,7 +1273,7 @@ class PostgresAgentRegistryRepository:
             )
             return {
                 "session_id": sid, "key_id": key_id, "expires_at": expires_at,
-                "environment": env, "key_expires_at": None, "reused": False,
+                "environment": env, "key_expires_at": None, "reused": False, "granted_scopes": sorted(required_capabilities),
             }
 
     def create_workload_session(

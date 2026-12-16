@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import date
 from typing import Any, Mapping
 
 SCHEMA_VERSION = "kdo.director.workspace-mission-plan.v1"
@@ -268,6 +269,39 @@ def build_workspace_mission_plan(
             raise MissionAdmissionPolicyError("scheduled_source_job_correlation_mismatch")
     elif source_job is not None:
         raise MissionAdmissionPolicyError("manual_proposal_cannot_bind_scheduled_job")
+    trigger_source = str(proposal.get("trigger_source") or ("scheduled" if isinstance(source_job, Mapping) else "legacy")).strip().lower()
+    manual_trigger_receipt = None
+    scheduled_slot = None
+    if trigger_source == "scheduled":
+        raw_slot = proposal.get("scheduled_slot")
+        if not isinstance(raw_slot, Mapping) or set(raw_slot) != {"date", "hour", "timezone"}:
+            raise MissionAdmissionPolicyError("scheduled_trigger_slot_invalid")
+        try:
+            date.fromisoformat(str(raw_slot.get("date")))
+        except (TypeError, ValueError) as exc:
+            raise MissionAdmissionPolicyError("scheduled_trigger_slot_invalid") from exc
+        hour = raw_slot.get("hour")
+        zone = raw_slot.get("timezone")
+        if isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour <= 23 or not isinstance(zone, str) or not zone.strip() or len(zone) > 100:
+            raise MissionAdmissionPolicyError("scheduled_trigger_slot_invalid")
+        scheduled_slot = {"date": str(raw_slot["date"]), "hour": hour, "timezone": zone.strip()}
+    if trigger_source == "manual":
+        manual_fields = {
+            "source_type": "authenticated_manual_request",
+            "workspace_id": workspace,
+            "brand_id": brand_id,
+            "request_id": request_id,
+            "idempotency_key": _text(proposal.get("idempotency_key"), "manual_idempotency_key", 190),
+            "correlation_id": _text(proposal.get("correlation_id"), "manual_correlation_id", 128),
+            "request_fingerprint": _text(proposal.get("request_fingerprint"), "manual_request_fingerprint", 64),
+            "platform": _text(proposal.get("platform"), "manual_platform", 40).lower(),
+        }
+        if (not re.fullmatch(r"[0-9a-f]{64}", manual_fields["request_fingerprint"])
+            or manual_fields["idempotency_key"] != "manual-content:" + request_id):
+            raise MissionAdmissionPolicyError("manual_trigger_receipt_invalid")
+        manual_trigger_receipt = manual_fields
+    elif trigger_source not in {"scheduled", "legacy"}:
+        raise MissionAdmissionPolicyError("mission_trigger_source_invalid")
     tasks = proposal.get("tasks")
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= _MAX_TASKS:
         raise MissionAdmissionPolicyError("scheduled_proposal_tasks_invalid")
@@ -352,6 +386,12 @@ def build_workspace_mission_plan(
         "proposal_id": proposal_id,
         "request_id": request_id,
         "brand_id": brand_id,
+        "platform": _text(proposal.get("platform"), "mission_platform", 40).lower() if proposal.get("platform") else None,
+        "trigger_source": trigger_source,
+        **({"correlation_id": str(proposal.get("correlation_id"))} if proposal.get("correlation_id") else {}),
+        **({"request_fingerprint": str(proposal.get("request_fingerprint"))} if proposal.get("request_fingerprint") else {}),
+        **({"manual_trigger_receipt": manual_trigger_receipt} if manual_trigger_receipt else {}),
+        **({"scheduled_slot": scheduled_slot} if scheduled_slot else {}),
         **({"source_job": dict(source_job)} if isinstance(source_job, Mapping) else {}),
         "objective": _text((proposal.get("plan_summary") or {}).get("summary") or proposal.get("summary"), "plan_summary", 2000),
         "tasks": normalized_tasks,

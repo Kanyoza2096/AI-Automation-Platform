@@ -503,6 +503,29 @@ def _require_human_or_advisory_swarm_director_context(
     return principal_id[:128]
 
 
+def _require_director_publish_handoff_context(context: Any, identity: Any, workload_principal: Any, workspace_id: str) -> str:
+    """Require the distinct registry-backed publish-handoff grant; swarm scope is insufficient."""
+    from fastapi import HTTPException
+    expected_workspace = str(workspace_id or "").strip()
+    principal_id = str(getattr(workload_principal, "agent_id", "") or "").strip()
+    scopes = frozenset(getattr(workload_principal, "scopes", ()) or ())
+    if (
+        identity is None
+        or not bool(getattr(identity, "valid", False))
+        or str(getattr(context, "principal_type", "") or "").lower() != "agent"
+        or str(getattr(context, "auth_method", "") or "").lower() != "workload_token"
+        or bool(getattr(context, "species_privileges", False))
+        or str(getattr(context, "workspace_id", "") or "").strip() != expected_workspace
+        or str(getattr(context, "principal_id", "") or "").strip() != principal_id
+        or str(getattr(context, "role", "") or "").lower() not in {"operator", "admin", "owner"}
+        or str(getattr(workload_principal, "workspace_id", "") or "").strip() != expected_workspace
+        or str(getattr(workload_principal, "actor_type", "") or "").lower() != "agent"
+        or "director:publish_handoff" not in scopes
+        or not principal_id or not expected_workspace
+    ):
+        raise HTTPException(403, "A verified Director publish-handoff grant is required")
+    return principal_id[:128]
+
 def create_app(director: Director, *, redis_client=None):
     """Create FastAPI app with full authentication."""
     from fastapi import FastAPI, HTTPException
@@ -580,7 +603,7 @@ def create_app(director: Director, *, redis_client=None):
             return await call_next(request)
 
         allowed_path = re.fullmatch(
-            r"/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize)",
+            r"/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize|publish/handoff)",
             request.url.path,
         )
         if not allowed_path:
@@ -1458,6 +1481,387 @@ def create_app(director: Director, *, redis_client=None):
             "publish_authorized": False,
             "idempotent_key": draft_id,
             "editorial_inbox": "/posts?state=draft",
+        }
+
+    @app.post("/missions/{mission_id}/orchestration/publish/handoff")
+    async def director_autonomous_publish_handoff(
+        mission_id: str, request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Queue one bounded autonomous publish from a verified Director mission."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        director_agent_id = _require_director_publish_handoff_context(
+            getattr(request.state, "request_context", None),
+            getattr(request.state, "auth_identity", None),
+            getattr(request.state, "workload_principal", None),
+            workspace_id,
+        )
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        except Exception as exc:
+            log.warning("Director publish handoff mission read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission handoff evidence is temporarily unavailable") from exc
+        if snapshot.status != "partial" or snapshot.phase != "review":
+            raise HTTPException(409, "Only a finalized advisory mission in review can enter the publish handoff")
+        state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+        if (state.get("authority") != "none" or state.get("advisory_only") is not True
+            or state.get("execution_authority_granted", False) is not False
+            or state.get("external_actions_authorized") is not False):
+            raise HTTPException(409, "Mission state is not an advisory-only publish candidate")
+
+        try:
+            mission = await runtime.store.get_mission(
+                mission_id=mission_id, scope_type="workspace", workspace_id=workspace_id,
+            )
+            workspace_plan_id = str((mission or {}).get("workspace_plan_id") or "").strip()
+            if not workspace_plan_id:
+                raise HTTPException(409, "A persisted workspace-native mission plan is required")
+            plan_row = await runtime.store.get_workspace_mission_plan(
+                workspace_id=workspace_id, plan_id=workspace_plan_id,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director publish handoff plan read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Persisted mission plan is temporarily unavailable") from exc
+        if not isinstance(plan_row, Mapping) or not isinstance(plan_row.get("plan_payload"), Mapping):
+            raise HTTPException(409, "Persisted mission plan is missing or invalid")
+        plan = plan_row["plan_payload"]
+        from services.director.scheduled_mission_admission import _fingerprint
+        fingerprint_payload = dict(plan)
+        recorded_fingerprint = fingerprint_payload.pop("plan_fingerprint", None)
+        computed_fingerprint = _fingerprint(fingerprint_payload)
+        if (plan_row.get("plan_id") != workspace_plan_id
+            or plan_row.get("schema_version") != "kdo.director.workspace-mission-plan.v1"
+            or plan.get("workspace_id") != workspace_id or plan.get("mission_id") != mission_id
+            or plan_row.get("plan_fingerprint") != recorded_fingerprint
+            or recorded_fingerprint != computed_fingerprint
+            or plan.get("brand_id") != str(plan.get("brand_id") or "").strip()):
+            raise HTTPException(409, "Persisted mission plan fingerprint or identity is invalid")
+        task_ids = plan.get("canonical_task_ids")
+        snapshot_task_ids = getattr(snapshot, "task_ids", None)
+        if (not isinstance(task_ids, list) or not task_ids or len(task_ids) > 50
+            or task_ids != (mission or {}).get("task_ids")
+            or (snapshot_task_ids is not None and task_ids != list(snapshot_task_ids))):
+            raise HTTPException(409, "Persisted mission task manifest does not match runtime state")
+
+        trigger_source = str(plan.get("trigger_source") or "").strip().lower()
+        source_job = plan.get("source_job")
+        manual_receipt = plan.get("manual_trigger_receipt")
+        automation_job_id = None
+        if trigger_source == "scheduled":
+            required_source_fields = {
+                "source_type", "workspace_id", "brand_id", "automation_job_id",
+                "scheduler_job_id", "automation_job_idempotency_key", "idempotency_key",
+                "request_id", "correlation_id", "request_fingerprint",
+            }
+            if (not isinstance(source_job, Mapping) or set(source_job) != required_source_fields
+                or source_job.get("source_type") != "scheduled_automation_job"
+                or source_job.get("workspace_id") != workspace_id
+                or source_job.get("brand_id") != plan.get("brand_id")
+                or source_job.get("request_id") != plan.get("request_id")
+                or source_job.get("correlation_id") != plan.get("correlation_id")
+                or source_job.get("request_fingerprint") != plan.get("request_fingerprint")
+                or source_job.get("idempotency_key") != "scheduled-content:" + str(source_job.get("automation_job_idempotency_key") or "")
+                or not re.fullmatch(r"[0-9a-f]{64}", str(source_job.get("request_fingerprint") or ""))):
+                raise HTTPException(409, "Scheduled trigger provenance is not bound to this mission")
+            try:
+                source_record = await runtime.store.get_source_automation_job(
+                    automation_job_id=source_job["automation_job_id"], workspace_id=workspace_id,
+                    brand_id=source_job["brand_id"], idempotency_key=source_job["idempotency_key"],
+                )
+            except Exception as exc:
+                raise HTTPException(503, "Scheduled source-job receipt is temporarily unavailable") from exc
+            source_result = source_record.get("result") if isinstance(source_record, Mapping) else None
+            source_result = source_result if isinstance(source_result, Mapping) else {}
+            delegation = source_result.get("director_delegation")
+            if (not isinstance(source_record, Mapping) or source_record.get("status") != "DELEGATED"
+                or str(source_record.get("id") or "") != source_job["automation_job_id"]
+                or str(source_record.get("job_id") or "") != source_job["scheduler_job_id"]
+                or not isinstance(delegation, Mapping)
+                or delegation.get("request_id") != source_job["request_id"]):
+                raise HTTPException(409, "Scheduled source job is not durably delegated to this mission")
+            automation_job_id = source_job["automation_job_id"]
+        elif trigger_source == "manual":
+            required_manual_fields = {
+                "source_type", "workspace_id", "brand_id", "request_id", "idempotency_key",
+                "correlation_id", "request_fingerprint", "platform",
+            }
+            if (not isinstance(manual_receipt, Mapping) or set(manual_receipt) != required_manual_fields
+                or manual_receipt.get("source_type") != "authenticated_manual_request"
+                or manual_receipt.get("workspace_id") != workspace_id
+                or manual_receipt.get("brand_id") != plan.get("brand_id")
+                or manual_receipt.get("request_id") != plan.get("request_id")
+                or manual_receipt.get("correlation_id") != plan.get("correlation_id")
+                or manual_receipt.get("request_fingerprint") != plan.get("request_fingerprint")
+                or manual_receipt.get("idempotency_key") != "manual-content:" + str(plan.get("request_id") or "")
+                or not re.fullmatch(r"[0-9a-f]{64}", str(manual_receipt.get("request_fingerprint") or ""))):
+                raise HTTPException(409, "Manual trigger provenance is not bound to this mission")
+            supabase = getattr(getattr(runtime.store, "_store", None), "supabase", None)
+            if supabase is None:
+                raise HTTPException(503, "Manual trigger receipt storage is unavailable")
+            try:
+                receipt_response = await asyncio.to_thread(lambda: supabase.rpc(
+                    "get_director_manual_mission_request", {
+                        "p_workspace_id": workspace_id, "p_request_id": manual_receipt["request_id"],
+                        "p_brand_id": manual_receipt["brand_id"],
+                        "p_idempotency_key": manual_receipt["idempotency_key"],
+                        "p_request_fingerprint": manual_receipt["request_fingerprint"],
+                    },
+                ).execute())
+                durable_receipt = getattr(receipt_response, "data", None)
+                if isinstance(durable_receipt, list): durable_receipt = durable_receipt[0] if durable_receipt else None
+                if isinstance(durable_receipt, str): durable_receipt = json.loads(durable_receipt)
+            except Exception as exc:
+                raise HTTPException(503, "Manual trigger receipt verification failed") from exc
+            durable_payload = durable_receipt.get("payload") if isinstance(durable_receipt, Mapping) else None
+            if (not isinstance(durable_receipt, Mapping) or not isinstance(durable_payload, Mapping)
+                or durable_receipt.get("trigger_source") != "manual"
+                or durable_receipt.get("workspace_id") != workspace_id
+                or durable_receipt.get("brand_id") != plan.get("brand_id")
+                or durable_receipt.get("request_id") != plan.get("request_id")
+                or durable_receipt.get("idempotency_key") != manual_receipt["idempotency_key"]
+                or durable_receipt.get("request_fingerprint") != manual_receipt["request_fingerprint"]
+                or durable_payload.get("request_id") != manual_receipt["request_id"]
+                or durable_payload.get("workspace_id") != workspace_id
+                or durable_payload.get("brand_id") != plan.get("brand_id")
+                or durable_payload.get("idempotency_key") != manual_receipt["idempotency_key"]
+                or durable_payload.get("request_fingerprint") != manual_receipt["request_fingerprint"]
+                or durable_payload.get("trigger_source") != "manual"
+                or durable_payload.get("correlation_id") != manual_receipt["correlation_id"]
+                or durable_payload.get("platform") != manual_receipt["platform"]):
+                raise HTTPException(409, "Durable manual trigger receipt does not match this mission")
+        else:
+            raise HTTPException(409, "Only authenticated manual or due scheduled missions can publish")
+
+        task_rows = {}
+        draft_tasks = []
+        for canonical_task_id in task_ids:
+            row = await runtime.store.get_workspace_task(
+                task_id=str(canonical_task_id), workspace_id=workspace_id, mission_id=mission_id,
+            )
+            if not isinstance(row, Mapping) or not isinstance(row.get("payload"), Mapping):
+                raise HTTPException(409, "A canonical mission task is missing")
+            task_rows[str(canonical_task_id)] = row
+            payload = row["payload"]
+            if (payload.get("engine_id") == "content_intelligence"
+                or str(payload.get("capability") or "").startswith("research.")):
+                raise HTTPException(409, "Internet research tasks are not permitted in the autonomous publishing path")
+            if payload.get("engine_id") == "content_drafting" and payload.get("capability") == "content.draft_text":
+                draft_tasks.append((str(canonical_task_id), row, payload))
+        if len(draft_tasks) != 1:
+            raise HTTPException(409, "Exactly one canonical content-drafting task is required")
+        canonical_task_id, draft_row, draft_payload = draft_tasks[0]
+        if (draft_row.get("status") not in {"planned", "approval_required"}
+            or draft_payload.get("workspace_id") != workspace_id or draft_payload.get("mission_id") != mission_id
+            or draft_payload.get("brand_id") != plan.get("brand_id")
+            or draft_payload.get("scope_type") != "workspace" or draft_payload.get("authority") != "none"
+            or draft_payload.get("advisory_only") is not True
+            or draft_payload.get("execution_authority_granted") is not False
+            or draft_payload.get("external_actions_authorized") is not False):
+            raise HTTPException(409, "Canonical draft task is not an unapproved advisory contribution")
+        agents = state.get("agents") if isinstance(state.get("agents"), Mapping) else {}
+        draft_agents = [agent for agent in agents.values() if isinstance(agent, Mapping)
+            and agent.get("task_id") == canonical_task_id and agent.get("engine_id") == "content_drafting"
+            and agent.get("capability") == "content.draft_text" and agent.get("status") == "completed"
+            and isinstance(agent.get("contribution"), Mapping)
+            and agent["contribution"].get("status") == "completed"
+            and agent["contribution"].get("authority") == "none"
+            and agent["contribution"].get("side_effect_class") == "advisory_only"]
+        if len(draft_agents) != 1:
+            raise HTTPException(409, "A single completed advisory draft contribution is required")
+        contribution = draft_agents[0]["contribution"]
+        caption = contribution.get("summary")
+        if not isinstance(caption, str) or not caption.strip() or len(caption.strip()) > 3000 or caption.strip().endswith("?"):
+            raise HTTPException(409, "Draft caption failed the content contract")
+
+        dependency_ids = draft_payload.get("depends_on")
+        if not isinstance(dependency_ids, list) or not dependency_ids:
+            raise HTTPException(409, "A completed Knowledge Base dependency is required")
+        knowledge_sources = []
+        for dependency_id in dependency_ids:
+            dependency_row = task_rows.get(str(dependency_id))
+            dependency_payload = dependency_row.get("payload") if isinstance(dependency_row, Mapping) else None
+            if (not isinstance(dependency_payload, Mapping)
+                or dependency_payload.get("engine_id") != "knowledge_base"
+                or dependency_payload.get("capability") != "knowledge.retrieve_brand_material"
+                or dependency_payload.get("workspace_id") != workspace_id
+                or dependency_payload.get("mission_id") != mission_id
+                or dependency_payload.get("brand_id") != plan.get("brand_id")):
+                raise HTTPException(409, "Content draft must depend only on the brand-scoped Knowledge Base")
+            kb_agents = [agent for agent in agents.values() if isinstance(agent, Mapping)
+                and agent.get("task_id") == str(dependency_id) and agent.get("engine_id") == "knowledge_base"
+                and agent.get("capability") == "knowledge.retrieve_brand_material"
+                and agent.get("status") == "completed" and isinstance(agent.get("contribution"), Mapping)
+                and agent["contribution"].get("status") == "completed"
+                and agent["contribution"].get("authority") == "none"
+                and agent["contribution"].get("side_effect_class") == "advisory_only"]
+            if len(kb_agents) != 1:
+                continue
+            kb_contribution = kb_agents[0]["contribution"]
+            kb_summary = str(kb_contribution.get("summary") or "")
+            topic_match = re.search(r"(?m)^KB_TOPIC:\s*(.{1,300})$", kb_summary)
+            evidence = kb_contribution.get("evidence")
+            trusted_evidence = [{"ref": str(item.get("ref"))[:256], "title": str(item.get("title") or "")[:300]}
+                for item in evidence if isinstance(item, Mapping) and str(item.get("ref") or "").startswith("kdo-kb:")] if isinstance(evidence, list) else []
+            if topic_match and "KB_SOURCE_MATERIAL:" in kb_summary and trusted_evidence:
+                knowledge_sources.append({"task_id": str(dependency_id), "topic": topic_match.group(1).strip(), "evidence": trusted_evidence[:20]})
+        if len(knowledge_sources) != 1:
+            raise HTTPException(409, "Exactly one completed brand-scoped Knowledge Base source is required")
+        brand_id = str(plan.get("brand_id") or "").strip()
+        platform = str(plan.get("platform") or (manual_receipt.get("platform") if isinstance(manual_receipt, Mapping) else "")).strip().lower()
+        if not brand_id or not platform:
+            raise HTTPException(409, "Mission plan has no valid brand/platform binding")
+
+        supabase = getattr(getattr(runtime.store, "_store", None), "supabase", None)
+        if supabase is None:
+            raise HTTPException(503, "Brand policy storage is unavailable")
+        try:
+            from repositories.brand_repository import BrandRepository
+            brand = await asyncio.to_thread(BrandRepository(supabase).find_by_id, brand_id)
+        except Exception as exc:
+            raise HTTPException(503, "Brand policy could not be loaded") from exc
+        if (brand is None or str(getattr(brand, "workspace_id", "")) != workspace_id
+            or str(getattr(getattr(brand, "status", None), "value", getattr(brand, "status", ""))).lower() != "active"
+            or not isinstance(getattr(brand, "metadata", None), Mapping)
+            or brand.metadata.get("publication_enabled") is not True):
+            raise HTTPException(409, "Brand is inactive or publication is disabled")
+        schedule = getattr(brand, "posting_schedule", None)
+        if not isinstance(schedule, Mapping) or schedule.get("enabled", True) is False:
+            raise HTTPException(409, "Brand posting schedule is disabled or invalid")
+        timezone_name = str(schedule.get("timezone") or getattr(brand, "timezone", "") or "").strip()
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(timezone_name)
+        except Exception as exc:
+            raise HTTPException(409, "Brand posting timezone is invalid") from exc
+        now_local = datetime.now(zone)
+        if trigger_source == "scheduled":
+            slot = plan.get("scheduled_slot")
+            if not isinstance(slot, Mapping) or set(slot) != {"date", "hour", "timezone"} or slot.get("timezone") != timezone_name:
+                raise HTTPException(409, "Scheduled slot does not match the brand timezone")
+            try:
+                from datetime import date, time as time_type
+                slot_day = date.fromisoformat(str(slot.get("date")))
+                slot_hour = slot.get("hour")
+                if isinstance(slot_hour, bool) or not isinstance(slot_hour, int) or not 0 <= slot_hour <= 23:
+                    raise ValueError("slot hour invalid")
+                slot_at = datetime.combine(slot_day, time_type(hour=slot_hour), tzinfo=zone)
+            except Exception as exc:
+                raise HTTPException(409, "Scheduled slot is malformed") from exc
+            content_hours = schedule.get("content_hours") or getattr(brand, "content_hours", []) or []
+            if (slot_day != now_local.date() or slot_at > now_local or slot_hour not in content_hours):
+                raise HTTPException(409, "Scheduled mission is not due in the brand posting window")
+
+        idempotency_key = "director-mission-publish:" + mission_id
+        outbox_id = "obx_" + hashlib.sha256(f"{workspace_id}|{idempotency_key}".encode("utf-8")).hexdigest()[:24]
+        from core.publish_outbox import publish_outbox
+        existing_outbox = await asyncio.to_thread(publish_outbox.get, outbox_id, workspace_id)
+        if existing_outbox is not None:
+            return {"status": existing_outbox.status, "outbox_id": existing_outbox.id,
+                "decision_id": existing_outbox.decision_id, "workspace_id": workspace_id,
+                "mission_id": mission_id, "idempotent_replay": True,
+                "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
+
+
+        max_posts = schedule.get("max_posts_per_day") or getattr(brand, "max_posts_per_day", None)
+        min_interval = schedule.get("min_interval_minutes")
+        if min_interval is None:
+            interval_hours = schedule.get("post_interval_hours") if schedule.get("post_interval_hours") is not None else getattr(brand, "post_interval_hours", None)
+            min_interval = int(interval_hours * 60) if isinstance(interval_hours, (int, float)) and not isinstance(interval_hours, bool) and interval_hours >= 0 else 0
+        if (isinstance(max_posts, bool) or not isinstance(max_posts, int) or max_posts < 1
+            or isinstance(min_interval, bool) or not isinstance(min_interval, int) or min_interval < 0):
+            raise HTTPException(503, "Brand publishing limits are not configured safely")
+        outbox_db = getattr(publish_outbox, "_db", None)
+        if outbox_db is None:
+            raise HTTPException(503, "Durable publish outbox is unavailable")
+        if redis_client is None:
+            raise HTTPException(503, "Brand publish handoff lock is unavailable")
+        lock_key = "kdo:director:publish-handoff:" + hashlib.sha256(f"{workspace_id}|{brand_id}".encode("utf-8")).hexdigest()
+        try:
+            lock_result = redis_client.set(lock_key, mission_id, nx=True, ex=60)
+            if asyncio.iscoroutine(lock_result): lock_result = await lock_result
+        except Exception as exc:
+            raise HTTPException(503, "Brand publish handoff lock could not be acquired") from exc
+        if not lock_result:
+            raise HTTPException(409, "Another publish handoff for this brand is already being admitted")
+        local_midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_start_utc = local_midnight.astimezone(timezone.utc).isoformat()
+        active_outbox_statuses = ["pending", "processing", "uncertain", "published"]
+        try:
+            usage = await asyncio.to_thread(lambda: outbox_db.table("publish_outbox").select("id,created_at,status", count="exact")
+                .eq("workspace_id", workspace_id).eq("brand_id", brand_id)
+                .in_("status", active_outbox_statuses).gte("created_at", day_start_utc)
+                .order("created_at", desc=True).limit(max_posts + 1).execute())
+        except Exception as exc:
+            raise HTTPException(503, "Brand publishing limit evidence is unavailable") from exc
+        usage_rows = getattr(usage, "data", None) or []
+        used_today = getattr(usage, "count", None)
+        if used_today is None: used_today = len(usage_rows)
+        if int(used_today) >= max_posts:
+            raise HTTPException(409, "Brand daily publishing limit has been reached")
+        if min_interval:
+            from datetime import timedelta
+            cutoff = (datetime.now(timezone.utc) - timedelta(minutes=min_interval)).isoformat()
+            try:
+                recent_usage = await asyncio.to_thread(lambda: outbox_db.table("publish_outbox").select("id,created_at,status")
+                    .eq("workspace_id", workspace_id).eq("brand_id", brand_id)
+                    .in_("status", active_outbox_statuses).gte("created_at", cutoff)
+                    .order("created_at", desc=True).limit(1).execute())
+            except Exception as exc:
+                raise HTTPException(503, "Recent brand publish evidence is unavailable") from exc
+            if getattr(recent_usage, "data", None):
+                raise HTTPException(409, "Brand minimum publishing interval has not elapsed")
+
+
+
+        topic = knowledge_sources[0]["topic"]
+        handoff_evidence = {
+            "mission_id": mission_id, "workspace_plan_id": workspace_plan_id,
+            "trigger_source": trigger_source, "director_agent_id": director_agent_id,
+            "draft_task_id": canonical_task_id, "knowledge_task_id": knowledge_sources[0]["task_id"],
+            "knowledge_evidence": knowledge_sources[0]["evidence"],
+            "plan_fingerprint": recorded_fingerprint,
+        }
+        action_parameters = {
+            "workspace_id": workspace_id, "mission_id": mission_id, "brand_id": brand_id,
+            "platform": platform, "topic": topic,
+            "caption_sha256": hashlib.sha256(caption.strip().encode("utf-8")).hexdigest(),
+            "knowledge_refs": [item["ref"] for item in knowledge_sources[0]["evidence"]],
+            "trigger_source": trigger_source, "idempotency_key": idempotency_key,
+            "correlation_id": str(plan.get("correlation_id") or mission_id),
+        }
+        handoff_evidence["caption_sha256"] = action_parameters["caption_sha256"]
+        handoff_evidence["action_parameters"] = action_parameters
+        try:
+            from core.publish_authorization import issue_internal_publish_decision
+            decision = issue_internal_publish_decision(
+                workspace_id=workspace_id, source=trigger_source, risk_level="low",
+                correlation_id=str(plan.get("correlation_id") or mission_id),
+                brand_id=brand_id, platform=platform, action_parameters=action_parameters,
+            )
+            from domain.publishing.canonical_pipeline import run_canonical_publish
+            result = await run_canonical_publish(
+                container=None, workspace_id=workspace_id, brand_id=brand_id, platform=platform,
+                topic=topic, caption=caption.strip(), source=trigger_source, risk_level="low",
+                decision_id=str(getattr(decision, "decision_id", "")), durable=True,
+                idempotency_key=idempotency_key, correlation_id=str(plan.get("correlation_id") or mission_id),
+                automation_job_id=automation_job_id, brand=brand, director_handoff=handoff_evidence,
+            )
+        except Exception as exc:
+            log.warning("Director autonomous publish handoff failed closed: %s", type(exc).__name__)
+            raise HTTPException(503, "Canonical publish handoff could not be queued") from exc
+        if not isinstance(result, Mapping) or result.get("ok") is not True or result.get("queued") is not True:
+            raise HTTPException(503, "Canonical publish outbox did not confirm a durable queue receipt")
+        return {
+            "status": "queued_for_publication", "workspace_id": workspace_id,
+            "mission_id": mission_id, "brand_id": brand_id, "platform": platform,
+            "trigger_source": trigger_source, "decision_id": result.get("decision_id"),
+            "outbox_id": result.get("outbox_id"), "idempotency_key": idempotency_key,
+            "human_approval_required": False, "mission_execution_authority_changed": False,
+            "provider_publication_confirmed": False,
         }
 
     @app.get("/platform/incidents")
