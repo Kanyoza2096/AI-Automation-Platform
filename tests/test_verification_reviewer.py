@@ -123,14 +123,14 @@ async def test_pass_is_accepted_only_with_full_coverage_and_met_criteria():
     assert kwargs["response_schema"]["additionalProperties"] is False
     assert "Publish the approved brief." in prompt
     assert records[0].content_hash in prompt
-    assert "evidence_id=ev-1" in prompt
+    assert "evidence_id=ev-001" in prompt
 
 
 async def test_pass_with_partial_citation_is_downgraded_to_uncertain():
     records = suite_evidence()
     data = decision(records)
     data["citations"] = data["citations"][:1]
-    data["criteria"][0]["evidence_ids"] = ["ev-1"]
+    data["criteria"][0]["evidence_ids"] = [records[0].evidence_id]
 
     assessment, _ = await review(data, records)
 
