@@ -157,12 +157,25 @@ def test_runtime_uses_selected_kb_topic_as_drafting_topic():
                 "KB_SOURCE_MATERIAL:\nSource excerpt"
             ),
             "findings": [],
-            "evidence": [],
+            "evidence": [
+                {"ref": "kdo-kb:entry-1", "title": "Onboarding"},
+                {"ref": "kdo-kb:entry-2", "title": "Setup"},
+                {"ref": "kdo-kb:entry-3", "title": "Support"},
+            ],
         }],
     )
     assert merged["topic"] == "Customer onboarding"
     assert "Customer onboarding" in merged["brief"]
     assert "KB_SOURCE_MATERIAL" in merged["source_material"]
+    serialized = merged["source_material"].split(
+        "KDO_ADVISORY_DEPENDENCY_CONTEXT_JSON:", 1
+    )[1]
+    dependency = __import__("json").loads(serialized)[0]
+    assert [item["ref"] for item in dependency["evidence"]] == [
+        "kdo-kb:entry-1",
+        "kdo-kb:entry-2",
+        "kdo-kb:entry-3",
+    ]
 
 
 
