@@ -53,6 +53,136 @@ def isolation():
     store.close()
 
 
+
+def test_durable_organisation_store_resolves_exact_workspace_binding(tmp_path):
+    from services.director.multi_organisation import (
+        MultiOrganisationError,
+        SQLiteMultiOrganisationStore,
+        TenantWorkspace,
+    )
+
+    store = SQLiteMultiOrganisationStore(
+        str(tmp_path / "organisations.sqlite3"),
+        "x" * 32,
+    )
+    try:
+        store.put_tenant(TenantWorkspace(
+            tenant_id=TENANT_A,
+            workspace_id=WS_A,
+            policy_version="v1",
+        ))
+        store.put_tenant(TenantWorkspace(
+            tenant_id=TENANT_B,
+            workspace_id=WS_B,
+            policy_version="v1",
+        ))
+
+        resolved = store.resolve_workspace(WS_A)
+        assert resolved == TenantWorkspace(
+            tenant_id=TENANT_A,
+            workspace_id=WS_A,
+            policy_version="v1",
+        )
+        assert store.resolve_workspace("missing-workspace") is None
+
+        with pytest.raises(MultiOrganisationError, match="tenant_workspace_already_registered_or_bound"):
+            store.put_tenant(TenantWorkspace(
+                tenant_id="tenant-other",
+                workspace_id=WS_A,
+                policy_version="v1",
+            ))
+    finally:
+        store.close()
+
+
+def test_durable_organisation_store_detects_tampered_workspace_binding(tmp_path):
+    from services.director.multi_organisation import (
+        MultiOrganisationError,
+        SQLiteMultiOrganisationStore,
+        TenantWorkspace,
+    )
+
+    store = SQLiteMultiOrganisationStore(
+        str(tmp_path / "organisations.sqlite3"),
+        "y" * 32,
+    )
+    try:
+        store.put_tenant(TenantWorkspace(
+            tenant_id=TENANT_A,
+            workspace_id=WS_A,
+            policy_version="v1",
+        ))
+        store._db.execute(
+            "UPDATE organisation_tenants SET payload=? WHERE workspace_id=?",
+            ('{"tenant_id":"tenant-B","workspace_id":"ws-B","policy_version":"v1","enabled":true}', WS_A),
+        )
+        store._db.commit()
+        with pytest.raises(MultiOrganisationError, match="durable_organisation_record_integrity_failed"):
+            store.resolve_workspace(WS_A)
+    finally:
+        store.close()
+
+
+
+def test_multi_organisation_platform_resolves_only_enabled_registered_workspaces():
+    from services.director.multi_organisation import (
+        MultiOrganisationError,
+        MultiOrganisationPlatform,
+        TenantWorkspace,
+    )
+
+    platform = MultiOrganisationPlatform(require_durable=False)
+    registered = platform.register(
+        tenant_id=TENANT_A,
+        workspace_id=WS_A,
+        policy_version="v1",
+    )
+    assert platform.resolve_workspace(WS_A) == registered
+
+    with pytest.raises(MultiOrganisationError, match="workspace_tenant_binding_not_found"):
+        platform.resolve_workspace("workspace-missing")
+
+    platform._tenants[(TENANT_B, WS_B)] = TenantWorkspace(
+        tenant_id=TENANT_B,
+        workspace_id=WS_B,
+        policy_version="v1",
+        enabled=False,
+    )
+    with pytest.raises(MultiOrganisationError, match="workspace_tenant_binding_disabled"):
+        platform.resolve_workspace(WS_B)
+
+
+
+def test_durable_organisation_store_detects_tampered_index_columns(tmp_path):
+    from services.director.multi_organisation import (
+        MultiOrganisationError,
+        SQLiteMultiOrganisationStore,
+        TenantWorkspace,
+    )
+
+    store = SQLiteMultiOrganisationStore(
+        str(tmp_path / "organisations.sqlite3"),
+        "z" * 32,
+    )
+    try:
+        store.put_tenant(TenantWorkspace(
+            tenant_id=TENANT_A,
+            workspace_id=WS_A,
+            policy_version="v1",
+        ))
+        # The HMAC covers the payload; indexed lookup columns must also agree
+        # with that authenticated payload or a row could be misdirected.
+        store._db.execute(
+            "UPDATE organisation_tenants SET tenant_id=? WHERE workspace_id=?",
+            (TENANT_B, WS_A),
+        )
+        store._db.commit()
+        with pytest.raises(MultiOrganisationError, match="tenant_workspace_registry_binding_mismatch"):
+            store.resolve_workspace(WS_A)
+    finally:
+        store.close()
+
+
 def test_isolation_binding_is_fail_closed(isolation):
     binding = isolation.bind("mission", "mission-1", TENANT_A, WS_A)
 

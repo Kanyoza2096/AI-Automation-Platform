@@ -162,6 +162,26 @@ class SQLiteMultiOrganisationStore:
                 self._db.rollback()
                 raise MultiOrganisationError("tenant_workspace_already_registered_or_bound") from exc
 
+    def resolve_workspace(self, workspace_id: str) -> TenantWorkspace | None:
+        """Resolve one workspace from the integrity-checked durable registry."""
+        workspace_id = _text(workspace_id, "organisation_workspace_id")
+        with self._lock:
+            row = self._db.execute(
+                "SELECT tenant_id, workspace_id, payload, fingerprint "
+                "FROM organisation_tenants WHERE workspace_id=?",
+                (workspace_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        entry = TenantWorkspace(**self._open(row["payload"], row["fingerprint"]))
+        if (
+            entry.workspace_id != workspace_id
+            or entry.workspace_id != row["workspace_id"]
+            or entry.tenant_id != row["tenant_id"]
+        ):
+            raise MultiOrganisationError("tenant_workspace_registry_binding_mismatch")
+        return entry
+
     def list_tenants(self) -> list[TenantWorkspace]:
         with self._lock:
             rows = self._db.execute("SELECT payload, fingerprint FROM organisation_tenants ORDER BY tenant_id, workspace_id").fetchall()
@@ -370,6 +390,29 @@ class MultiOrganisationPlatform:
                 "policy_version": entry.policy_version,
             }
         )
+        return entry
+
+    def resolve_workspace(self, workspace_id: str) -> TenantWorkspace:
+        """Return the registered tenant binding for one workspace, fail closed."""
+        workspace_id = _text(workspace_id, "organisation_workspace_id")
+        if self._require_durable and self._organisation_store is None:
+            raise MultiOrganisationError("durable_workspace_tenant_registry_unavailable")
+        if self._organisation_store is not None:
+            entry = self._organisation_store.resolve_workspace(workspace_id)
+        else:
+            matches = [
+                item for item in self._tenants.values()
+                if item.workspace_id == workspace_id
+            ]
+            if len(matches) > 1:
+                raise MultiOrganisationError("workspace_tenant_registry_ambiguous")
+            entry = matches[0] if matches else None
+        if entry is None:
+            raise MultiOrganisationError("workspace_tenant_binding_not_found")
+        if not entry.enabled:
+            raise MultiOrganisationError("workspace_tenant_binding_disabled")
+        if entry.workspace_id != workspace_id or not entry.tenant_id.strip():
+            raise MultiOrganisationError("workspace_tenant_registry_binding_invalid")
         return entry
 
     def bind_resource(

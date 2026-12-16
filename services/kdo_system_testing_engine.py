@@ -140,6 +140,10 @@ def _nonempty(value: Any, name: str) -> str:
     return value.strip()
 
 
+def _text_scope(value: Any) -> str:
+    return str(value or "").strip()
+
+
 def _env_flag(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -1023,6 +1027,7 @@ class DurableRunQueue:
         retryable: bool = True,
         retry_delay_seconds: int | None = None,
         dead_letter: bool = False,
+        result: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         row = self.get(run_id, tenant_id=tenant_id, workspace_id=workspace_id)
         if row["status"] in TERMINAL_RUN_STATUSES:
@@ -1056,10 +1061,19 @@ class DurableRunQueue:
                     """
                     UPDATE kdo_system_testing_runs
                     SET status = ?, lease_owner = NULL, lease_expires_at = NULL,
-                        last_error = ?, updated_at = ?, terminal_at = ?
+                        result_json = ?, last_error = ?, updated_at = ?, terminal_at = ?
                     WHERE run_id = ? AND tenant_id = ? AND workspace_id = ?
                     """,
-                    (status, str(error)[:1000], _now_iso(), _now_iso(), run_id, tenant_id, workspace_id),
+                    (
+                        status,
+                        _canonical_json(dict(result)) if isinstance(result, Mapping) else None,
+                        str(error)[:1000],
+                        _now_iso(),
+                        _now_iso(),
+                        run_id,
+                        tenant_id,
+                        workspace_id,
+                    ),
                 )
         return self.get(run_id, tenant_id=tenant_id, workspace_id=workspace_id)
 
@@ -1482,7 +1496,9 @@ class KdoSystemTestingEngine:
         role_scopes = _role_scopes(role)
         if not explicit <= role_scopes:
             raise SystemTestingAuthorizationError("scope_exceeds_role_authority")
-        scopes = role_scopes
+        # Preserve an explicitly narrowed service-principal grant. Expanding
+        # it back to every role capability would defeat least-privilege callers.
+        scopes = explicit if explicit else role_scopes
         return TestingPrincipal(
             tenant_id=_nonempty(principal.tenant_id, "tenant_id"),
             workspace_id=_nonempty(principal.workspace_id, "workspace_id"),
@@ -1863,8 +1879,14 @@ class KdoSystemTestingEngine:
         idempotency_key: str | None = None,
         max_attempts: int = 3,
         suite: str = SUITE_LOCAL,
+        mission_id: str | None = None,
+        task_id: str | None = None,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        mission_id = _nonempty(mission_id, "mission_id") if mission_id is not None else None
+        task_id = _nonempty(task_id, "task_id") if task_id is not None else None
+        if (mission_id is None) != (task_id is None):
+            raise SystemTestingValidationError("mission_task_scope_pair_required")
         self._require_durable_storage("queue_enqueue")
         if mode == MODE_STAGING_MUTATION:
             self._assert_mutation_allowed(principal)
@@ -1878,9 +1900,21 @@ class KdoSystemTestingEngine:
             idempotency_key=key,
             actor_id=principal.actor_id,
             max_attempts=max_attempts,
-            request_extra={"suite": suite},
+            request_extra={
+                "suite": suite,
+                **({"mission_id": mission_id, "task_id": task_id} if mission_id else {}),
+            },
         )
-        if not run.get("idempotent_replay"):
+        if run.get("idempotent_replay"):
+            persisted_request = run.get("request") if isinstance(run.get("request"), Mapping) else {}
+            if (
+                _text_scope(persisted_request.get("mission_id")) != (mission_id or "")
+                or _text_scope(persisted_request.get("task_id")) != (task_id or "")
+            ):
+                raise SystemTestingConflict(
+                    "idempotency_key_reused_with_different_mission_task_scope"
+                )
+        else:
             self.evidence.append(
                 tenant_id=principal.tenant_id,
                 workspace_id=principal.workspace_id,
@@ -1895,6 +1929,7 @@ class KdoSystemTestingEngine:
                     "environment": self.environment,
                     "engine_version": ENGINE_VERSION,
                     "catalog_version": CATALOG_VERSION,
+                    **({"mission_id": mission_id, "task_id": task_id} if mission_id else {}),
                 },
             )
         return {
@@ -1917,6 +1952,8 @@ class KdoSystemTestingEngine:
         mode: str,
         sandbox: Path | None,
         should_cancel: Callable[[], bool] | None = None,
+        mission_id: str | None = None,
+        task_id: str | None = None,
     ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for definition in selected:
@@ -1932,6 +1969,7 @@ class KdoSystemTestingEngine:
                 "engine_version": ENGINE_VERSION,
                 "catalog_version": CATALOG_VERSION,
                 "recorded_at": _now_iso(),
+                **({"workspace_id": principal.workspace_id, "mission_id": mission_id, "task_id": task_id} if mission_id and task_id else {}),
             }
             self.evidence.append(
                 tenant_id=principal.tenant_id,
@@ -2036,6 +2074,11 @@ class KdoSystemTestingEngine:
             )
             if claimed is None:
                 raise SystemTestingConflict("run_not_claimable")
+        request_extra = claimed.get("request", {})
+        mission_id = _nonempty(request_extra.get("mission_id"), "mission_id") if request_extra.get("mission_id") else None
+        task_id = _nonempty(request_extra.get("task_id"), "task_id") if request_extra.get("task_id") else None
+        if (mission_id is None) != (task_id is None):
+            raise SystemTestingConflict("persisted_mission_task_scope_invalid")
         selected = [
             self._catalog_by_id[test_id]
             for test_id in claimed["request"].get("test_ids", [])
@@ -2072,6 +2115,8 @@ class KdoSystemTestingEngine:
                 mode=mode,
                 sandbox=sandbox,
                 should_cancel=_cancelled,
+                mission_id=mission_id,
+                task_id=task_id,
             )
             cancelled = _cancelled()
             passed = (
@@ -2089,6 +2134,13 @@ class KdoSystemTestingEngine:
                     1 for result in results if result["status"] != OUTCOME_PASSED
                 ),
                 "results": results,
+                "evidence_refs": [
+                    {"ref": f"kdo.testing.evidence:{result['evidence_id']}"}
+                    for result in results
+                    if result.get("evidence_id")
+                ] if mission_id and task_id else [],
+                "mission_id": mission_id,
+                "task_id": task_id,
                 "production_mutations": False,
             }
             head = self.evidence.head(
@@ -2130,6 +2182,9 @@ class KdoSystemTestingEngine:
                     result=summary,
                 )
             else:
+                # Persist the terminal execution status with the summary so an
+                # idempotent replay can return the exact completed test result.
+                summary["run_status"] = "failed"
                 terminal = self.queue.fail(
                     run_id,
                     tenant_id=principal.tenant_id,
@@ -2137,6 +2192,7 @@ class KdoSystemTestingEngine:
                     worker_id=worker_id,
                     error="catalog_test_failures",
                     retryable=False,
+                    result=summary,
                 )
             summary["run_status"] = terminal["status"]
             summary["sandbox_cleaned"] = self._cleanup_sandbox(sandbox)

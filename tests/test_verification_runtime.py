@@ -1,0 +1,372 @@
+import base64
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from core.director_workload_identity import WorkloadKeyUnavailable
+from services.verification import runtime
+from services.verification.runtime import (
+    DATABASE_URL_ENV,
+    DIRECTOR_AUDIENCE_ENV,
+    DIRECTOR_ISSUER_ENV,
+    DIRECTOR_PUBLIC_KEY_ENV,
+    DIRECTOR_PUBLIC_KEY_ID_ENV,
+    DIRECTOR_SERVICE_ID_ENV,
+    DPOP_REDIS_URL_ENV,
+    PUBLIC_ORIGIN_ENV,
+    REGISTRY_READ_URL_ENV,
+    REVIEWER_CALLER_ENV,
+    SIGNING_KEY_ID_ENV,
+    SIGNING_PRIVATE_KEY_ENV,
+    StaticEd25519PublicKeyProvider,
+    VERIFIER_ID_ENV,
+    VerificationRuntimeConfig,
+    VerificationRuntimeConfigurationError,
+    create_app_from_environment,
+)
+from services.verification.key_provider import VerificationSigningKey
+from services.verification.service import create_verification_app
+
+
+def signing_key():
+    return VerificationSigningKey(
+        verifier_id="kdo-native-verifier",
+        key_id="kdo-native-verifier",
+        private_key=Ed25519PrivateKey.generate(),
+    )
+
+
+def director_public_key_b64url():
+    public = Ed25519PrivateKey.generate().public_key()
+    raw = public.public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def environment(**overrides):
+    values = {
+        VERIFIER_ID_ENV: "kdo-native-verifier",
+        SIGNING_KEY_ID_ENV: "kdo-native-verifier",
+        SIGNING_PRIVATE_KEY_ENV: base64.b64encode(os.urandom(32)).decode("ascii"),
+        DATABASE_URL_ENV: "postgresql://verifier_login@db.internal/verifier",
+        DIRECTOR_SERVICE_ID_ENV: "kdo-director-service",
+        PUBLIC_ORIGIN_ENV: "https://verifier.example.com",
+        DIRECTOR_ISSUER_ENV: "kdo-director",
+        DIRECTOR_AUDIENCE_ENV: "kdo-verification-engine",
+        DIRECTOR_PUBLIC_KEY_ENV: director_public_key_b64url(),
+        DIRECTOR_PUBLIC_KEY_ID_ENV: "kdo-director-workload-v1",
+        REGISTRY_READ_URL_ENV: "postgresql://registry_reader@db.internal/registry",
+        DPOP_REDIS_URL_ENV: "redis://redis.internal:6379/0",
+    }
+    values.update(overrides)
+    return values
+
+
+class FakeGateway:
+    def __init__(self, *, configured=True, allowed=True):
+        self.configured = configured
+        self.allowed = allowed
+
+    async def complete_async_structured(self, prompt, **kwargs):
+        raise AssertionError("runtime composition must not call the model")
+
+    def health(self):
+        return {"providers_configured": self.configured}
+
+    def caller_allowed(self, caller):
+        return self.allowed
+
+
+def test_runtime_config_is_read_from_explicit_environment_only():
+    config = VerificationRuntimeConfig.from_environment(environment())
+
+    assert config.verifier_id == "kdo-native-verifier"
+    assert config.public_origin == "https://verifier.example.com"
+    assert config.reviewer_caller == "verification_reviewer"
+    assert config.reviewer_allowed_providers == ()
+    assert config.reviewer_max_tokens == 1800
+    assert config.max_chain_records == 5000
+
+
+def test_runtime_config_reports_missing_variables_without_values():
+    values = environment()
+    del values[VERIFIER_ID_ENV]
+    del values[DATABASE_URL_ENV]
+
+    with pytest.raises(VerificationRuntimeConfigurationError) as excinfo:
+        VerificationRuntimeConfig.from_environment(values)
+
+    assert set(excinfo.value.missing) == {VERIFIER_ID_ENV, DATABASE_URL_ENV}
+    assert "postgresql://" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "overrides, invalid",
+    [
+        ({PUBLIC_ORIGIN_ENV: "http://verifier.example.com"}, PUBLIC_ORIGIN_ENV),
+        ({PUBLIC_ORIGIN_ENV: "https://verifier.example.com/path"}, PUBLIC_ORIGIN_ENV),
+        ({SIGNING_KEY_ID_ENV: "other-verifier"}, SIGNING_KEY_ID_ENV),
+        ({SIGNING_PRIVATE_KEY_ENV: "not-base64"}, SIGNING_PRIVATE_KEY_ENV),
+        ({SIGNING_PRIVATE_KEY_ENV: base64.b64encode(b"short").decode()}, SIGNING_PRIVATE_KEY_ENV),
+        ({DIRECTOR_PUBLIC_KEY_ENV: "not-a-key"}, DIRECTOR_PUBLIC_KEY_ENV),
+        ({DATABASE_URL_ENV: "mysql://db/verifier"}, DATABASE_URL_ENV),
+        ({REGISTRY_READ_URL_ENV: "https://db/registry"}, REGISTRY_READ_URL_ENV),
+        ({DPOP_REDIS_URL_ENV: "http://redis"}, DPOP_REDIS_URL_ENV),
+    ],
+)
+def test_runtime_config_rejects_invalid_values_by_name_only(overrides, invalid):
+    with pytest.raises(VerificationRuntimeConfigurationError) as excinfo:
+        VerificationRuntimeConfig.from_environment(environment(**overrides))
+
+    assert invalid in excinfo.value.invalid
+    assert "not-a-key" not in str(excinfo.value)
+    assert "not-base64" not in str(excinfo.value)
+
+
+def test_runtime_config_rejects_unsafe_reviewer_caller_and_provider_list():
+    values = environment(
+        **{
+            REVIEWER_CALLER_ENV: "x" * 65,
+        }
+    )
+
+    with pytest.raises(VerificationRuntimeConfigurationError) as excinfo:
+        VerificationRuntimeConfig.from_environment(values)
+
+    assert REVIEWER_CALLER_ENV in excinfo.value.invalid
+
+
+def test_runtime_config_signs_with_the_configured_seed():
+    values = environment()
+    config = VerificationRuntimeConfig.from_environment(values)
+
+    key = config.signing_key()
+
+    raw = key.private_key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    expected = Ed25519PrivateKey.from_private_bytes(
+        base64.b64decode(values[SIGNING_PRIVATE_KEY_ENV])
+    )
+    assert raw == expected.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+
+
+def test_static_provider_only_trusts_the_configured_public_key():
+    provider = StaticEd25519PublicKeyProvider(
+        key_id="kdo-director-workload-v1",
+        public_key_b64url=director_public_key_b64url(),
+    )
+
+    assert provider.verification_key("kdo-director-workload-v1") is not None
+    with pytest.raises(WorkloadKeyUnavailable, match="unknown Director"):
+        provider.verification_key("other-key")
+    with pytest.raises(WorkloadKeyUnavailable, match="does not hold Director"):
+        provider.signing_key("kdo-director-workload-v1")
+
+
+def test_runtime_composes_app_without_connecting_or_mutating():
+    config = VerificationRuntimeConfig.from_environment(environment())
+
+    app = create_app_from_environment(config, gateway=FakeGateway())
+
+    paths = {route.path for route in app.routes}
+    assert "/health/live" in paths
+    assert "/health/ready" in paths
+    assert any(path.startswith("/internal/verification/") for path in paths)
+    assert app.state.kdo_verification_engine.verifier_id == "kdo-native-verifier"
+    assert app.state.kdo_verification_director_service_id == "kdo-director-service"
+    assert not hasattr(runtime, "app")
+
+
+def test_reviewer_readiness_probe_fails_closed_on_missing_provider_or_caller():
+    with pytest.raises(RuntimeError, match="reviewer_providers_not_configured"):
+        runtime._reviewer_probe(FakeGateway(configured=False), "verification_reviewer")()
+    with pytest.raises(RuntimeError, match="reviewer_caller_not_allowed"):
+        runtime._reviewer_probe(FakeGateway(allowed=False), "verification_reviewer")()
+
+
+def test_database_probe_bundle_contains_all_workspace_fenced_sources():
+    probes = runtime._database_probes("postgresql://verifier_login@db.internal/verifier")
+
+    assert set(probes) == {"database"}
+    assert set(runtime.READABLE_TABLES) == {
+        "kdo_verification_records",
+        "kdo_verification_workspace_bindings",
+        "director_tasks",
+        "director_missions",
+        "director_mission_events",
+        "kdo_system_testing_evidence",
+    }
+
+
+class ProbeCursor:
+    def __init__(self, *, policy_state=(True, True, True, False, False)):
+        self.query = ""
+        self.params = None
+        self.policy_state = policy_state
+        self.source_tables = []
+
+    def execute(self, query, params=None):
+        self.query = query
+        self.params = params
+        if query.startswith("SELECT 1 FROM public."):
+            self.source_tables.append(query.split("public.", 1)[1].split(" ", 1)[0])
+
+    def fetchone(self):
+        if "FROM pg_roles AS r" in self.query:
+            return (False, True, False, True, True)
+        if "FROM public.kdo_verification_workspace_bindings" in self.query:
+            return ("ws-1", True)
+        if "FROM pg_class AS c" in self.query:
+            return self.policy_state
+        return None
+
+    def fetchall(self):
+        if "FROM public.kdo_verification_workspace_bindings" in self.query:
+            return [("ws-1",)]
+        return []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class ProbeConnection:
+    def __init__(self, cursor):
+        self.cursor_instance = cursor
+        self.closed = False
+
+    def cursor(self):
+        return self.cursor_instance
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def close(self):
+        self.closed = True
+
+
+def test_database_readiness_requires_forced_rls_and_workspace_policy(monkeypatch):
+    cursor = ProbeCursor()
+    connection = ProbeConnection(cursor)
+    monkeypatch.setitem(
+        sys.modules,
+        "psycopg",
+        SimpleNamespace(connect=lambda *args, **kwargs: connection),
+    )
+
+    runtime._database_probes(
+        "postgresql://verifier_login@db.internal/verifier"
+    )["database"]()
+
+    assert set(cursor.source_tables) == set(runtime.READABLE_TABLES)
+    assert connection.closed is True
+
+
+@pytest.mark.parametrize(
+    "policy_state",
+    [
+        (False, False, True, False, False),
+        (True, False, True, False, False),
+        (True, True, False, False, False),
+        (True, True, True, True, False),
+        (True, True, True, False, True),
+    ],
+)
+def test_database_readiness_fails_when_a_source_is_not_workspace_fenced(monkeypatch, policy_state):
+    cursor = ProbeCursor(policy_state=policy_state)
+    connection = ProbeConnection(cursor)
+    monkeypatch.setitem(
+        sys.modules,
+        "psycopg",
+        SimpleNamespace(connect=lambda *args, **kwargs: connection),
+    )
+
+    with pytest.raises(RuntimeError, match="verification_table_not_workspace_fenced"):
+        runtime._database_probes(
+            "postgresql://verifier_login@db.internal/verifier"
+        )["database"]()
+
+
+def test_readiness_route_reports_probe_failures_without_details():
+    app = create_verification_app(
+        signing_key=signing_key(),
+        evidence_source=object(),
+        reviewer=object(),
+        record_store=object(),
+        workload_authenticator=object(),
+        canonical_task_source=object(),
+        expected_director_service_id="kdo-director-service",
+        readiness_probes={
+            "database": lambda: None,
+            "reviewer": lambda: (_ for _ in ()).throw(
+                RuntimeError("postgresql://user:secret@db/verifier")
+            ),
+        },
+    )
+    response = TestClient(app).get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "not_ready",
+        "checks": {"database": "ok", "reviewer": "unavailable"},
+    }
+    assert "secret" not in response.text
+
+
+def test_readiness_route_reports_ready_when_all_probes_succeed():
+    async def ok():
+        return None
+
+    app = create_verification_app(
+        signing_key=signing_key(),
+        evidence_source=object(),
+        reviewer=object(),
+        record_store=object(),
+        workload_authenticator=object(),
+        canonical_task_source=object(),
+        expected_director_service_id="kdo-director-service",
+        readiness_probes={"database": ok},
+    )
+    response = TestClient(app).get("/health/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "checks": {"database": "ok"}}
+
+
+def test_verifier_migration_provisions_workspace_fenced_source_access():
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "20261216103000_native_kdo_verification_records.sql"
+    ).read_text(encoding="utf-8")
+
+    for table in (
+        "director_tasks",
+        "director_missions",
+        "director_mission_events",
+        "kdo_system_testing_evidence",
+        "kdo_verification_workspace_bindings",
+    ):
+        assert f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY" in migration
+        assert f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY" in migration
+
+    assert "kdo_verification_writer_workspace_scope" in migration
+    assert "kdo_verification_writer_own_binding" in migration
+    assert "database_role_name = session_user::text" in migration
+    assert "workspace_id = current_setting('app.workspace_id', true)" in migration
+    assert "service_role_must_bypass_rls_for_existing_backend_access" in migration

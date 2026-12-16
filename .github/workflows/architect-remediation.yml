@@ -106,6 +106,23 @@ jobs:
             echo "== $script =="
             bash "$script"
           done
+      - name: Validate native KDO Verification Engine
+        run: |
+          python -m pytest -q \
+            tests/test_native_verification_engine.py \
+            tests/test_verification_internal_api.py \
+            tests/test_verification_postgres_store.py \
+            tests/test_verification_workload_auth.py \
+            tests/test_verification_key_provider.py \
+            tests/test_verification_service.py \
+            tests/test_verification_canonical_task_source.py \
+            tests/test_verification_runtime.py \
+            tests/test_verification_adapter_integration.py
+      - name: Validate structured whole-KDO evidence and reviewer v2 gates (all registry outcomes)
+        run: |
+          python -m pytest -q \
+            tests/test_verification_evidence_source.py \
+            tests/test_verification_reviewer.py
       - name: Focused governance, tenant, worker and Director suites
         run: |
           python -m pytest -q \
@@ -115,6 +132,8 @@ jobs:
             tests/reliability/test_wp13_organisational_intelligence.py \
             tests/reliability/test_wp14_multi_organisation_platform.py \
             tests/test_director_mission_runtime.py \
+            tests/test_director_system_testing_adapter.py \
+            tests/test_director_system_testing_identity.py \
             tests/test_director_auth_boundary.py \
             tests/test_director_phase1_exit_proof.py \
             tests/test_director_swarm_mission_integration.py \

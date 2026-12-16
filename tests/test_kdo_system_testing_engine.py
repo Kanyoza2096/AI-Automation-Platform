@@ -18,6 +18,7 @@ from services.kdo_system_testing_engine import (
     SystemTestingNotFound,
     SystemTestingSandboxError,
     SystemTestingUnavailableError,
+    SystemTestingValidationError,
     TestingPrincipal,
     create_engine_from_environment,
 )
@@ -279,6 +280,61 @@ def test_viewer_cannot_enqueue_or_certify(engine):
         engine.enqueue_run(viewer, mode=MODE_READ_ONLY)
     with pytest.raises(SystemTestingAuthorizationError):
         engine.certify(viewer)
+
+
+def test_mission_scoped_run_emits_task_bound_evidence_refs(engine):
+    principal = operator()
+    queued = engine.enqueue_run(
+        principal,
+        mode=MODE_READ_ONLY,
+        mission_id="mission-123",
+        task_id="task-456",
+    )
+    run = queued["run"]
+    assert run["request"]["mission_id"] == "mission-123"
+    assert run["request"]["task_id"] == "task-456"
+
+    result = engine.execute_run(principal, run["run_id"])
+    assert result["mission_id"] == "mission-123"
+    assert result["task_id"] == "task-456"
+    assert len(result["evidence_refs"]) == result["total"]
+    assert all(
+        item["ref"].startswith("kdo.testing.evidence:")
+        for item in result["evidence_refs"]
+    )
+    for row in engine.list_evidence(
+        principal, run_id=run["run_id"], limit=500
+    ):
+        if row["event_type"] in {"test_started", "test_result"}:
+            payload = row["payload"]
+            assert payload["workspace_id"] == principal.workspace_id
+            assert payload["mission_id"] == "mission-123"
+            assert payload["task_id"] == "task-456"
+
+
+def test_idempotent_replay_cannot_rebind_mission_or_task(engine):
+    principal = operator()
+    engine.enqueue_run(
+        principal,
+        idempotency_key="scoped-run-key",
+        mission_id="mission-1",
+        task_id="task-1",
+    )
+    with pytest.raises(
+        SystemTestingConflict,
+        match="idempotency_key_reused_with_different_mission_task_scope",
+    ):
+        engine.enqueue_run(
+            principal,
+            idempotency_key="scoped-run-key",
+            mission_id="mission-2",
+            task_id="task-2",
+        )
+
+
+def test_mission_and_task_scope_must_be_supplied_together(engine):
+    with pytest.raises(SystemTestingValidationError, match="mission_task_scope_pair_required"):
+        engine.enqueue_run(operator(), mission_id="mission-only")
 
 
 def test_read_only_run_executes_only_read_only_catalog(engine):
@@ -558,3 +614,60 @@ def test_legacy_durable_persistence_flag_is_not_honoured(tmp_path, monkeypatch):
         assert engine.readiness()["status"] == "not_ready"
     finally:
         engine.close()
+
+def test_terminal_failed_suite_persists_result_for_idempotent_replay(engine):
+    principal = operator()
+    engine._runners["catalog.uniqueness"] = lambda context: {
+        "status": "failed",
+        "detail": "controlled assertion failure",
+    }
+    queued = engine.enqueue_run(
+        principal,
+        mode=MODE_READ_ONLY,
+        test_ids=["catalog.uniqueness"],
+        idempotency_key="terminal-failed-suite-replay",
+        max_attempts=1,
+        mission_id="mission-replay",
+        task_id="task-replay",
+    )
+    run_id = queued["run"]["run_id"]
+
+    result = engine.execute_run(principal, run_id)
+
+    assert result["run_status"] == "failed"
+    assert result["failed"] == 1
+    stored = engine.get_run(principal, run_id)
+    assert stored["status"] == "failed"
+    assert stored["result"]["run_status"] == "failed"
+    assert stored["result"]["evidence_refs"] == result["evidence_refs"]
+
+    replay = engine.enqueue_run(
+        principal,
+        mode=MODE_READ_ONLY,
+        test_ids=["catalog.uniqueness"],
+        idempotency_key="terminal-failed-suite-replay",
+        max_attempts=1,
+        mission_id="mission-replay",
+        task_id="task-replay",
+    )
+    assert replay["run"]["idempotent_replay"] is True
+    assert replay["run"]["result"]["evidence_refs"] == result["evidence_refs"]
+
+def test_explicit_testing_service_scope_is_not_expanded_to_role_authority(engine):
+    principal = TestingPrincipal(
+        tenant_id="tenant-1",
+        workspace_id="ws-1",
+        actor_id="director-system-testing",
+        role="operator",
+        scopes=("kdo.testing.mutate",),
+    )
+
+    queued = engine.enqueue_run(
+        principal,
+        mode=MODE_READ_ONLY,
+        test_ids=["catalog.uniqueness"],
+    )
+    assert queued["run"]["status"] == "pending"
+
+    with pytest.raises(SystemTestingAuthorizationError):
+        engine.certify(principal)

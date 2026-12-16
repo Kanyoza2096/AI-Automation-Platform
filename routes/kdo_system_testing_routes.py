@@ -261,6 +261,8 @@ async def enqueue_run(
             idempotency_key=payload.get("idempotency_key"),
             max_attempts=payload.get("max_attempts", 3),
             suite=payload.get("suite", "local_contract"),
+            mission_id=payload.get("mission_id"),
+            task_id=payload.get("task_id"),
         )
     except SystemTestingError as exc:
         raise _http_error(exc) from exc
