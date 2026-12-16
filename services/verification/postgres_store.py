@@ -61,11 +61,11 @@ class PostgresVerificationRecordStore:
                 with connection.cursor() as cursor:
                     cursor.execute(
                         """SELECT (
-                                  r.rolsuper OR r.rolbypassrls OR NOT r.rolinherit
+                                  NOT r.rolcanlogin OR r.rolsuper OR r.rolbypassrls OR NOT r.rolinherit
                                   OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
                               ),
-                              pg_has_role(current_user, 'kdo_verification_writer', 'member'),
-                              pg_has_role(current_user, 'service_role', 'member'),
+                              pg_has_role(session_user, 'kdo_verification_writer', 'member'),
+                              pg_has_role(session_user, 'service_role', 'member'),
                               NOT EXISTS (
                                   SELECT 1 FROM pg_auth_members AS m
                                   JOIN pg_roles AS granted ON granted.oid = m.roleid
@@ -80,7 +80,7 @@ class PostgresVerificationRecordStore:
                                   )
                               )
                          FROM pg_roles AS r
-                        WHERE r.rolname = current_user"""
+                        WHERE r.rolname = session_user::text"""
                     )
                     role_state = cursor.fetchone()
                     if (
