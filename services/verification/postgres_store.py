@@ -15,6 +15,10 @@ from services.director.evidence_verification import (
     VerificationContractError,
     verification_binding_hash,
 )
+from .db_boundary import (
+    WorkspaceDatabaseBoundaryError,
+    assert_workspace_bound_verification_login,
+)
 
 
 class VerificationStoreUnavailable(RuntimeError):
@@ -59,55 +63,10 @@ class PostgresVerificationRecordStore:
         try:
             with connection:
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        """SELECT (
-                                  NOT r.rolcanlogin OR r.rolsuper OR r.rolbypassrls OR NOT r.rolinherit
-                                  OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
-                              ),
-                              pg_has_role(session_user, 'kdo_verification_writer', 'member'),
-                              pg_has_role(session_user, 'service_role', 'member'),
-                              NOT EXISTS (
-                                  SELECT 1 FROM pg_auth_members AS m
-                                  JOIN pg_roles AS granted ON granted.oid = m.roleid
-                                  WHERE m.member = r.oid
-                                    AND granted.rolname <> 'kdo_verification_writer'
-                              ),
-                              NOT EXISTS (
-                                  SELECT 1 FROM pg_auth_members AS m
-                                  WHERE m.member = (
-                                      SELECT oid FROM pg_roles
-                                      WHERE rolname = 'kdo_verification_writer'
-                                  )
-                              )
-                         FROM pg_roles AS r
-                        WHERE r.rolname = session_user::text"""
-                    )
-                    role_state = cursor.fetchone()
-                    if (
-                        not role_state or role_state[0] or not role_state[1]
-                        or role_state[2] or not role_state[3] or not role_state[4]
-                    ):
-                        raise VerificationStoreUnavailable(
-                            "database login must be a least-privilege member of kdo_verification_writer only"
-                        )
-                    cursor.execute(
-                        """SELECT workspace_id, enabled
-                             FROM public.kdo_verification_workspace_bindings
-                            WHERE database_role_name = session_user::text"""
-                    )
-                    workspace_binding = cursor.fetchone()
-                    if (
-                        not workspace_binding
-                        or str(workspace_binding[0]) != workspace
-                        or workspace_binding[1] is not True
-                    ):
-                        raise VerificationStoreUnavailable(
-                            "database login is not bound to the requested workspace"
-                        )
-                    cursor.execute(
-                        "SELECT set_config('app.workspace_id', %s, true)",
-                        (workspace,),
-                    )
+                    try:
+                        assert_workspace_bound_verification_login(cursor, workspace)
+                    except WorkspaceDatabaseBoundaryError as exc:
+                        raise VerificationStoreUnavailable(str(exc)) from exc
                     yield cursor
         finally:
             connection.close()

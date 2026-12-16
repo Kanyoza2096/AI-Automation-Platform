@@ -6,6 +6,15 @@ Implementation boundary introduced on `feat/native-kdo-verification-engine`.
 This is not yet a production-connected verifier and does not unblock task
 verification in the live workspace.
 
+The branch now contains the engine, append-only ledger migration,
+workspace-bound least-privilege store, narrow internal API, Ed25519/DPoP workload
+authentication adapter, isolated key provider, standalone app factory, a
+canonical Director task source, a verified KDO evidence source, a schema-strict
+independent reviewer, and an opt-in runtime composition with readiness probes.
+Every adapter is covered by deterministic unit/contract tests. No live
+PostgreSQL, Agent Registry, Redis, LLM credential or workload identity was
+available, so no integration test in this document has been executed.
+
 ## Deployment boundary
 
 The Verification Engine is hosted inside KDO but runs as a separately identified
@@ -35,6 +44,109 @@ read Director environment variables or silently generate a key.
 
 The initial tests cover signature validity, producer/verifier separation,
 cross-scope evidence rejection, and fail-closed persistence behavior.
+
+## Canonical task source
+
+`services/verification/canonical_task_source.py` implements
+`DirectorCanonicalTaskSource`. It reads the task row and mission aggregate that
+Director committed and refuses to verify anything else. It requires:
+
+- the mission row to be a `workspace` mission for the requested workspace,
+- the task row to be a `workspace` task in the same workspace and in the
+  mission's `task_ids`,
+- the task payload's own `id` (or legacy `task_id`), `mission_id`,
+  `workspace_id` and `scope_type` to agree with the URL scope,
+- the task row, task payload and mission `state_snapshot.task_status` to all say
+  `completed`,
+- a non-empty objective from the canonical task payload, bounded to 2000
+  characters,
+- the producer to come from Director's own `state_snapshot.task_results`, never
+  from an engine-supplied field.
+
+`PostgresMissionTaskReader` is the read-only implementation. It runs
+`SET TRANSACTION READ ONLY`, proves the verifier login is a restricted
+`kdo_verification_writer` member bound to the requested workspace, pins
+`app.workspace_id` transaction-locally, and then issues one exact-scope SELECT.
+It refuses to construct without `KDO_VERIFICATION_DATABASE_URL` and never falls
+back to a privileged client.
+
+## Evidence source
+
+`services/verification/evidence_source.py` implements
+`KdoTestingEvidenceSource`. It accepts exactly one ref scheme:
+
+```
+kdo.testing.evidence:<evidence_id>
+```
+
+`<evidence_id>` is the primary key of a record in the append-only
+`public.kdo_system_testing_evidence` ledger (migration 229). The adapter:
+
+1. reads the refs Director recorded for this exact mission and task from
+   `public.director_mission_events` (`engine.evidence.submitted`,
+   `task.completed`), joined back to the mission's workspace scope,
+2. resolves each id in the ledger and requires the record's workspace to match,
+3. recomputes the payload digest and the record hash, then verifies the whole
+   tenant chain from genesis with the shared contract helpers in
+   `services/kdo_system_testing_contracts.py`,
+4. emits an `EvidenceRecord` with `trust_class="verified_primary"`, the ledger
+   record hash as `content_hash`, and provenance naming the ledger, run,
+   sequence, event type, chain head and journal binding.
+
+`verified_primary` here means the record exists in the append-only ledger, its
+digest and tenant chain are intact, its workspace matches, and Director's journal
+bound the ref to this task. It does not mean the recorded observation is
+semantically true; judging that is the reviewer's job.
+
+Any unresolved, unsupported, duplicated, cross-workspace, over-limit or
+chain-invalid ref fails closed. Ref contents are never executed, resolved as a
+URL, or read from the producer's own store.
+
+No producing engine emits this ref scheme yet. Until a producer records
+`kdo.testing.evidence:<evidence_id>` refs in `engine.evidence.submitted`, live
+verification fails closed with an unavailable-evidence error. That producer-side
+change is a required gate, not something the verifier can infer.
+
+The existing WP13 Facebook health-observation source is **not** accepted as
+generic mission evidence: a ref such as `hash:<...>` is rejected with
+`unsupported_evidence_ref_scheme`. Producer-supplied `EvidenceRecord` objects
+are never accepted by the API or the engine.
+
+Residual limitation: the System Testing ledger records run scope, not mission or
+task scope. Mission/task binding therefore comes from Director's append-only
+journal. A producer entitled to submit evidence for its own task could cite
+another task's run evidence in the same workspace. Closing this requires the
+producing engine to record `mission_id`/`task_id` inside the evidence payload and
+the adapter to require that binding. That is a follow-up change to the producing
+engine, not a verifier-only change, so it is left as an explicit gate below.
+
+## Independent reviewer
+
+`services/verification/reviewer.py` implements `KdoIndependentReviewer` over the
+existing KDO model-routing gateway (`LLMGateway.complete_async_structured`). It
+adds no endpoint and no credential of its own.
+
+- The prompt contains the canonical objective and evidence **metadata** only
+  (id, source, source type, trust class, content hash, observed-at). Raw evidence
+  payloads are never sent to the model, so evidence content cannot inject
+  instructions into the reviewer.
+- The response must match an exact local schema: `result`, `reason`,
+  `citations`, `criteria`, with bounded lengths, no unknown keys, and
+  `result` restricted to `PASS`, `FAIL`, `UNCERTAIN`, `INSUFFICIENT_EVIDENCE`.
+- Every citation must name a supplied evidence id **and** repeat its exact
+  `content_hash`. Unknown ids, fabricated hashes, duplicate citations and
+  criteria that reference uncited evidence fail closed.
+- A `PASS` is accepted only when every supplied evidence record is cited and
+  every stated criterion is met. Otherwise the decision is deterministically
+  downgraded to `UNCERTAIN` with a `deterministic_consistency_veto:<code>`
+  reason. A `FAIL` without an unmet criterion is downgraded the same way.
+- Provider and model identity are mandatory, optionally restricted by
+  `KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS`, and recorded in the signed
+  `method` field together with the gateway request id and a decision digest,
+  bounded to 200 characters.
+
+The reviewer is advisory. It cannot certify evidence by itself, and its output
+never grants execution or publishing authority.
 
 ## Durable record ledger
 
@@ -112,43 +224,122 @@ representations. Secret delivery, access policy, rotation and emergency
 revocation remain operator-owned. Do not put these variables on the Director
 web service.
 
-The standalone app exposes liveness only. It deliberately does not report
-readiness until the concrete evidence source, reviewer, canonical task source,
-workload identity and database adapters implement real connectivity probes.
-Composition alone is not evidence that the verifier can safely process tasks.
+The standalone app exposes liveness always. It exposes `/health/ready` only
+when the composing process supplies explicit non-mutating probes. The runtime
+supplies a database probe and a reviewer-configuration probe; both fail closed
+and neither calls a model or writes to a database. The database probe requires
+an enabled workspace binding for the connected login and RLS policies on every
+table the verifier reads.
+
+`services/verification/runtime.py` composes the real adapters for a standalone
+process (`python -m services.verification`). It is not imported by `main.py`, and
+it adds no Render service or other deployment configuration. Every dependency is
+read from an explicit variable; a missing or malformed value raises
+`VerificationRuntimeConfigurationError` naming only the variable:
+
+| Variable | Purpose |
+| --- | --- |
+| `KDO_VERIFICATION_VERIFIER_ID` | Verifier identity and signed-record `verifier_id` |
+| `KDO_VERIFICATION_SIGNING_KEY_ID` | Must equal the verifier ID |
+| `KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64` | 32-byte Ed25519 seed, verifier-only secret |
+| `KDO_VERIFICATION_DATABASE_URL` | Dedicated workspace-bound verifier login |
+| `KDO_VERIFICATION_DIRECTOR_SERVICE_ID` | The only accepted Director workload agent id |
+| `KDO_VERIFICATION_PUBLIC_ORIGIN` | Trusted HTTPS origin used for the DPoP target URI |
+| `KDO_VERIFICATION_DIRECTOR_WORKLOAD_ISSUER` | Workload token issuer |
+| `KDO_VERIFICATION_DIRECTOR_WORKLOAD_AUDIENCE` | Workload token audience |
+| `KDO_VERIFICATION_DIRECTOR_WORKLOAD_PUBLIC_KEY_B64URL` | Director verification public key only |
+| `KDO_VERIFICATION_DIRECTOR_WORKLOAD_KEY_ID` | Key id for that public key |
+| `KDO_VERIFICATION_REGISTRY_READ_DATABASE_URL` | Read-only Agent Registry login |
+| `KDO_VERIFICATION_DPOP_REDIS_URL` | Atomic DPoP nonce/replay store |
+| `KDO_VERIFICATION_REVIEWER_CALLER` | Optional gateway policy tag, default `verification_reviewer` |
+| `KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS` | Optional comma-separated provider allowlist |
+| `KDO_VERIFICATION_REVIEWER_MAX_TOKENS` | Optional reviewer output bound |
+| `KDO_VERIFICATION_MAX_CHAIN_RECORDS` | Optional evidence-chain read bound |
+
+The runtime holds the Director **public** key only. `StaticEd25519PublicKeyProvider`
+raises if asked for a Director signing key. The verifier never receives
+`KDO_DIRECTOR_SIGNER_DATABASE_URL` or any Director private key material.
+
+Composition itself opens no connection and mutates nothing. Database and Redis
+clients are constructed lazily; readiness is the only code path that connects.
 
 The factory is a deployable service boundary, not a completed production
-deployment. Concrete producer-specific evidence and reviewer adapters, service
-entrypoint/Render workload definition, workspace-specific restricted database
-login and binding, Director caller registration/grants, and key publication
-remain separate gates. No production secret, identity, DB role, grant, or
-service has been provisioned by this PR.
+deployment. Provisioning the per-workspace database login and binding, the
+read-only registry login, the Redis instance, the verifier seed, the Director
+public key and LLM provider credentials remain separate operator gates. No
+production secret, identity, DB role, grant, migration or service has been
+provisioned by this PR.
+
+## Operator-run integration checks (not executed here)
+
+Live PostgreSQL, the Agent Registry, Redis and LLM providers were not available
+in this environment. The following checks are deliberately left unconfigured and
+must be run by an operator after provisioning:
+
+1. **Workspace DB login and binding.** Connect with the dedicated login and run
+   `SELECT session_user, workspace_id, enabled FROM public.kdo_verification_workspace_bindings WHERE database_role_name = session_user::text;`.
+   Confirm exactly one enabled row for the intended workspace and no
+   `service_role` membership.
+2. **Source read privileges.** As that login, read one `director_tasks`,
+   `director_missions`, `director_mission_events` and
+   `kdo_system_testing_evidence` row for the bound workspace. A zero-row result
+   with RLS enabled and no policy means the read path is not provisioned.
+3. **Cross-workspace denial.** With the same login, attempt to read another
+   workspace's task and mission. Confirm zero rows or an error, never data.
+4. **Append-only denial.** Confirm `UPDATE` and `DELETE` on
+   `kdo_verification_records` fail for the verifier login.
+5. **Director workload identity.** Mint a short-lived Director workload token
+   with only `verification:request` / `verification:read`, present a matching
+   DPoP proof for the configured origin, and confirm the verifier accepts it.
+   Then confirm a token with any other scope, a replayed nonce, a wrong origin or
+   a wrong service id is rejected.
+6. **Reviewer provider.** With real LLM credentials configured, run one
+   verification for a completed task whose journal refs resolve to valid
+   `kdo.testing.evidence:` records. Confirm the signed `method` names the actual
+   provider/model/request id and that a deliberately partial citation set is
+   downgraded to `UNCERTAIN`.
+7. **Readiness.** Confirm `/health/ready` returns 200 only with the login,
+   table policies, reviewer caller and provider configuration all present, and
+   503 with only check names when one is removed.
 
 ## Remaining integration gates
 
 1. Register a dedicated Director caller identity and explicitly grant only
    `verification:request` / `verification:read` after review; compose the
    workload token verifier, live grant resolver and DPoP verifier with the new
-   adapter using a trusted canonical origin.
-2. Implement the dedicated verifier workload identity and concrete independent
-   reviewer; the standalone app factory and isolated environment key loader now
-   define the service composition boundary.
-3. Connect only verified producer-specific evidence adapters. The current
-   Facebook health hydrator is a narrow source adapter, not a universal evidence
-   source. Unsupported producer types remain blocked.
-4. Mount the router only after the independent verifier service composition,
-   durable store and producer-specific evidence source are ready.
-5. Add public-key publication, overlapping rotation, emergency revocation, and
+   adapter using a trusted canonical origin. **Not provisioned.**
+2. Provision a distinct least-privilege database LOGIN per workspace, bind it
+   through the privileged-only workspace-binding table, and grant only the
+   SELECT privileges the canonical task, journal and evidence readers need.
+   Never share one verifier login across workspaces. **Not provisioned.**
+3. Distribute the Director workload **public** verification key to the verifier
+   and the verifier public key to Director. Define overlapping rotation,
+   revocation, and a key-id rollout plan. The runtime accepts one static public
+   key today. **Not provisioned.**
+4. Deliver the verifier signing seed and rotate it without downtime. The
+   verifier ID must equal the signing key ID, so rotation also changes the
+   trusted verifier identity unless a key-id indirection is added. **Not
+   provisioned.**
+5. Bind evidence to mission/task inside the producing engine's ledger payload so
+   the adapter can reject cross-task reuse within a workspace. Until then the
+   residual limitation above remains. **Follow-up code change.**
+6. Add public-key publication, overlapping rotation, emergency revocation, and
    real adapter-backed readiness diagnostics without exposing key material.
-6. Wire the Director verification configuration endpoint to the actual
+   Readiness now covers database/policy and reviewer configuration; it does not
+   perform an LLM call or a verification.
+7. Wire the Director verification configuration endpoint to the actual
    repository/source connectivity checks. A configured public key alone must
    never report the evidence source as connected.
-7. Provision a distinct least-privilege database LOGIN per workspace, bind it
-   through the privileged-only workspace-binding table, and test that changing
-   `app.workspace_id` cannot cross tenant boundaries.
-8. Add integration tests across service identities, persistence restart/replay,
-   cross-workspace access, key rotation/revocation, and negative/uncertain
-   verification outcomes.
+8. Add live integration tests across service identities, persistence
+   restart/replay, cross-workspace access, key rotation/revocation, and
+   negative/uncertain verification outcomes. The repository currently has
+   deterministic fake-adapter contract tests only.
+9. Decide whether the verifier may read the Agent Registry directly with a
+   read-only login or must call a narrow Director endpoint. The runtime currently
+   assumes a read-only registry login. **Security decision outstanding.**
+10. Update producing engines to emit `kdo.testing.evidence:<evidence_id>` refs
+    for mission task evidence. No engine does this today, so the evidence source
+    is wired but cannot resolve live refs. **Follow-up code change.**
 
 ## Safety invariants
 
@@ -157,6 +348,11 @@ service has been provisioned by this PR.
 - No unsigned or unpersisted verification is accepted.
 - No self-verification by the producer.
 - No cross-workspace, cross-mission, or cross-task evidence binding.
+- No producer-supplied evidence or producer-supplied producer identity is
+  accepted as authoritative.
+- A reviewer `PASS` cannot be produced without full citation coverage, matching
+  content hashes and met criteria; the adapter downgrades inconsistent output.
+- Raw evidence payloads are never sent to the reviewer model.
 - No verification outcome grants execution or publishing authority.
 - Missing evidence, reviewer failure, persistence failure, unknown keys, and
   unsupported sources fail closed.

@@ -167,6 +167,10 @@ _DEFAULT_ALLOWED_CALLERS = frozenset({
     # v2.4 — "eval" is a diagnostic caller. Without it here, evaluate()
     # returned "caller_not_allowed" in default config.
     "eval",
+    # The isolated KDO verifier's independent reviewer. It is a policy tag for
+    # a structured, schema-checked review call; it grants no verification,
+    # execution or publishing authority by itself.
+    "verification_reviewer",
 })
 
 
@@ -1685,6 +1689,10 @@ class LLMGateway:
             if self._last_mode != IntelligenceMode.UNAVAILABLE
             else IntelligenceMode.FULL
         )
+
+    def caller_allowed(self, caller: str) -> bool:
+        """Expose the caller policy without spending a provider call."""
+        return _caller_allowed(caller)
 
     def health(self) -> Dict[str, Any]:
         configured = self._providers_configured()

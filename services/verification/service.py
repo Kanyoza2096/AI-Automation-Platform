@@ -7,9 +7,11 @@ there is no permissive in-memory or environment-based fallback.
 """
 from __future__ import annotations
 
-from typing import Any
+import inspect
+from typing import Any, Mapping
 
 from fastapi import FastAPI
+from starlette.responses import JSONResponse
 
 from services.director.evidence_verification import VerificationAuthority
 from .api import create_verification_router
@@ -29,8 +31,16 @@ def create_verification_app(
     workload_authenticator: Any,
     canonical_task_source: Any,
     expected_director_service_id: str,
+    readiness_probes: Mapping[str, Any] | None = None,
 ) -> FastAPI:
-    """Compose the verifier API from isolated, explicitly supplied dependencies."""
+    """Compose the verifier API from isolated, explicitly supplied dependencies.
+
+    ``readiness_probes`` is opt-in. Each value is a zero-argument callable (sync
+    or async) that must complete without raising. Probes must be non-mutating;
+    the runtime supplies connectivity checks only. When omitted, no readiness
+    route exists, so a process without real adapter connectivity never reports
+    itself ready.
+    """
     key = signing_key or EnvironmentVerificationSigningKeyProvider.from_environment()
     expected_caller = str(expected_director_service_id or "").strip()
     if not expected_caller:
@@ -69,7 +79,25 @@ def create_verification_app(
     async def liveness() -> dict[str, str]:
         return {"status": "alive", "service": "kdo-verification-engine"}
 
+    if readiness_probes:
+        probes = dict(readiness_probes)
 
+        @app.get("/health/ready", include_in_schema=False)
+        async def readiness() -> JSONResponse:
+            checks: dict[str, str] = {}
+            for name, probe in probes.items():
+                try:
+                    result = probe()
+                    if inspect.isawaitable(result):
+                        await result
+                    checks[name] = "ok"
+                except Exception:
+                    checks[name] = "unavailable"
+            ready = all(value == "ok" for value in checks.values())
+            return JSONResponse(
+                {"status": "ready" if ready else "not_ready", "checks": checks},
+                status_code=200 if ready else 503,
+            )
 
     return app
 
