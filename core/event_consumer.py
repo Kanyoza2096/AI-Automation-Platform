@@ -1058,7 +1058,8 @@ class EventConsumer:
         ]
 
         if len(critical_alerts) >= 3:
-            engines = [e["payload"].get("engine", "") for e in critical_alerts]            logger.critical(f"🚨 CORRELATION: Multiple critical alerts: {engines}")
+            engines = [e["payload"].get("engine", "") for e in critical_alerts]
+            logger.critical(f"🚨 CORRELATION: Multiple critical alerts: {engines}")
             self.shared_bus.publish("engine_alert", {
                 "engine": "system",
                 "status": "critical",
