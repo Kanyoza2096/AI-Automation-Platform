@@ -808,11 +808,12 @@ class EventConsumer:
             return False
         now = datetime.now(timezone.utc)
         try:
-            try:                event_time = datetime.fromisoformat(str(created_at).replace("Z", "+00:00")) if created_at else now
-                if event_time.tzinfo is None:
-                    event_time = event_time.replace(tzinfo=timezone.utc)
-            except (TypeError, ValueError):
-                event_time = now
+            event_time = datetime.fromisoformat(str(created_at).replace("Z", "+00:00")) if created_at else now
+            if event_time.tzinfo is None:
+                event_time = event_time.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            event_time = now
+        try:
             cutoff = (event_time - timedelta(minutes=30)).isoformat()
             result = (
                 self.supabase.table("events")
