@@ -25,11 +25,10 @@ Any unresolved, unsupported, duplicated, cross-workspace or chain-invalid ref
 fails closed. Ref contents are never executed, resolved as a URL, or read from
 the producer's own store.
 
-Residual limitation: the System Testing ledger records run scope, not mission
-or task scope. Mission/task binding comes from Director's append-only journal,
-so a producer that is entitled to submit evidence for its own task could cite
-another task's run evidence in the same workspace. See
-``docs/NATIVE_KDO_VERIFICATION_ENGINE.md`` for the required follow-up.
+Task scope is independently checked twice: Director's append-only journal
+must bind the evidence ref to the requested mission/task, and the immutable
+evidence payload must itself contain the exact workspace/mission/task tuple.
+Legacy run-scoped records without that tuple are rejected.
 """
 from __future__ import annotations
 
