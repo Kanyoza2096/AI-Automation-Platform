@@ -30,6 +30,7 @@ from typing import Any, Mapping, Protocol, Sequence
 
 from services.director.evidence_verification import EvidenceRecord
 from services.kdo_system_testing_engine import MODE_READ_ONLY, TEST_CATALOG
+from services.kdo_system_testing_registry import VALID_OUTCOMES
 
 from .engine import VerificationAssessment, VerificationTask
 
@@ -44,7 +45,7 @@ MAX_OBJECTIVE_CHARS = 2000
 _TOKEN_PATTERN = re.compile(r"[^A-Za-z0-9._@/-]+")
 _CODE_PATTERN = re.compile(r"^[a-z0-9_]{1,96}$")
 _TEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-_TEST_RESULT_STATUSES = frozenset({"passed", "failed", "insufficient_evidence", "not_tested"})
+_TEST_RESULT_STATUSES = frozenset(VALID_OUTCOMES)
 EXPECTED_WHOLE_KDO_TEST_IDS = frozenset(
     item.test_id for item in TEST_CATALOG if item.mode == MODE_READ_ONLY
 )
