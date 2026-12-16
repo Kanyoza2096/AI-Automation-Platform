@@ -1,9 +1,10 @@
 -- Native KDO Verification Engine: append-only signed verification ledger.
--- Provision a dedicated LOGIN role out-of-band and store its DSN only as
--- KDO_VERIFICATION_DATABASE_URL. Grant that login membership in
--- kdo_verification_writer only. Never grant it to service_role or Director.
--- app.workspace_id is a transaction-local scope guard, not independent
--- authentication against a compromised process holding this shared DSN.
+-- Provision one dedicated LOGIN role per workspace out-of-band. Each login
+-- must inherit kdo_verification_writer only, and must be bound to exactly one
+-- workspace in kdo_verification_workspace_bindings. Never reuse a verifier
+-- database login across workspaces or grant it to service_role/Director.
+-- app.workspace_id is only a transaction-local scope guard; session_user's
+-- immutable login-to-workspace binding is the second, independent RLS check.
 
 DO $$
 BEGIN
@@ -65,20 +66,58 @@ CREATE TABLE IF NOT EXISTS public.kdo_verification_records (
 CREATE INDEX IF NOT EXISTS kdo_verification_records_task_timeline
   ON public.kdo_verification_records (workspace_id, mission_id, task_id, created_at DESC);
 
+-- Administrators provision a distinct login per workspace and insert exactly
+-- one immutable binding for that login. The verifier login receives SELECT
+-- only; it cannot create, alter, or delete its own tenant binding.
+CREATE TABLE IF NOT EXISTS public.kdo_verification_workspace_bindings (
+    database_role_name TEXT PRIMARY KEY
+      CHECK (length(btrim(database_role_name)) BETWEEN 1 AND 128),
+    workspace_id TEXT NOT NULL UNIQUE
+      CHECK (length(btrim(workspace_id)) BETWEEN 1 AND 128),
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+REVOKE ALL ON TABLE public.kdo_verification_workspace_bindings
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.kdo_verification_workspace_bindings
+  TO kdo_verification_writer;
+
 ALTER TABLE public.kdo_verification_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.kdo_verification_records FORCE ROW LEVEL SECURITY;
 
 REVOKE ALL ON SCHEMA public FROM kdo_verification_writer;
 GRANT USAGE ON SCHEMA public TO kdo_verification_writer;
-REVOKE ALL ON TABLE public.kdo_verification_records FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT, INSERT ON TABLE public.kdo_verification_records TO kdo_verification_writer;
+REVOKE ALL ON TABLE public.kdo_verification_records
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, INSERT ON TABLE public.kdo_verification_records
+  TO kdo_verification_writer;
 
-DROP POLICY IF EXISTS kdo_verification_writer_workspace_scope ON public.kdo_verification_records;
+DROP POLICY IF EXISTS kdo_verification_writer_workspace_scope
+  ON public.kdo_verification_records;
 CREATE POLICY kdo_verification_writer_workspace_scope
   ON public.kdo_verification_records
   FOR ALL TO kdo_verification_writer
-  USING (workspace_id = current_setting('app.workspace_id', true))
-  WITH CHECK (workspace_id = current_setting('app.workspace_id', true));
+  USING (
+    workspace_id = current_setting('app.workspace_id', true)
+    AND EXISTS (
+      SELECT 1
+        FROM public.kdo_verification_workspace_bindings AS binding
+       WHERE binding.database_role_name = session_user::text
+         AND binding.workspace_id = kdo_verification_records.workspace_id
+         AND binding.enabled IS TRUE
+    )
+  )
+  WITH CHECK (
+    workspace_id = current_setting('app.workspace_id', true)
+    AND EXISTS (
+      SELECT 1
+        FROM public.kdo_verification_workspace_bindings AS binding
+       WHERE binding.database_role_name = session_user::text
+         AND binding.workspace_id = kdo_verification_records.workspace_id
+         AND binding.enabled IS TRUE
+    )
+  );
 
 CREATE OR REPLACE FUNCTION public.reject_kdo_verification_record_mutation()
 RETURNS TRIGGER
@@ -89,13 +128,17 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS kdo_verification_records_append_only ON public.kdo_verification_records;
+DROP TRIGGER IF EXISTS kdo_verification_records_append_only
+  ON public.kdo_verification_records;
 CREATE TRIGGER kdo_verification_records_append_only
   BEFORE UPDATE OR DELETE ON public.kdo_verification_records
   FOR EACH ROW EXECUTE FUNCTION public.reject_kdo_verification_record_mutation();
 
-REVOKE ALL ON FUNCTION public.reject_kdo_verification_record_mutation() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.reject_kdo_verification_record_mutation()
+  FROM PUBLIC, anon, authenticated, service_role;
 COMMENT ON TABLE public.kdo_verification_records IS
   'Append-only signed independent verification ledger. No execution or publishing authority is conveyed by a record.';
+COMMENT ON TABLE public.kdo_verification_workspace_bindings IS
+  'Privileged-admin-managed immutable mapping from one dedicated verifier database login to exactly one workspace.';
 COMMENT ON ROLE kdo_verification_writer IS
   'Least-privilege append/read role for the isolated KDO Verification Engine; never grant to Director or service_role.';
