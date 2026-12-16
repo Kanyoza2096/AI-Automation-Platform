@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol, Sequence
 
 from services.director.evidence_verification import EvidenceRecord
+from services.kdo_system_testing_registry import VALID_OUTCOMES
 from services.kdo_system_testing_contracts import (
     evidence_record_hash,
     sha256_text,
