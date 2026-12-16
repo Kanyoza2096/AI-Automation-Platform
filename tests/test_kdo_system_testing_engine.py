@@ -614,3 +614,41 @@ def test_legacy_durable_persistence_flag_is_not_honoured(tmp_path, monkeypatch):
         assert engine.readiness()["status"] == "not_ready"
     finally:
         engine.close()
+
+def test_terminal_failed_suite_persists_result_for_idempotent_replay(engine):
+    principal = operator()
+    engine._runners["catalog.uniqueness"] = lambda context: {
+        "status": "failed",
+        "detail": "controlled assertion failure",
+    }
+    queued = engine.enqueue_run(
+        principal,
+        mode=MODE_READ_ONLY,
+        test_ids=["catalog.uniqueness"],
+        idempotency_key="terminal-failed-suite-replay",
+        max_attempts=1,
+        mission_id="mission-replay",
+        task_id="task-replay",
+    )
+    run_id = queued["run"]["run_id"]
+
+    result = engine.execute_run(principal, run_id)
+
+    assert result["run_status"] == "failed"
+    assert result["failed"] == 1
+    stored = engine.get_run(principal, run_id)
+    assert stored["status"] == "failed"
+    assert stored["result"]["run_status"] == "failed"
+    assert stored["result"]["evidence_refs"] == result["evidence_refs"]
+
+    replay = engine.enqueue_run(
+        principal,
+        mode=MODE_READ_ONLY,
+        test_ids=["catalog.uniqueness"],
+        idempotency_key="terminal-failed-suite-replay",
+        max_attempts=1,
+        mission_id="mission-replay",
+        task_id="task-replay",
+    )
+    assert replay["run"]["idempotent_replay"] is True
+    assert replay["run"]["result"]["evidence_refs"] == result["evidence_refs"]
