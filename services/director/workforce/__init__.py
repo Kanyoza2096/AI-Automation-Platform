@@ -1,0 +1,73 @@
+"""Director adaptive workforce: mission-driven capability composition.
+
+Importing this package does not register an adapter, spawn an agent, read a
+store, or grant authority. The coordinator is a pure description/validation
+layer; the runtime bridge delegates every spawn to the existing mission
+runtime and workspace authorization gate.
+"""
+from .catalogue import CapabilityCatalogue, CataloguePolicy
+from .contracts import (
+    CapabilityDescriptor,
+    CapabilityGap,
+    CapabilityMatch,
+    CapabilityRequirement,
+    CompletionAssessment,
+    MissionCapabilityProfile,
+    RoleManifest,
+    RoleValidation,
+    WorkforceContractError,
+    WorkforceDesign,
+    WorkforceOutcome,
+    WorkforceReplanDecision,
+    WorkforceValidation,
+)
+from .lifecycle import AdaptiveWorkforceCoordinator
+from .runtime_bridge import (
+    WorkforceCompletionResult,
+    WorkforceDesignResult,
+    WorkforcePreview,
+    WorkforceReplanResult,
+    WorkforceRuntimeError,
+    WorkforceRuntimeService,
+    WorkforceSpawnResult,
+)
+from .synthesis import RoleSynthesisResult, RoleSynthesizer, WorkforceLimits
+from .understanding import MissionUnderstanding
+from .validation import (
+    WorkforceAdmissionContext,
+    WorkforceAdmissionDenied,
+    validate_workforce,
+)
+
+__all__ = [
+    "AdaptiveWorkforceCoordinator",
+    "CapabilityCatalogue",
+    "CapabilityDescriptor",
+    "CapabilityGap",
+    "CapabilityMatch",
+    "CapabilityRequirement",
+    "CataloguePolicy",
+    "CompletionAssessment",
+    "MissionCapabilityProfile",
+    "MissionUnderstanding",
+    "RoleManifest",
+    "RoleSynthesisResult",
+    "RoleSynthesizer",
+    "RoleValidation",
+    "WorkforceAdmissionContext",
+    "WorkforceAdmissionDenied",
+    "WorkforceCompletionResult",
+    "WorkforceContractError",
+    "WorkforceDesign",
+    "WorkforceDesignResult",
+    "WorkforceLimits",
+    "WorkforceOutcome",
+    "WorkforcePreview",
+    "WorkforceReplanDecision",
+    "WorkforceReplanResult",
+    "WorkforceRuntimeError",
+    "WorkforceRuntimeService",
+    "WorkforceSpawnResult",
+    "WorkforceValidation",
+    "validate_workforce",
+]
