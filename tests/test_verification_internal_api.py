@@ -4,9 +4,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import hashlib
 import pytest
 
-from services.director.evidence_verification import VerificationAuthority
-
-from services.director.evidence_verification import build_verification_record, sign_verification_record
+from services.director.evidence_verification import (
+    VerificationAuthority,
+    build_verification_record,
+    sign_verification_record,
+)
 from services.verification.api import (
     VerificationCaller,
     create_verification_router,
@@ -116,7 +118,7 @@ def test_internal_verification_endpoint_uses_canonical_task_and_scoped_service_i
     assert task.producer_id == "content-drafter"
     assert app.state.kdo_verification_authority.verify_signature(
         app.state.kdo_verification_engine.last_record
-    ) if hasattr(app.state.kdo_verification_engine, "last_record") else True
+    )
 
 
 @pytest.mark.parametrize(
