@@ -434,3 +434,15 @@ seam; they do not themselves provision an identity, establish a tenant mapping,
 or enable the adapter. Production activation still requires a reviewed durable
 resolver, service-identity issuer, and live integration tests against the
 actual identity and isolation stores.
+
+### Tenant registry discovery result (2026-12-16)
+
+A repository schema review found no production-wired PostgreSQL workspace-to-tenant registry that can safely issue the System Testing service principal:
+
+- The foundational `public.workspaces` table (migration 003) is keyed by workspace ID and has no tenant ID.
+- `public.workspace_members` (migrations 003/010) binds users to workspaces; it does not establish a canonical tenant ID or a dedicated Director service actor.
+- Existing PostgreSQL tables with both `tenant_id` and `workspace_id` (for example, engineering task/artifact tables) are tenant-scoped resource records, not an authoritative workspace ownership registry.
+- `services/director/multi_organisation.py` contains an explicit tenant/workspace registry, but it is a separate SQLite-backed store. Its startup wiring and production durability/authority are not established in the canonical Director composition inspected for this PR.
+- Director workspace admission and mission tables are workspace-scoped, not tenant-mapping authorities.
+
+Therefore the principal-factory seam remains intentionally unconfigured. Do not infer tenant IDs from workspace IDs, resource rows, user membership, task inputs, or environment variables. Activation requires a separately reviewed, durable authoritative resolver and an explicitly provisioned service actor/grant. This discovery changes no production configuration or data.
