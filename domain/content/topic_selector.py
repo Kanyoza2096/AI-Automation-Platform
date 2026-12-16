@@ -82,6 +82,37 @@ def _topics_for_brand_preset(brand) -> Optional[dict[str, list[str]]]:
     return normalized or None
 
 
+def _knowledge_themes_for_brand(brand) -> Optional[set[str]]:
+    """Return an exact-brand allowlist for KB themes used by Director missions.
+
+    This constrains topic selection without introducing non-KB topic sources.
+    A missing or mismatched preset deliberately preserves existing behaviour.
+    """
+    if brand is None:
+        return None
+    slug = str(getattr(brand, "slug", "") or "").strip().lower()
+    style_category = str(
+        getattr(brand, "style_category", "") or ""
+    ).strip().lower()
+    if not slug or not style_category:
+        return None
+    entry = _load_topic_presets().get(slug)
+    if not isinstance(entry, dict):
+        return None
+    required_style = str(entry.get("style_category") or "").strip().lower()
+    if required_style != style_category:
+        return None
+    raw_themes = entry.get("knowledge_themes")
+    if not isinstance(raw_themes, (list, tuple)):
+        return None
+    themes = {
+        str(theme).strip().casefold()
+        for theme in raw_themes
+        if str(theme).strip()
+    }
+    return themes or None
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Sentinel category for the unconfigured fallback
 # ═══════════════════════════════════════════════════════════════════════════
@@ -246,7 +277,7 @@ def _build_new_nature_bible_study_categories(
 
 
 def _build_categories_from_knowledge_base(
-    brand, knowledge_repo=None
+    brand, knowledge_repo=None, allowed_themes: Optional[set[str]] = None
 ) -> Optional[dict[str, list[str]]]:
     """Query the brand's Knowledge Base and build topics from it.
 
@@ -291,6 +322,8 @@ def _build_categories_from_knowledge_base(
             if not isinstance(metadata, dict) or metadata.get("retrieval_excluded") is True:
                 continue
             theme = str(metadata.get('theme') or '').strip()
+            if allowed_themes is not None and theme.casefold() not in allowed_themes:
+                continue
             meta_title = str(metadata.get('title') or '').strip()
 
             if meta_title:
@@ -428,8 +461,11 @@ class TopicSelector:
             # Director scheduled missions explicitly require KB provenance.
             # Never substitute custom topics, editorial presets, brand_config,
             # platform defaults, or model-generated topics when the KB is empty.
+            allowed_themes = _knowledge_themes_for_brand(brand)
             self._categories = (
-                _build_categories_from_knowledge_base(brand, knowledge_repo)
+                _build_categories_from_knowledge_base(
+                    brand, knowledge_repo, allowed_themes=allowed_themes
+                )
                 or {UNCONFIGURED_CATEGORY: list(_UNCONFIGURED_TOPICS)}
             )
             return
