@@ -6,15 +6,18 @@ claim against the evidence the verifier retrieved independently.
 
 Deterministic guarantees
 ------------------------
-* The prompt contains only the canonical objective and evidence *metadata*
-  (id, source, trust class, hash, timestamp, event type). Raw evidence payloads
-  are never sent to the model, so evidence content cannot inject instructions.
+* The prompt contains the canonical objective, evidence metadata, and only
+  allowlisted structured test observations (test id, normalized outcome,
+  bounded duration). Free-form evidence payload fields are never sent to the
+  model, preventing producer text from injecting reviewer instructions.
 * The response must match an exact local schema. Unknown keys, wrong types,
   oversized fields, unknown evidence ids and mismatched content hashes fail
   closed.
-* A ``PASS`` is only accepted when every supplied evidence record is cited with
-  its exact content hash and every stated criterion is met. Otherwise the
-  decision is deterministically downgraded to ``UNCERTAIN``.
+* A ``PASS`` is only accepted when every read-only catalog test is represented
+  exactly once by a valid structured observation, every outcome is passed,
+  every evidence record is cited with its exact content hash, and every stated
+  criterion is met. Contradictory or incomplete evidence is downgraded to
+  ``UNCERTAIN``.
 * Provider, model, request id and a decision digest are recorded in the signed
   verification record's ``method`` field, which is bounded to 200 characters.
 """
@@ -34,7 +37,7 @@ from .engine import VerificationAssessment, VerificationTask
 REVIEWER_VERSION = "kdo-independent-reviewer/v1"
 REVIEW_RESULTS = ("PASS", "FAIL", "UNCERTAIN", "INSUFFICIENT_EVIDENCE")
 MAX_EVIDENCE_RECORDS = 100
-MAX_CITATIONS = 20
+MAX_CITATIONS = 100
 MAX_CRITERIA = 12
 MAX_REASON_CHARS = 2000
 MAX_CRITERION_CHARS = 300
@@ -166,7 +169,7 @@ class KdoIndependentReviewer:
         structured_completer: StructuredCompleter,
         caller: str = "verification_reviewer",
         allowed_providers: Sequence[str] | None = None,
-        max_tokens: int = 900,
+        max_tokens: int = 1800,
         temperature: float = 0.0,
     ) -> None:
         if structured_completer is None:
