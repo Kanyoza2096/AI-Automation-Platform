@@ -24,11 +24,19 @@ def build_chain(
     run="run-1",
     count=2,
     event_type="test_completed",
+    mission="m-1",
+    task="t-1",
 ):
     rows = []
     previous = GENESIS_HASH
     for sequence in range(1, count + 1):
-        payload_json = canonical_json({"event_type": event_type, "sequence": sequence})
+        payload_json = canonical_json({
+            "event_type": event_type,
+            "sequence": sequence,
+            "workspace_id": workspace,
+            "mission_id": mission,
+            "task_id": task,
+        })
         payload_sha256 = sha256_text(payload_json)
         created_at = f"2026-12-16T10:0{sequence}:00+00:00"
         record_hash = evidence_record_hash(
@@ -134,6 +142,16 @@ async def test_verified_chain_evidence_is_returned_as_verified_primary():
 
 async def test_no_journal_refs_returns_empty_and_engine_fails_closed_later():
     assert await load(build_chain(), []) == ()
+
+async def test_evidence_payload_must_be_bound_to_exact_mission_and_task():
+    rows = build_chain(mission="m-other")
+    with pytest.raises(EvidenceSourceError, match="evidence_payload_task_scope_mismatch"):
+        await load(rows, [journal_event([ref_for(rows[0])])])
+
+async def test_evidence_payload_must_be_bound_to_exact_workspace():
+    rows = build_chain(workspace="ws-other")
+    with pytest.raises(EvidenceSourceError, match="evidence_chain_scope_mismatch"):
+        await load(rows, [journal_event([ref_for(rows[0])])])
 
 
 async def test_wp13_style_or_other_ref_schemes_are_rejected():
