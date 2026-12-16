@@ -273,7 +273,7 @@ async def test_method_is_bounded_and_records_provider_model_and_request_id():
     assessment, _ = await review(decision(records), records)
 
     assert len(assessment.method) <= 200
-    assert assessment.method.startswith("kdo-independent-reviewer/v1:")
+    assert assessment.method.startswith("kdo-independent-reviewer/v2:")
     assert "nvidia_nim" in assessment.method
     assert "poolside/laguna-xs-2.1" in assessment.method
     assert "req-abc123" in assessment.method
