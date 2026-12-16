@@ -143,6 +143,44 @@ def test_adapter_rejects_wrong_workspace_principal_before_queue_access():
     assert engine.enqueue_args is None
 
 
+def test_adapter_rejects_incomplete_tenant_identity_before_queue_access():
+    engine = FakeEngine()
+    adapter = KdoSystemTestingMissionAdapter(
+        engine=engine,
+        principal_factory=lambda ctx: TestingPrincipal(
+            tenant_id="",
+            workspace_id=ctx.workspace_id,
+            actor_id="director-system-testing",
+            role="operator",
+            scopes=(MUTATE_SCOPE,),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="principal_identity_incomplete"):
+        asyncio.run(adapter.invoke(context()))
+
+    assert engine.enqueue_args is None
+
+
+def test_adapter_rejects_certification_or_extra_scopes():
+    engine = FakeEngine()
+    adapter = KdoSystemTestingMissionAdapter(
+        engine=engine,
+        principal_factory=lambda ctx: TestingPrincipal(
+            tenant_id="tenant-1",
+            workspace_id=ctx.workspace_id,
+            actor_id="director-system-testing",
+            role="operator",
+            scopes=(MUTATE_SCOPE, "kdo.testing.certify"),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="internal_queue_scope_required"):
+        asyncio.run(adapter.invoke(context()))
+
+    assert engine.enqueue_args is None
+
+
 def test_adapter_requires_attempt_identity_and_rejects_platform_scope():
     engine = FakeEngine()
     adapter = KdoSystemTestingMissionAdapter(
