@@ -182,14 +182,15 @@ adds no endpoint and no credential of its own.
 - Every citation must name a supplied evidence id **and** repeat its exact
   `content_hash`. Unknown ids, fabricated hashes, duplicate citations and
   criteria that reference uncited evidence fail closed.
-- A `PASS` is accepted only when every supplied evidence record is cited,
-  every record contains a valid structured `test_result` observation, test IDs
-  are unique, every observed test outcome is `passed`, and every stated
-  criterion is met. A `FAIL` requires at least one independently retrieved
-  structured failed test observation and an unmet criterion. Missing,
-  malformed, duplicate, or contradictory observations deterministically
-  downgrade the decision to `UNCERTAIN` with a
-  `deterministic_consistency_veto:<code>` reason.
+- A `PASS` is accepted only when every read-only test in the current
+  System Testing catalog is represented exactly once, every evidence record is
+  cited with its exact hash, every structured outcome is `passed`, and every
+  stated criterion is met. A `FAIL` requires at least one independently
+  retrieved structured failed test observation and an unmet criterion.
+  Missing, malformed, duplicate, incomplete, or contradictory observations
+  deterministically downgrade the decision to `UNCERTAIN` with a
+  `deterministic_consistency_veto:<code>` reason. The bounded citation capacity
+  supports the full current catalog.
 - Provider and model identity are mandatory, optionally restricted by
   `KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS`, and recorded in the signed
   `method` field together with the gateway request id and a decision digest,
