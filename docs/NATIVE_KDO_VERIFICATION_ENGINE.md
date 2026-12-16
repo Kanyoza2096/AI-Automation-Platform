@@ -102,10 +102,16 @@ Any unresolved, unsupported, duplicated, cross-workspace, over-limit or
 chain-invalid ref fails closed. Ref contents are never executed, resolved as a
 URL, or read from the producer's own store.
 
-No producing engine emits this ref scheme yet. Until a producer records
-`kdo.testing.evidence:<evidence_id>` refs in `engine.evidence.submitted`, live
-verification fails closed with an unavailable-evidence error. That producer-side
-change is a required gate, not something the verifier can infer.
+The System Testing Engine now accepts an explicit `mission_id` and `task_id`
+when enqueuing a run. It embeds the exact workspace/mission/task tuple in each
+`test_started` and `test_result` evidence payload and returns bounded
+`kdo.testing.evidence:<evidence_id>` refs with the completed run result.
+Mission and task IDs must be supplied together; the worker reads them back from
+the persisted run request, not from worker-supplied execution arguments.
+
+The caller must still attach those returned refs to Director's canonical
+`engine.evidence.submitted` event for the same task. The verifier does not
+infer or create Director journal entries.
 
 The existing WP13 Facebook health-observation source is **not** accepted as
 generic mission evidence: a ref such as `hash:<...>` is rejected with
@@ -118,12 +124,12 @@ canonical task being reviewed. A valid hash chain and a matching Director
 journal ref are not sufficient by themselves. This closes same-workspace
 cross-task evidence reuse at the verifier boundary.
 
-No existing producer currently emits this complete scope tuple or the
-`kdo.testing.evidence:<evidence_id>` reference. Consequently, existing
-run-scoped evidence is intentionally rejected for native task verification
-until the producing engine is updated to write the exact mission/task scope
-into its evidence payload and Director records the resulting reference. This
-is a required producer integration gate, not a reason to weaken verifier checks.
+Legacy run-scoped records without the embedded tuple remain ineligible. The
+new producer contract is available through the System Testing Engine API, but
+end-to-end Director wiring and a live persisted-run test remain outstanding.
+Until the caller records the returned refs in Director's task journal, the
+verifier correctly reports unavailable evidence. This integration gate must
+not be bypassed or used as a reason to weaken verifier checks.
 
 ## Independent reviewer
 
