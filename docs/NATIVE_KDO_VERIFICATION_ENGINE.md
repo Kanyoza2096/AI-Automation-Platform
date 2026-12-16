@@ -368,9 +368,9 @@ must be run by an operator after provisioning:
    verifier ID must equal the signing key ID, so rotation also changes the
    trusted verifier identity unless a key-id indirection is added. **Not
    provisioned.**
-5. Bind evidence to mission/task inside the producing engine's ledger payload so
-   the adapter can reject cross-task reuse within a workspace. Until then the
-   residual limitation above remains. **Follow-up code change.**
+5. Bind evidence to mission/task inside the producing engine's ledger payload.
+   The System Testing Engine now persists and replays this tuple, and the
+   verifier independently checks it. **Implemented in this PR.**
 6. Add public-key publication, overlapping rotation, emergency revocation, and
    real adapter-backed readiness diagnostics without exposing key material.
    Readiness now covers database/policy and reviewer configuration; it does not
@@ -385,9 +385,12 @@ must be run by an operator after provisioning:
 9. Decide whether the verifier may read the Agent Registry directly with a
    read-only login or must call a narrow Director endpoint. The runtime currently
    assumes a read-only registry login. **Security decision outstanding.**
-10. Update producing engines to emit `kdo.testing.evidence:<evidence_id>` refs
-    for mission task evidence. No engine does this today, so the evidence source
-    is wired but cannot resolve live refs. **Follow-up code change.**
+10. The System Testing Engine now emits task-scoped
+    `kdo.testing.evidence:<evidence_id>` refs, and the opt-in Director adapter
+    journals them through the canonical runtime path. Production composition
+    does not yet inject the engine/principal factory, so live refs are not yet
+    being produced by Director missions. **Runtime wiring and live integration
+    test outstanding.**
 
 ## Safety invariants
 
