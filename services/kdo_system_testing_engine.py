@@ -140,6 +140,10 @@ def _nonempty(value: Any, name: str) -> str:
     return value.strip()
 
 
+def _text_scope(value: Any) -> str:
+    return str(value or "").strip()
+
+
 def _env_flag(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -1889,7 +1893,16 @@ class KdoSystemTestingEngine:
                 **({"mission_id": mission_id, "task_id": task_id} if mission_id else {}),
             },
         )
-        if not run.get("idempotent_replay"):
+        if run.get("idempotent_replay"):
+            persisted_request = run.get("request") if isinstance(run.get("request"), Mapping) else {}
+            if (
+                _text_scope(persisted_request.get("mission_id")) != (mission_id or "")
+                or _text_scope(persisted_request.get("task_id")) != (task_id or "")
+            ):
+                raise SystemTestingConflict(
+                    "idempotency_key_reused_with_different_mission_task_scope"
+                )
+        else:
             self.evidence.append(
                 tenant_id=principal.tenant_id,
                 workspace_id=principal.workspace_id,
