@@ -1,6 +1,7 @@
 import base64
 import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -345,3 +346,27 @@ def test_readiness_route_reports_ready_when_all_probes_succeed():
 
     assert response.status_code == 200
     assert response.json() == {"status": "ready", "checks": {"database": "ok"}}
+
+
+def test_verifier_migration_provisions_workspace_fenced_source_access():
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "20261216103000_native_kdo_verification_records.sql"
+    ).read_text(encoding="utf-8")
+
+    for table in (
+        "director_tasks",
+        "director_missions",
+        "director_mission_events",
+        "kdo_system_testing_evidence",
+        "kdo_verification_workspace_bindings",
+    ):
+        assert f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY" in migration
+        assert f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY" in migration
+
+    assert "kdo_verification_writer_workspace_scope" in migration
+    assert "kdo_verification_writer_own_binding" in migration
+    assert "database_role_name = session_user::text" in migration
+    assert "workspace_id = current_setting('app.workspace_id', true)" in migration
+    assert "service_role_must_bypass_rls_for_existing_backend_access" in migration
