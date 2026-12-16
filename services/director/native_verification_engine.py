@@ -8,6 +8,7 @@ persists each signed result before returning it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -166,9 +167,7 @@ class NativeKdoVerificationEngine:
             value
             for item in evidence
             for value in (
-                "sha256:" + __import__("hashlib").sha256(
-                    item.evidence_id.encode("utf-8")
-                ).hexdigest(),
+                "sha256:" + hashlib.sha256(item.evidence_id.encode("utf-8")).hexdigest(),
                 item.content_hash,
             )
         }))
