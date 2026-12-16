@@ -1863,8 +1863,14 @@ class KdoSystemTestingEngine:
         idempotency_key: str | None = None,
         max_attempts: int = 3,
         suite: str = SUITE_LOCAL,
+        mission_id: str | None = None,
+        task_id: str | None = None,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        mission_id = _nonempty(mission_id, "mission_id") if mission_id is not None else None
+        task_id = _nonempty(task_id, "task_id") if task_id is not None else None
+        if (mission_id is None) != (task_id is None):
+            raise SystemTestingValidationError("mission_task_scope_pair_required")
         self._require_durable_storage("queue_enqueue")
         if mode == MODE_STAGING_MUTATION:
             self._assert_mutation_allowed(principal)
@@ -1878,7 +1884,10 @@ class KdoSystemTestingEngine:
             idempotency_key=key,
             actor_id=principal.actor_id,
             max_attempts=max_attempts,
-            request_extra={"suite": suite},
+            request_extra={
+                "suite": suite,
+                **({"mission_id": mission_id, "task_id": task_id} if mission_id else {}),
+            },
         )
         if not run.get("idempotent_replay"):
             self.evidence.append(
@@ -1895,6 +1904,7 @@ class KdoSystemTestingEngine:
                     "environment": self.environment,
                     "engine_version": ENGINE_VERSION,
                     "catalog_version": CATALOG_VERSION,
+                    **({"mission_id": mission_id, "task_id": task_id} if mission_id else {}),
                 },
             )
         return {
@@ -1917,6 +1927,8 @@ class KdoSystemTestingEngine:
         mode: str,
         sandbox: Path | None,
         should_cancel: Callable[[], bool] | None = None,
+        mission_id: str | None = None,
+        task_id: str | None = None,
     ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for definition in selected:
@@ -1932,6 +1944,7 @@ class KdoSystemTestingEngine:
                 "engine_version": ENGINE_VERSION,
                 "catalog_version": CATALOG_VERSION,
                 "recorded_at": _now_iso(),
+                **({"workspace_id": principal.workspace_id, "mission_id": mission_id, "task_id": task_id} if mission_id and task_id else {}),
             }
             self.evidence.append(
                 tenant_id=principal.tenant_id,
@@ -2036,6 +2049,11 @@ class KdoSystemTestingEngine:
             )
             if claimed is None:
                 raise SystemTestingConflict("run_not_claimable")
+        request_extra = claimed.get("request", {})
+        mission_id = _nonempty(request_extra.get("mission_id"), "mission_id") if request_extra.get("mission_id") else None
+        task_id = _nonempty(request_extra.get("task_id"), "task_id") if request_extra.get("task_id") else None
+        if (mission_id is None) != (task_id is None):
+            raise SystemTestingConflict("persisted_mission_task_scope_invalid")
         selected = [
             self._catalog_by_id[test_id]
             for test_id in claimed["request"].get("test_ids", [])
@@ -2072,6 +2090,8 @@ class KdoSystemTestingEngine:
                 mode=mode,
                 sandbox=sandbox,
                 should_cancel=_cancelled,
+                mission_id=mission_id,
+                task_id=task_id,
             )
             cancelled = _cancelled()
             passed = (
@@ -2089,6 +2109,13 @@ class KdoSystemTestingEngine:
                     1 for result in results if result["status"] != OUTCOME_PASSED
                 ),
                 "results": results,
+                "evidence_refs": [
+                    {"ref": f"kdo.testing.evidence:{result['evidence_id']}"}
+                    for result in results
+                    if result.get("evidence_id")
+                ] if mission_id and task_id else [],
+                "mission_id": mission_id,
+                "task_id": task_id,
                 "production_mutations": False,
             }
             head = self.evidence.head(
