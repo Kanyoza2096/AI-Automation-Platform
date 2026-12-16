@@ -69,15 +69,7 @@ def create_verification_app(
     async def liveness() -> dict[str, str]:
         return {"status": "alive", "service": "kdo-verification-engine"}
 
-    @app.get("/health/ready", include_in_schema=False)
-    async def readiness() -> dict[str, str]:
-        # This confirms composition only; adapters own their own live readiness.
-        return {
-            "status": "ready",
-            "service": "kdo-verification-engine",
-            "verifier_id": key.verifier_id,
-            "signing_key_id": key.key_id,
-        }
+
 
     return app
 
