@@ -312,6 +312,26 @@ def test_mission_scoped_run_emits_task_bound_evidence_refs(engine):
             assert payload["task_id"] == "task-456"
 
 
+def test_idempotent_replay_cannot_rebind_mission_or_task(engine):
+    principal = operator()
+    engine.enqueue_run(
+        principal,
+        idempotency_key="scoped-run-key",
+        mission_id="mission-1",
+        task_id="task-1",
+    )
+    with pytest.raises(
+        SystemTestingConflict,
+        match="idempotency_key_reused_with_different_mission_task_scope",
+    ):
+        engine.enqueue_run(
+            principal,
+            idempotency_key="scoped-run-key",
+            mission_id="mission-2",
+            task_id="task-2",
+        )
+
+
 def test_mission_and_task_scope_must_be_supplied_together(engine):
     with pytest.raises(SystemTestingValidationError, match="mission_task_scope_pair_required"):
         engine.enqueue_run(operator(), mission_id="mission-only")
