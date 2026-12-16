@@ -192,7 +192,7 @@ def test_migration_defines_append_only_scope_guard_and_no_service_role_grant():
     assert "current_setting('app.workspace_id', true)" in migration
     assert "BEFORE UPDATE OR DELETE" in migration
     assert "GRANT SELECT, INSERT ON TABLE public.kdo_verification_records TO kdo_verification_writer" in migration
-    assert "TO service_role" in migration  # revocation only, never a grant
+    assert "FROM PUBLIC, anon, authenticated, service_role" in migration
     assert "GRANT" not in "\n".join(
         line for line in migration.splitlines()
         if "service_role" in line and line.strip().startswith("GRANT")
