@@ -260,6 +260,53 @@ def test_director_workload_client_exposes_only_safe_machine_code_from_gateway_50
         client._post("/director/workload/nonce", {"workspace_id": "workspace-a"})
 
 
+@pytest.mark.parametrize(
+    ("detail", "safe_code"),
+    [
+        (
+            "A verified Director publish-handoff grant is required",
+            "publish_handoff_scope_not_granted",
+        ),
+        (
+            "Exactly one completed brand-scoped Knowledge Base source is required",
+            "knowledge_source_invalid",
+        ),
+        (
+            "Brand is inactive or publication is disabled",
+            "brand_publication_disabled",
+        ),
+        (
+            "Canonical publish handoff could not be queued",
+            "canonical_publish_handoff_failed",
+        ),
+    ],
+)
+def test_director_publish_handoff_rejections_expose_only_stable_reason_codes(
+    monkeypatch, detail, safe_code
+):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def reject(request, timeout):
+        body = json.dumps({"detail": detail}).encode("utf-8")
+        raise HTTPError(request.full_url, 409, "Conflict", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.urlopen", reject
+    )
+    with pytest.raises(DirectorWorkloadDispatchError) as caught:
+        client._post(
+            "/director/missions/mission-a/orchestration/publish/handoff", {}
+        )
+    assert str(caught.value).endswith(":" + safe_code)
+    assert detail not in str(caught.value)
+    assert "mission-a" not in str(caught.value)
+
+
 def test_director_workload_client_does_not_expose_untrusted_response_text(monkeypatch):
     client = DirectorWorkloadClient(
         origin="https://kdo.example",
