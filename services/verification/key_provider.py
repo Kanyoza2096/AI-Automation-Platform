@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Mapping
 
 from cryptography.hazmat.primitives import serialization
@@ -24,7 +24,7 @@ class VerificationSigningKeyUnavailable(RuntimeError):
 class VerificationSigningKey:
     verifier_id: str
     key_id: str
-    private_key: Ed25519PrivateKey
+    private_key: Ed25519PrivateKey = field(repr=False)
 
     def public_key_b64url(self) -> str:
         raw = self.private_key.public_key().public_bytes(
