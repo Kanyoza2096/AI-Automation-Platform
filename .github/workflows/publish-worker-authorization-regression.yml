@@ -35,6 +35,10 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements.txt
+      - name: Install Cairo build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libcairo2-dev
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
