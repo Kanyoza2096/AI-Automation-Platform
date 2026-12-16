@@ -107,6 +107,12 @@ CREATE POLICY kdo_verification_writer_own_binding
 -- Give the isolated verifier a read-only, one-workspace view of canonical
 -- Director task state and the System Testing evidence source. The database
 -- login binding and transaction-local workspace pin must both agree.
+REVOKE ALL ON TABLE
+  public.director_tasks,
+  public.director_missions,
+  public.director_mission_events,
+  public.kdo_system_testing_evidence
+  FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE
   public.director_tasks,
   public.director_missions,
