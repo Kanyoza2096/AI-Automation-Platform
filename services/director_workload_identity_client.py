@@ -334,13 +334,23 @@ class DirectorWorkloadClient:
                     safe_code = "non_json_response"
             except Exception:
                 pass
+            diagnostic_path = re.sub(
+                r"(/missions/)[^/]+(/orchestration/publish/handoff)$",
+                r"\\1{mission_id}\\2",
+                path,
+            )
             raise DirectorWorkloadDispatchError(
-                f"director_workload_http_rejected:{path}:{status}:{safe_code}"
+                f"director_workload_http_rejected:{diagnostic_path}:{status}:{safe_code}"
             ) from exc
         except (URLError, TimeoutError, OSError, ValueError) as exc:
             reason = getattr(exc, "reason", exc)
+            diagnostic_path = re.sub(
+                r"(/missions/)[^/]+(/orchestration/publish/handoff)$",
+                r"\\1{mission_id}\\2",
+                path,
+            )
             raise DirectorWorkloadDispatchError(
-                f"director_workload_endpoint_unavailable:{path}:{type(reason).__name__}"
+                f"director_workload_endpoint_unavailable:{diagnostic_path}:{type(reason).__name__}"
             ) from exc
         if not isinstance(payload, dict):
             raise DirectorWorkloadDispatchError("director_workload_invalid_endpoint_response")
