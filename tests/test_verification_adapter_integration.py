@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -169,28 +171,31 @@ def build_chain(test_ids=None):
 
 
 def evidence_records(rows):
-    return tuple(
-        EvidenceRecord(
-            evidence_id=row["evidence_id"],
-            workspace_id=WORKSPACE,
-            mission_id=MISSION,
-            task_id=TASK,
-            source="kdo_system_testing_evidence",
-            source_type="kdo_testing_evidence_chain",
-            content_hash="sha256:" + row["record_hash"],
-            observed_at=row["created_at"],
-            trust_class="verified_primary",
-            provenance={
-                "verification_facts": {
-                    "event_type": "test_result",
-                    "test_id": __import__("json").loads(row["payload_json"])["test_id"],
-                    "status": __import__("json").loads(row["payload_json"])["status"],
-                    "duration_ms": __import__("json").loads(row["payload_json"])["duration_ms"],
-                }
-            },
+    records = []
+    for row in rows:
+        payload = json.loads(row["payload_json"])
+        records.append(
+            EvidenceRecord(
+                evidence_id=row["evidence_id"],
+                workspace_id=WORKSPACE,
+                mission_id=MISSION,
+                task_id=TASK,
+                source="kdo_system_testing_evidence",
+                source_type="kdo_testing_evidence_chain",
+                content_hash="sha256:" + row["record_hash"],
+                observed_at=row["created_at"],
+                trust_class="verified_primary",
+                provenance={
+                    "verification_facts": {
+                        "event_type": "test_result",
+                        "test_id": payload["test_id"],
+                        "status": payload["status"],
+                        "duration_ms": payload["duration_ms"],
+                    }
+                },
+            )
         )
-        for row in rows
-    )
+    return tuple(records)
 
 
 def pass_decision(records):
