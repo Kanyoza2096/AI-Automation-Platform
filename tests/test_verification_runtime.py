@@ -276,8 +276,18 @@ def test_database_readiness_requires_forced_rls_and_workspace_policy(monkeypatch
     assert connection.closed is True
 
 
-def test_database_readiness_fails_when_a_source_is_not_workspace_fenced(monkeypatch):
-    cursor = ProbeCursor(policy_state=(True, False, True, False, False))
+@pytest.mark.parametrize(
+    "policy_state",
+    [
+        (False, False, True, False, False),
+        (True, False, True, False, False),
+        (True, True, False, False, False),
+        (True, True, True, True, False),
+        (True, True, True, False, True),
+    ],
+)
+def test_database_readiness_fails_when_a_source_is_not_workspace_fenced(monkeypatch, policy_state):
+    cursor = ProbeCursor(policy_state=policy_state)
     connection = ProbeConnection(cursor)
     monkeypatch.setitem(
         sys.modules,
