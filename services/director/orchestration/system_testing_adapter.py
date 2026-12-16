@@ -140,7 +140,9 @@ class KdoSystemTestingMissionAdapter:
             ref = str(item.get("ref") or "").strip()
             if (
                 not ref.startswith(self._EVIDENCE_PREFIX)
-                or len(ref) > 300
+                or not ref[len(self._EVIDENCE_PREFIX):]
+                or len(ref) > 200
+                or any(character.isspace() for character in ref)
                 or ref in seen
             ):
                 raise SystemTestingError("system_testing_evidence_ref_invalid")
