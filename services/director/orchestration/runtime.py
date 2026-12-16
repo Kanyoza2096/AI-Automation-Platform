@@ -1412,7 +1412,7 @@ class MissionOrchestrationRuntime:
             if ref and ref not in seen:
                 refs.append({"ref": ref[:300]})
                 seen.add(ref)
-            if len(refs) >= 30:
+            if len(refs) >= 50:
                 break
         return refs
 
