@@ -171,20 +171,25 @@ those gates or weaken verifier checks.
 existing KDO model-routing gateway (`LLMGateway.complete_async_structured`). It
 adds no endpoint and no credential of its own.
 
-- The prompt contains the canonical objective and evidence **metadata** only
-  (id, source, source type, trust class, content hash, observed-at). Raw evidence
-  payloads are never sent to the model, so evidence content cannot inject
-  instructions into the reviewer.
+- The prompt contains the canonical objective, evidence metadata, and only
+  allowlisted structured test observations extracted by the trusted evidence
+  adapter (`test_id`, normalized outcome, and bounded duration). Free-form
+  payload fields such as `detail` are never sent to the model, so producer text
+  cannot inject instructions into the reviewer.
 - The response must match an exact local schema: `result`, `reason`,
   `citations`, `criteria`, with bounded lengths, no unknown keys, and
   `result` restricted to `PASS`, `FAIL`, `UNCERTAIN`, `INSUFFICIENT_EVIDENCE`.
 - Every citation must name a supplied evidence id **and** repeat its exact
   `content_hash`. Unknown ids, fabricated hashes, duplicate citations and
   criteria that reference uncited evidence fail closed.
-- A `PASS` is accepted only when every supplied evidence record is cited and
-  every stated criterion is met. Otherwise the decision is deterministically
-  downgraded to `UNCERTAIN` with a `deterministic_consistency_veto:<code>`
-  reason. A `FAIL` without an unmet criterion is downgraded the same way.
+- A `PASS` is accepted only when every supplied evidence record is cited,
+  every record contains a valid structured `test_result` observation, test IDs
+  are unique, every observed test outcome is `passed`, and every stated
+  criterion is met. A `FAIL` requires at least one independently retrieved
+  structured failed test observation and an unmet criterion. Missing,
+  malformed, duplicate, or contradictory observations deterministically
+  downgrade the decision to `UNCERTAIN` with a
+  `deterministic_consistency_veto:<code>` reason.
 - Provider and model identity are mandatory, optionally restricted by
   `KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS`, and recorded in the signed
   `method` field together with the gateway request id and a decision digest,
