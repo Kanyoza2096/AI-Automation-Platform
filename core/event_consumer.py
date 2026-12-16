@@ -284,7 +284,10 @@ class EventConsumer:
                         "request_identity_invalid",
                         "request_schema_invalid",
                     }
-                    if reason_code in permanent_intake_errors:
+                    if (
+                        request.get("trigger_source") != "manual"
+                        and reason_code in permanent_intake_errors
+                    ):
                         # A deterministic identity/scope rejection cannot be
                         # repaired by redelivery. Persist a durable hold record
                         # before acknowledging the source event; if that write
