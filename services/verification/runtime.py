@@ -83,8 +83,11 @@ REQUIRED_ENVIRONMENT = (
 
 READABLE_TABLES = (
     "kdo_verification_records",
-    "kdo_system_testing_evidence",
+    "kdo_verification_workspace_bindings",
+    "director_tasks",
+    "director_missions",
     "director_mission_events",
+    "kdo_system_testing_evidence",
 )
 
 
@@ -329,21 +332,37 @@ def _database_probes(database_url: str) -> dict[str, Any]:
                             "verification_login_not_bound_to_exactly_one_workspace"
                         )
                     for table in READABLE_TABLES:
+                        policy_name = (
+                            "kdo_verification_writer_own_binding"
+                            if table == "kdo_verification_workspace_bindings"
+                            else "kdo_verification_writer_workspace_scope"
+                        )
                         cursor.execute(
                             """SELECT c.relrowsecurity,
+                                      c.relforcerowsecurity,
                                       EXISTS (
                                           SELECT 1 FROM pg_policies AS p
                                           WHERE p.schemaname = 'public'
                                             AND p.tablename = c.relname
-                                      )
+                                            AND p.policyname = %s
+                                      ),
+                                      pg_has_role(session_user, c.relowner, 'member'),
+                                      pg_has_role('kdo_verification_writer', c.relowner, 'member')
                                FROM pg_class AS c
                                JOIN pg_namespace AS n ON n.oid = c.relnamespace
                               WHERE n.nspname = 'public' AND c.relname = %s""",
-                            (table,),
+                            (policy_name, table),
                         )
                         state = cursor.fetchone()
-                        if not state or (state[0] and not state[1]):
-                            raise RuntimeError("verification_table_not_readable")
+                        if (
+                            not state
+                            or state[0] is not True
+                            or state[1] is not True
+                            or state[2] is not True
+                            or state[3] is True
+                            or state[4] is True
+                        ):
+                            raise RuntimeError("verification_table_not_workspace_fenced")
                         cursor.execute(f"SELECT 1 FROM public.{table} LIMIT 1")
         finally:
             connection.close()
