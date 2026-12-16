@@ -160,6 +160,7 @@ class KdoIndependentReviewer:
             raise ReviewerContractError("reviewer_task_contract_invalid")
         records = self._validate_evidence(task, evidence)
         prompt = self._build_prompt(task, records)
+        objective_hash = hashlib.sha256(task.objective.encode("utf-8")).hexdigest()
         correlation_id = hashlib.sha256(
             _canonical(
                 {
@@ -167,6 +168,7 @@ class KdoIndependentReviewer:
                     "mission_id": task.mission_id,
                     "task_id": task.task_id,
                     "producer_id": task.producer_id,
+                    "objective_sha256": objective_hash,
                     "evidence": [
                         [item.evidence_id, item.content_hash] for item in records
                     ],
@@ -233,6 +235,7 @@ class KdoIndependentReviewer:
                     "provider": provider,
                     "model": model,
                     "request_id": request_id,
+                    "objective_sha256": objective_hash,
                     "evidence": [
                         [item.evidence_id, item.content_hash] for item in records
                     ],

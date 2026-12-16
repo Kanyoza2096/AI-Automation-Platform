@@ -143,7 +143,10 @@ adds no endpoint and no credential of its own.
 - Provider and model identity are mandatory, optionally restricted by
   `KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS`, and recorded in the signed
   `method` field together with the gateway request id and a decision digest,
-  bounded to 200 characters.
+  bounded to 200 characters. The digest binds the reviewer version, result,
+  reason, citations, criteria, provider, model, request id, objective hash and
+  supplied evidence hashes. The full reviewer transcript is not persisted;
+  only its digest is retained.
 
 The reviewer is advisory. It cannot certify evidence by itself, and its output
 never grants execution or publishing authority.
