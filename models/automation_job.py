@@ -148,6 +148,7 @@ VALID_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     JobStatus.CREATED:        frozenset({
         JobStatus.QUEUED,
         JobStatus.RUNNING,       # v3.0 — scheduler direct path
+        JobStatus.DELEGATED,     # Scheduler's durable handoff to Director
         JobStatus.CANCELLED,
         JobStatus.FAILED,
     }),
