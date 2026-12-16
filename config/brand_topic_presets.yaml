@@ -1,5 +1,11 @@
 version: 1
 brands:
+  ships-and-shrugs:
+    style_category: professional
+    # Director content missions must select only from this brand's
+    # system-design KB collection; never broaden into unrelated DSA topics.
+    knowledge_themes:
+      - system_design
   new-nature-in-christ-community:
     style_category: bible_teaching
     categories:
