@@ -53,6 +53,24 @@ missing dedicated DSN configuration, privileged role membership, unsigned
 records and records that do not prove verifier/producer separation. It never
 falls back to Supabase service_role or Director credentials.
 
+## Internal API boundary
+
+`services/verification/api.py` adds a deliberately unmounted FastAPI router
+with two narrow operations: request verification for a canonical task and read
+an exact-scope persisted result. It accepts no caller-supplied evidence or
+producer identity. The router requires an injected cryptographic workload
+authenticator, a canonical task source, the verifier engine, and the record
+store; it rejects missing composition, wrong service identity, wrong workspace,
+and missing `verification:request` / `verification:read` scopes. The caller
+identity is represented as a service principal, not a human identity. The
+router validates that newly returned records are signed, independent and
+correctly scoped.
+
+The router is not mounted into the production app yet. Its authenticator must
+be backed by KDO's existing cryptographic workload-token/DPoP validation and a
+live registry grant for a dedicated Director caller identity. No new scope or
+identity has been granted by this PR.
+
 ## Remaining integration gates
 
 1. Implement the dedicated verifier workload identity and service composition.
