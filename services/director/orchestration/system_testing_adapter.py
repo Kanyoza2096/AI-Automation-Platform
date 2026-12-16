@@ -113,9 +113,15 @@ class KdoSystemTestingMissionAdapter:
             principal = await principal
         if not isinstance(principal, TestingPrincipal):
             raise ValueError("trusted_system_testing_principal_required")
+        # The injected factory is the trust boundary: it must resolve the
+        # workspace through the canonical tenant registry and issue a service
+        # principal from that authoritative binding. Reject incomplete identity
+        # rather than deriving tenant_id from workspace_id or task input.
+        if not str(principal.tenant_id or "").strip() or not str(principal.actor_id or "").strip():
+            raise ValueError("system_testing_principal_identity_incomplete")
         if principal.workspace_id != context.workspace_id:
             raise ValueError("system_testing_principal_workspace_mismatch")
-        if principal.role != "operator" or MUTATE_SCOPE not in set(principal.scopes):
+        if principal.role != "operator" or set(principal.scopes) != {MUTATE_SCOPE}:
             raise ValueError("system_testing_internal_queue_scope_required")
 
         result = await asyncio.to_thread(
