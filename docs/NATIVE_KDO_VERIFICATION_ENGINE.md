@@ -36,24 +36,38 @@ read Director environment variables or silently generate a key.
 The initial tests cover signature validity, producer/verifier separation,
 cross-scope evidence rejection, and fail-closed persistence behavior.
 
+## Durable record ledger
+
+`migrations/20261216103000_native_kdo_verification_records.sql` adds an
+append-only verification ledger with workspace/mission/task scope, unique
+verification IDs, canonical record JSON, payload hashes, signer key IDs,
+result and timestamps. The table is protected by forced RLS and a dedicated
+`kdo_verification_writer` role with SELECT/INSERT only; a trigger rejects
+UPDATE/DELETE. The migration deliberately does not provision a LOGIN role or
+secret. A dedicated restricted login and `KDO_VERIFICATION_DATABASE_URL` must
+be provisioned out-of-band after security review.
+
+`services/verification/postgres_store.py` implements insert-once persistence,
+identical retry idempotency, conflict detection and exact-scope reads. It refuses
+missing dedicated DSN configuration, privileged role membership, unsigned
+records and records that do not prove verifier/producer separation. It never
+falls back to Supabase service_role or Director credentials.
+
 ## Remaining integration gates
 
 1. Implement the dedicated verifier workload identity and service composition.
-2. Implement a durable append-only verification-record repository and migration
-   with workspace/mission/task scope, unique verification IDs, payload hashes,
-   signer key IDs, timestamps, and immutable audit fields.
-3. Connect only verified producer-specific evidence adapters. The current
+2. Connect only verified producer-specific evidence adapters. The current
    Facebook health hydrator is a narrow source adapter, not a universal evidence
    source. Unsupported producer types remain blocked.
-4. Add a narrow authenticated internal verification endpoint. Director may
+3. Add a narrow authenticated internal verification endpoint. Director may
    request a review and fetch signed results; it cannot invoke signing primitives
    or access verifier secrets.
-5. Add public-key publication, overlapping rotation, emergency revocation, and
+4. Add public-key publication, overlapping rotation, emergency revocation, and
    readiness diagnostics without exposing key material.
-6. Wire the Director verification configuration endpoint to the actual
+5. Wire the Director verification configuration endpoint to the actual
    repository/source connectivity checks. A configured public key alone must
    never report the evidence source as connected.
-7. Add integration tests across service identities, persistence restart/replay,
+6. Add integration tests across service identities, persistence restart/replay,
    cross-workspace access, key rotation/revocation, and negative/uncertain
    verification outcomes.
 
