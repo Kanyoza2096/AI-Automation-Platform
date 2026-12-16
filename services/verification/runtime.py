@@ -327,10 +327,15 @@ def _database_probes(database_url: str) -> dict[str, Any]:
                             WHERE database_role_name = session_user::text
                               AND enabled"""
                     )
-                    if len(cursor.fetchall() or []) != 1:
+                    bindings = cursor.fetchall() or []
+                    if len(bindings) != 1 or not _text(bindings[0][0]):
                         raise RuntimeError(
                             "verification_login_not_bound_to_exactly_one_workspace"
                         )
+                    cursor.execute(
+                        "SELECT set_config('app.workspace_id', %s, true)",
+                        (_text(bindings[0][0]),),
+                    )
                     for table in READABLE_TABLES:
                         policy_name = (
                             "kdo_verification_writer_own_binding"
