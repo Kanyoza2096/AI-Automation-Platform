@@ -56,7 +56,6 @@ async def test_brand_drafting_accepts_a_completed_persisted_kb_dependency():
                 "mode": type("Mode", (), {"value": "full"})(),
                 "data": {
                     "caption": "Make customer onboarding clear, consistent, and supportive.",
-                    "topic": "Customer onboarding",
                     "rationale": "The caption follows the supplied Knowledge Base topic.",
                 },
                 "provider": "test",
@@ -135,26 +134,25 @@ def _draft_context(topic="Customer onboarding"):
 
 
 @pytest.mark.asyncio
-async def test_model_topic_paraphrase_is_recorded_as_known_failed_draft_not_exception():
-    class MismatchedTopicGateway:
-        async def complete_async_structured(self, *_args, **_kwargs):
+async def test_kb_selected_topic_is_canonical_metadata_not_model_generated_output():
+    class TopicFreeGateway:
+        async def complete_async_structured(self, _prompt, **kwargs):
+            assert "topic" not in kwargs.get("required_keys", [])
             return type("Result", (), {
                 "ok": True,
                 "mode": type("Mode", (), {"value": "full"})(),
                 "data": {
                     "caption": "A useful explanation of customer onboarding.",
-                    "topic": "Onboarding",
-                    "rationale": "A concise explanation.",
+                    "rationale": "The caption uses the supplied Knowledge Base material.",
                 },
             })()
 
-    adapter = TextOnlyContentDraftingMissionAdapter(gateway=MismatchedTopicGateway())
+    adapter = TextOnlyContentDraftingMissionAdapter(gateway=TopicFreeGateway())
     result = await adapter.invoke(_draft_context())
 
-    assert result.status == "failed"
-    assert result.source_metadata["validation_error"] == "content_draft_topic_must_match_brand_knowledge"
-    assert result.authority == "none"
-    assert result.side_effect_class == "read_only"
+    assert result.status == "completed"
+    assert result.source_metadata["topic"] == "Customer onboarding"
+    assert result.source_metadata["draft_only"] is True
     assert result.source_metadata["publish_invoked"] is False
 
 
@@ -167,7 +165,6 @@ async def test_question_ending_draft_is_recorded_as_known_failed_not_outcome_unk
                 "mode": type("Mode", (), {"value": "full"})(),
                 "data": {
                     "caption": "How will your team handle onboarding?",
-                    "topic": "Customer onboarding",
                     "rationale": "An engagement hook.",
                 },
             })()
