@@ -221,6 +221,7 @@ jobs:
           python -m pytest -q tests/test_director_mission_runtime.py -k "agent or swarm or worker_wave"
           python -m pytest -q tests/test_scheduled_mission_processor.py
           python -m pytest -q tests/test_director_brand_knowledge_base_adapter.py tests/test_director_content_drafting_kb_gate.py tests/test_director_text_drafting_adapter.py
+          python -m pytest -q tests/test_director_brand_knowledge_retrieval_boundary.py
           python -m pytest -q tests/test_director_mission_runtime.py -k "default_registry_requires_explicit_workspace_brand_verifier"
           python -m pytest -q tests/architecture/test_specialist_manifest.py
           python -m pytest -q tests/test_director_mission_lifecycle_api.py tests/test_director_mission_health.py tests/test_director_mission_health_api.py
