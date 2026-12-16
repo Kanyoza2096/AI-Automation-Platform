@@ -446,3 +446,17 @@ A repository schema review found no production-wired PostgreSQL workspace-to-ten
 - Director workspace admission and mission tables are workspace-scoped, not tenant-mapping authorities.
 
 Therefore the principal-factory seam remains intentionally unconfigured. Do not infer tenant IDs from workspace IDs, resource rows, user membership, task inputs, or environment variables. Activation requires a separately reviewed, durable authoritative resolver and an explicitly provisioned service actor/grant. This discovery changes no production configuration or data.
+
+
+### Workspace-to-tenant registry resolver
+
+The existing multi-organisation registry now exposes an exact workspace lookup:
+`SQLiteMultiOrganisationStore.resolve_workspace(workspace_id)` reads the
+unique workspace row and validates its stored integrity fingerprint, while
+`MultiOrganisationPlatform.resolve_workspace(workspace_id)` additionally
+rejects disabled or missing bindings. This is a resolver primitive, not proof
+that production has a populated registry or that the Director currently uses
+it. The System Testing adapter remains opt-in until production startup supplies
+a durable registry instance and a separately authenticated service-principal
+factory. No tenant is inferred from task payloads, engineering records, or
+workspace identifiers.
