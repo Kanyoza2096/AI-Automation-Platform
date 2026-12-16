@@ -106,6 +106,37 @@ The restricted registry repository sets transaction-local `app.workspace_id` and
 
 The production KDO workspace already has an active Director workload identity, public-key binding, workload session and explicit `director:read`, `director:dispatch`, and `director:swarm` grants. The previously registered proof private key was held only in the browser and is not available to the backend runtime. A new runtime-held proof key must therefore be generated, its public JWK enrolled against the existing identity, and token issuance plus DPoP verification tested before enabling `KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED`. The restricted Vault signer connection must also be verified in the live KDO backend. Keep autonomous dispatch disabled until those checks pass. This integration does not enable the Engineering Worker, approve tasks, or grant publishing/deployment authority.
 
+## Automatic session supervisor at boot
+
+When `SERVICE_MODE` is `full`, `core`, or `director`, and
+`KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED=true`, the existing backend process
+starts the process-level `DirectorWorkloadSessionManager` during application
+lifespan startup, before serving requests. The canonical workspace is
+`DEFAULT_WORKSPACE_ID`. If `DEFAULT_WORKSPACE_ID`,
+`KDO_DIRECTOR_WORKLOAD_AGENT_ID`, `KDO_DIRECTOR_AGENT_PROOF_KEY_B64`, or
+`KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN` is missing, the supervisor fails closed,
+logs `director_workload_session_supervisor_skipped` with the missing key names
+(never values), and does not block API boot.
+
+On start, the manager thread immediately bootstraps the session expiry through
+the ordinary bounded DPoP token route (`POST /director/workload/nonce` then
+`POST /director/workload/token`). It does not admit, dispatch, or probe a
+mission. An already-expired session recovers only through the existing
+registered-key possession-proof renewal path. After bootstrap, the manager
+follows its normal 30-minute renewal window, jitter, serialized locking, and
+bounded exponential backoff for transient failures. The manager is stopped by
+the existing lifespan shutdown hook.
+
+Renewal and bootstrap outcomes are logged with stable, sanitized event names:
+`director_workload_session_bootstrap_succeeded`,
+`director_workload_session_bootstrap_failed`,
+`director_workload_session_renewed`, and
+`director_workload_session_renewal_failed`. Both the proactive manager path
+and the expired-session fallback inside `DirectorWorkloadClient._access_token()`
+emit them with `trigger=proactive` or `trigger=expired_session_fallback`, an
+outcome code, and the resulting expiry on success. Session ids, tokens,
+possession proofs, and private key material are never logged.
+
 ## Session renewal probe (no dispatch)
 
 `POST /director/workload/session-renewal-probe` verifies the live signed
