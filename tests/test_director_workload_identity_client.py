@@ -279,6 +279,14 @@ def test_director_workload_client_exposes_only_safe_machine_code_from_gateway_50
             "Canonical publish handoff could not be queued",
             "canonical_publish_handoff_failed",
         ),
+        (
+            "A trusted workspace identity is required",
+            "trusted_workspace_identity_required",
+        ),
+        (
+            "Another publish handoff for this brand is already being admitted",
+            "publish_handoff_lock_conflict",
+        ),
     ],
 )
 def test_director_publish_handoff_rejections_expose_only_stable_reason_codes(
