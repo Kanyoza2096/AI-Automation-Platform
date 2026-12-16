@@ -87,7 +87,8 @@ async def test_native_engine_signs_and_persists_independent_verification():
     assert record.signature.startswith("ed25519:")
     assert record.independent is True
     assert record.verifier_id != record.producer_id
-    assert authority.is_issued(record)
+    assert authority.verify_signature(record)
+    assert not authority.is_issued(record)  # UNCERTAIN must never authorize completion.
     assert store.records == [record]
     assert not hasattr(engine, "private_signing_key")
 
