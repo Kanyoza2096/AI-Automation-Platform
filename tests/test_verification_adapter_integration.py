@@ -20,7 +20,10 @@ from services.verification.evidence_source import (
     EVIDENCE_REF_PREFIX,
     KdoTestingEvidenceSource,
 )
-from services.verification.reviewer import KdoIndependentReviewer
+from services.verification.reviewer import (
+    EXPECTED_WHOLE_KDO_TEST_IDS,
+    KdoIndependentReviewer,
+)
 
 
 WORKSPACE = "ws-1"
@@ -119,25 +122,29 @@ class Completer:
         return Result(self.data)
 
 
-def build_chain(count=2):
+def build_chain(test_ids=None):
     rows = []
     previous = GENESIS_HASH
-    for sequence in range(1, count + 1):
+    selected_test_ids = tuple(sorted(EXPECTED_WHOLE_KDO_TEST_IDS)) if test_ids is None else tuple(test_ids)
+    for sequence, test_id in enumerate(selected_test_ids, start=1):
         payload_json = canonical_json({
-            "event_type": "test_completed",
+            "event_type": "test_result",
+            "test_id": test_id,
+            "status": "passed",
+            "duration_ms": sequence,
             "sequence": sequence,
             "workspace_id": WORKSPACE,
             "mission_id": MISSION,
             "task_id": TASK,
         })
         payload_sha256 = sha256_text(payload_json)
-        created_at = f"2026-12-16T10:0{sequence}:00+00:00"
+        created_at = f"2026-12-16T10:{sequence:02d}:00+00:00"
         record_hash = evidence_record_hash(
             tenant_id="tenant-1",
             workspace_id=WORKSPACE,
             run_id="run-1",
             scope_seq=sequence,
-            event_type="test_completed",
+            event_type="test_result",
             payload_sha256=payload_sha256,
             previous_hash=previous,
             created_at=created_at,
@@ -149,7 +156,7 @@ def build_chain(count=2):
                 "workspace_id": WORKSPACE,
                 "run_id": "run-1",
                 "scope_seq": sequence,
-                "event_type": "test_completed",
+                "event_type": "test_result",
                 "payload_json": payload_json,
                 "payload_sha256": payload_sha256,
                 "previous_hash": previous,
@@ -173,6 +180,14 @@ def evidence_records(rows):
             content_hash="sha256:" + row["record_hash"],
             observed_at=row["created_at"],
             trust_class="verified_primary",
+            provenance={
+                "verification_facts": {
+                    "event_type": "test_result",
+                    "test_id": __import__("json").loads(row["payload_json"])["test_id"],
+                    "status": __import__("json").loads(row["payload_json"])["status"],
+                    "duration_ms": __import__("json").loads(row["payload_json"])["duration_ms"],
+                }
+            },
         )
         for row in rows
     )
