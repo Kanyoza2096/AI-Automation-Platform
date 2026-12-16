@@ -5,6 +5,7 @@ import pytest
 from services.director.evidence_verification import EvidenceRecord
 from services.verification.engine import VerificationTask
 from services.verification.reviewer import (
+    EXPECTED_WHOLE_KDO_TEST_IDS,
     KdoIndependentReviewer,
     ReviewerContractError,
 )
@@ -22,7 +23,7 @@ def task(**overrides):
     return VerificationTask(**values)
 
 
-def evidence(evidence_id="ev-1", *, workspace="ws-1", mission="m-1", task_id="t-1", trust="verified_primary", status="passed"):
+def evidence(evidence_id="ev-1", *, workspace="ws-1", mission="m-1", task_id="t-1", trust="verified_primary", status="passed", test_id=None):
     return EvidenceRecord(
         evidence_id=evidence_id,
         workspace_id=workspace,
@@ -36,7 +37,7 @@ def evidence(evidence_id="ev-1", *, workspace="ws-1", mission="m-1", task_id="t-
         provenance={
             "verification_facts": {
                 "event_type": "test_result",
-                "test_id": evidence_id,
+                "test_id": test_id or evidence_id,
                 "status": status,
                 "duration_ms": 1,
             }
@@ -73,6 +74,13 @@ class FakeCompleter:
         return self.result
 
 
+def suite_evidence(status="passed"):
+    return tuple(
+        evidence(f"ev-{index:03d}", status=status, test_id=test_id)
+        for index, test_id in enumerate(sorted(EXPECTED_WHOLE_KDO_TEST_IDS), start=1)
+    )
+
+
 def decision(records, *, result="PASS", met=True):
     return {
         "result": result,
@@ -102,7 +110,7 @@ async def review(result_data, records=None, **reviewer_kwargs):
 
 
 async def test_pass_is_accepted_only_with_full_coverage_and_met_criteria():
-    records = (evidence("ev-1"), evidence("ev-2"))
+    records = suite_evidence()
 
     assessment, completer = await review(decision(records), records)
 
@@ -119,7 +127,7 @@ async def test_pass_is_accepted_only_with_full_coverage_and_met_criteria():
 
 
 async def test_pass_with_partial_citation_is_downgraded_to_uncertain():
-    records = (evidence("ev-1"), evidence("ev-2"))
+    records = suite_evidence()
     data = decision(records)
     data["citations"] = data["citations"][:1]
     data["criteria"][0]["evidence_ids"] = ["ev-1"]
@@ -133,7 +141,7 @@ async def test_pass_with_partial_citation_is_downgraded_to_uncertain():
 
 
 async def test_pass_with_unmet_criterion_is_downgraded_to_uncertain():
-    records = (evidence("ev-1"),)
+    records = suite_evidence()
 
     assessment, _ = await review(decision(records, met=False), records)
 
@@ -258,7 +266,7 @@ async def test_provider_failure_fails_closed_without_leaking_detail():
 
 
 async def test_method_is_bounded_and_records_provider_model_and_request_id():
-    records = (evidence("ev-1"),)
+    records = suite_evidence()
 
     assessment, _ = await review(decision(records), records)
 
@@ -286,7 +294,7 @@ async def test_evidence_scope_mismatch_and_duplicates_fail_before_the_model_call
 
 
 def test_sync_completer_is_supported():
-    records = (evidence("ev-1"),)
+    records = suite_evidence()
     data = decision(records)
 
     def completer(prompt, **kwargs):
@@ -337,3 +345,12 @@ async def test_fail_without_failed_structured_observation_is_downgraded():
 
     assert assessment.result == "UNCERTAIN"
     assert "fail_without_failed_test_observation" in assessment.reason
+
+
+async def test_pass_with_incomplete_whole_kdo_catalog_is_downgraded():
+    records = (evidence("ev-one-test"),)
+
+    assessment, _ = await review(decision(records), records)
+
+    assert assessment.result == "UNCERTAIN"
+    assert "pass_with_incomplete_test_catalog_coverage" in assessment.reason
