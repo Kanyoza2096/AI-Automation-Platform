@@ -130,6 +130,7 @@ jobs:
             tests/reliability/test_wp14_multi_organisation_platform.py \
             tests/test_director_mission_runtime.py \
             tests/test_director_system_testing_adapter.py \
+            tests/test_director_system_testing_identity.py \
             tests/test_director_auth_boundary.py \
             tests/test_director_phase1_exit_proof.py \
             tests/test_director_swarm_mission_integration.py \
