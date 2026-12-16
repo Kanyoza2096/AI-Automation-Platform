@@ -133,6 +133,8 @@ def test_factory_rejects_missing_or_invalid_canonical_binding(binding):
         assertion(tenant_id="tenant-other"),
         assertion(workspace_id="workspace-other"),
         assertion(actor_id=""),
+        assertion(actor_id=None),
+        assertion(scopes=None),
         assertion(scopes=frozenset({MUTATE_SCOPE, "kdo.testing.certify"})),
         assertion(scopes=frozenset()),
         assertion(expires_at=NOW),
@@ -155,3 +157,17 @@ def test_factory_rejects_platform_scope_before_identity_issuance():
         asyncio.run(subject(context(scope_type="platform", workspace_id=None)))
 
     assert issuer.kwargs is None
+
+
+def test_factory_rejects_naive_or_invalid_clock():
+    resolver = Resolver(Binding("tenant-1", "workspace-1"))
+    issuer = Issuer(assertion())
+    subject = CanonicalSystemTestingPrincipalFactory(
+        workspace_tenant_resolver=resolver,
+        service_identity_issuer=issuer,
+        now=lambda: datetime(2026, 12, 16, 12, 0),
+    )
+
+    import asyncio
+    with pytest.raises(ValueError, match="clock_invalid"):
+        asyncio.run(subject(context()))
