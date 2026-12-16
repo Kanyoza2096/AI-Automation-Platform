@@ -167,3 +167,67 @@ def test_internal_verification_endpoint_rejects_extra_caller_supplied_task_field
         json={"verification_id": "verify-1", "producer_id": "attacker"},
     )
     assert response.status_code == 422
+
+
+def test_internal_verification_read_revalidates_persisted_signature_and_scope():
+    caller = VerificationCaller(
+        service_id="kdo-director-service",
+        workspace_id="ws-1",
+        scopes=("verification:read",),
+    )
+    client, app = make_client(caller)
+    engine = app.state.kdo_verification_engine
+    from services.verification.engine import VerificationTask
+    record = __import__("asyncio").run(
+        engine.verify_task(
+            task=VerificationTask(
+                workspace_id="ws-1",
+                mission_id="mission-1",
+                task_id="task-1",
+                producer_id="content-drafter",
+                objective="Check task evidence.",
+            ),
+            verification_id="verify-1",
+        )
+    )
+    app.state.kdo_verification_record_store.record = record
+
+    response = client.get(
+        "/internal/verification/workspaces/ws-1/missions/mission-1/tasks/task-1/verify-1"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["signature"] == record.signature
+
+
+def test_internal_verification_read_rejects_tampered_persisted_record():
+    caller = VerificationCaller(
+        service_id="kdo-director-service",
+        workspace_id="ws-1",
+        scopes=("verification:read",),
+    )
+    client, app = make_client(caller)
+    engine = app.state.kdo_verification_engine
+    from services.verification.engine import VerificationTask
+    record = __import__("asyncio").run(
+        engine.verify_task(
+            task=VerificationTask(
+                workspace_id="ws-1",
+                mission_id="mission-1",
+                task_id="task-1",
+                producer_id="content-drafter",
+                objective="Check task evidence.",
+            ),
+            verification_id="verify-1",
+        )
+    )
+    from dataclasses import replace
+    app.state.kdo_verification_record_store.record = replace(
+        record, reason="tampered after signing"
+    )
+
+    response = client.get(
+        "/internal/verification/workspaces/ws-1/missions/mission-1/tasks/task-1/verify-1"
+    )
+
+    assert response.status_code == 422
