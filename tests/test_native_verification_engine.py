@@ -146,3 +146,51 @@ async def test_native_engine_does_not_return_unpersisted_verification():
         VerificationEngineError, match="record_persistence_failed"
     ):
         await engine.verify_task(task=task(), verification_id="verify-4")
+
+
+
+class SyncEvidenceSource:
+    def __init__(self, records):
+        self.records = records
+
+    def load_task_evidence(self, *, workspace_id, mission_id, task_id):
+        return self.records
+
+
+class SyncReviewer:
+    def review(self, task, evidence):
+        return VerificationAssessment(
+            result="UNCERTAIN",
+            reason="Synchronous reviewer completed an independent assessment.",
+            method="sync_adapter_contract",
+        )
+
+
+class SyncRecordStore:
+    def __init__(self):
+        self.records = []
+
+    def persist(self, record):
+        self.records.append(record)
+
+
+@pytest.mark.asyncio
+async def test_native_engine_supports_synchronous_postgres_style_adapters():
+    private_key = Ed25519PrivateKey.generate()
+    store = SyncRecordStore()
+    engine = NativeKdoVerificationEngine(
+        verifier_id="kdo-native-verifier",
+        private_signing_key=private_key,
+        evidence_source=SyncEvidenceSource([evidence_record()]),
+        reviewer=SyncReviewer(),
+        record_store=store,
+    )
+
+    record = await engine.verify_task(task=task(), verification_id="verify-sync-1")
+
+    authority = VerificationAuthority(
+        trusted_verifiers={"kdo-native-verifier": private_key.public_key()}
+    )
+    assert store.records == [record]
+    assert record.result == "UNCERTAIN"
+    assert authority.is_issued(record)
