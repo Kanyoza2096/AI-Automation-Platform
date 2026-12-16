@@ -40,6 +40,8 @@ MAX_CRITERION_CHARS = 300
 MAX_OBJECTIVE_CHARS = 2000
 _TOKEN_PATTERN = re.compile(r"[^A-Za-z0-9._@/-]+")
 _CODE_PATTERN = re.compile(r"^[a-z0-9_]{1,96}$")
+_TEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_TEST_RESULT_STATUSES = frozenset({"passed", "failed", "insufficient_evidence", "not_tested"})
 
 REQUIRED_KEYS = ("result", "reason", "citations", "criteria")
 
@@ -126,6 +128,29 @@ def _code(value: Any) -> str:
 
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _structured_observation(item: EvidenceRecord) -> dict[str, Any] | None:
+    """Return only allowlisted, typed facts extracted by the trusted evidence adapter."""
+    provenance = item.provenance
+    facts = provenance.get("verification_facts") if isinstance(provenance, Mapping) else None
+    if not isinstance(facts, Mapping) or facts.get("event_type") != "test_result":
+        return None
+    test_id = facts.get("test_id")
+    status = facts.get("status")
+    duration_ms = facts.get("duration_ms")
+    if (
+        not isinstance(test_id, str)
+        or not _TEST_ID_PATTERN.fullmatch(test_id)
+        or not isinstance(status, str)
+        or status not in _TEST_RESULT_STATUSES
+        or isinstance(duration_ms, bool)
+        or not isinstance(duration_ms, int)
+        or duration_ms < 0
+        or duration_ms > 3_600_000
+    ):
+        return None
+    return {"test_id": test_id, "status": status, "duration_ms": duration_ms}
 
 
 class KdoIndependentReviewer:
@@ -299,11 +324,18 @@ class KdoIndependentReviewer:
             f"EVIDENCE ({len(evidence)} records):",
         ]
         for index, item in enumerate(evidence, start=1):
+            observation = _structured_observation(item)
+            # Never interpolate arbitrary evidence payload text into the prompt.
+            observation_text = (
+                json.dumps(observation, sort_keys=True, separators=(",", ":"))
+                if observation is not None
+                else "unavailable"
+            )
             lines.append(
                 f"{index}. evidence_id={item.evidence_id} "
                 f"source={item.source} source_type={item.source_type} "
                 f"trust_class={item.trust_class} content_hash={item.content_hash} "
-                f"observed_at={item.observed_at}"
+                f"observed_at={item.observed_at} structured_test_observation={observation_text}"
             )
         lines.append("")
         lines.append("Return the JSON object described by the schema.")
@@ -410,14 +442,28 @@ class KdoIndependentReviewer:
         evidence: Sequence[EvidenceRecord],
     ) -> str | None:
         criteria = decision["criteria"]
+        observations = [_structured_observation(item) for item in evidence]
         if result == "PASS":
             if len(decision["citations"]) != len(evidence):
                 return "pass_without_full_evidence_coverage"
+            if any(item is None for item in observations):
+                return "pass_without_structured_test_observations"
+            test_ids = [item["test_id"] for item in observations if item is not None]
+            if len(test_ids) != len(set(test_ids)):
+                return "pass_with_duplicate_test_observations"
+            if any(item["status"] != "passed" for item in observations if item is not None):
+                return "pass_with_nonpassing_test_observation"
             if not all(item["met"] for item in criteria):
                 return "pass_with_unmet_criteria"
             return None
-        if result == "FAIL" and all(item["met"] for item in criteria):
-            return "fail_without_unmet_criterion"
+        if result == "FAIL":
+            if not any(
+                item is not None and item["status"] == "failed"
+                for item in observations
+            ):
+                return "fail_without_failed_test_observation"
+            if all(item["met"] for item in criteria):
+                return "fail_without_unmet_criterion"
         return None
 
 
