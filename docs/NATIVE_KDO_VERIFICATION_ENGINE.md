@@ -43,12 +43,20 @@ append-only verification ledger with workspace/mission/task scope, unique
 verification IDs, canonical record JSON, payload hashes, signer key IDs,
 result and timestamps. The table is protected by forced RLS and a dedicated
 `kdo_verification_writer` role with SELECT/INSERT only; a trigger rejects
-UPDATE/DELETE. The migration deliberately does not provision a LOGIN role or
-secret. A dedicated restricted login and `KDO_VERIFICATION_DATABASE_URL` must
-be provisioned out-of-band after security review.
+UPDATE/DELETE. RLS requires both the transaction-local `app.workspace_id` and
+an administrator-managed binding from the immutable PostgreSQL `session_user`
+to exactly one workspace. The binding table has a unique database-role key and
+unique workspace key, and the verifier role has SELECT but no write privileges.
+Changing `app.workspace_id` therefore cannot switch tenants. Provision one
+restricted LOGIN role per workspace and its binding out-of-band after security
+review; never share one verifier database login across workspaces. The migration
+does not create login credentials or secrets.
 
 `services/verification/postgres_store.py` implements insert-once persistence,
-identical retry idempotency, conflict detection and exact-scope reads. The engine
+identical retry idempotency, conflict detection and exact-scope reads. Before
+setting the transaction scope it verifies that the current database login is
+enabled and bound to the requested workspace; a missing or mismatched binding
+fails closed. The engine
 and API explicitly support both synchronous PostgreSQL adapters and asynchronous
 adapters, so the production store is not accidentally awaited as a coroutine. It refuses
 missing dedicated DSN configuration, privileged role membership, unsigned
@@ -97,7 +105,10 @@ by this PR.
 6. Wire the Director verification configuration endpoint to the actual
    repository/source connectivity checks. A configured public key alone must
    never report the evidence source as connected.
-7. Add integration tests across service identities, persistence restart/replay,
+7. Provision a distinct least-privilege database LOGIN per workspace, bind it
+   through the privileged-only workspace-binding table, and test that changing
+   `app.workspace_id` cannot cross tenant boundaries.
+8. Add integration tests across service identities, persistence restart/replay,
    cross-workspace access, key rotation/revocation, and negative/uncertain
    verification outcomes.
 
