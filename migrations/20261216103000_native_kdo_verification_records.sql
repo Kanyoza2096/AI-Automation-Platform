@@ -68,6 +68,8 @@ CREATE INDEX IF NOT EXISTS kdo_verification_records_task_timeline
 ALTER TABLE public.kdo_verification_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.kdo_verification_records FORCE ROW LEVEL SECURITY;
 
+REVOKE ALL ON SCHEMA public FROM kdo_verification_writer;
+GRANT USAGE ON SCHEMA public TO kdo_verification_writer;
 REVOKE ALL ON TABLE public.kdo_verification_records FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, INSERT ON TABLE public.kdo_verification_records TO kdo_verification_writer;
 
