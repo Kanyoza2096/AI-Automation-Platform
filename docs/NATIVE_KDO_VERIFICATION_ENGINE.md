@@ -410,3 +410,27 @@ must be run by an operator after provisioning:
 - Manually owner-added Knowledge Base entries retain the owner's existing trust
   policy. This engine does not impose evidence attachments as a KB qualification
   or publication prerequisite.
+
+
+### Production tenant identity composition gate
+
+The Director System Testing adapter's injected principal factory is a security
+boundary, not a convenience callback. Before it can be wired into production,
+it must resolve the task workspace through an authoritative, durable
+workspace-to-tenant registry and obtain a dedicated service actor identity from
+that same trusted composition. It must not infer `tenant_id` from
+`workspace_id`, task inputs, environment-provided caller values, or the
+System Testing API's legacy `_tenant_for()` fallback. The resulting
+`TestingPrincipal` must contain non-empty tenant, workspace and actor identity;
+its workspace must exactly match the canonical task workspace; and its role
+and scopes must be exactly `operator` and `kdo.testing.mutate`. Certification
+scope and every additional scope are rejected. The adapter performs these
+checks before queue access.
+
+No verified durable workspace-to-tenant resolver is currently connected to the
+active Director startup composition. Consequently this adapter remains
+unregistered in production. The new principal checks strengthen the injected
+seam; they do not themselves provision an identity, establish a tenant mapping,
+or enable the adapter. Production activation still requires a reviewed durable
+resolver, service-identity issuer, and live integration tests against the
+actual identity and isolation stores.
