@@ -119,7 +119,20 @@ BEGIN
            AND a.archived_job->>'platform_post_id' IS NULL
            AND a.archived_job->>'result' IS NULL
            AND a.archived_job->>'last_error_code' IS NULL
+           AND a.archived_job->>'last_error' IS NULL
            AND a.archived_job->>'scheduled_for' IS NOT NULL
+           AND EXISTS (
+               SELECT 1
+                 FROM pg_timezone_names z
+                WHERE z.name = p_request->'scheduled_slot'->>'timezone'
+           )
+           AND (a.archived_job->>'scheduled_for')::timestamptz =
+               (
+                   (
+                       (p_request->'scheduled_slot'->>'date')::date
+                       + make_interval(hours => (p_request->'scheduled_slot'->>'hour')::integer)
+                   ) AT TIME ZONE (p_request->'scheduled_slot'->>'timezone')
+               )
            AND EXISTS (
                SELECT 1
                  FROM public.events e
