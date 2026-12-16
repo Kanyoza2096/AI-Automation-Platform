@@ -30,7 +30,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 
-ALLOWED_DIRECTOR_SCOPES = frozenset({"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"})
+ALLOWED_DIRECTOR_SCOPES = frozenset({
+    "director:read", "director:dispatch", "director:swarm", "director:publish_handoff",
+    # These are separate, explicitly granted capabilities for the verifier API;
+    # they do not imply Director execution or publishing authority.
+    "verification:request", "verification:read",
+})
 # Workload capabilities are globally allowlisted, then narrowed by the
 # registered agent class and its live Agent Registry grants.
 ALLOWED_ENGINEERING_WORKER_SCOPES = frozenset({"engineering:execute_build"})
