@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from domain.content.topic_selector import TopicSelector, UNCONFIGURED_CATEGORY
+from domain.content import topic_selector as topic_selector_module
 from services.director.orchestration.contracts import MissionTaskContext
 from services.director.orchestration import knowledge_base_adapter as adapter_module
 from services.director.orchestration.knowledge_base_adapter import (
@@ -234,3 +235,67 @@ async def test_new_nature_uses_exact_scripture_kb_lookup_without_full_index(monk
     ]
     assert len(result.evidence) == 3
     assert result.source_metadata["internet_research_used"] is False
+
+
+
+def test_knowledge_base_only_selector_applies_exact_brand_theme_allowlist(monkeypatch):
+    monkeypatch.setattr(
+        topic_selector_module,
+        "_load_topic_presets",
+        lambda: {
+            "ships-and-shrugs": {
+                "style_category": "professional",
+                "knowledge_themes": ["system_design"],
+            }
+        },
+    )
+    entries = [
+        SimpleNamespace(
+            id="cache-entry",
+            brand_id="brand-a",
+            workspace_id="workspace-a",
+            doc_type="knowledge_chunk",
+            content="Cache invalidation details.",
+            metadata={"theme": "system_design", "title": "Cache invalidation and stale data"},
+        ),
+        SimpleNamespace(
+            id="kmp-entry",
+            brand_id="brand-a",
+            workspace_id="workspace-a",
+            doc_type="knowledge_chunk",
+            content="KMP string matching details.",
+            metadata={"theme": "data_structures", "title": "KMP string matching"},
+        ),
+        SimpleNamespace(
+            id="agent-entry",
+            brand_id="brand-a",
+            workspace_id="workspace-a",
+            doc_type="knowledge_chunk",
+            content="Agent orchestration details.",
+            metadata={"theme": "ai_engineering", "title": "Agent orchestration"},
+        ),
+    ]
+
+    class Repository:
+        def find_by_brand(self, brand_id, workspace_id):
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
+            return entries
+
+    brand = SimpleNamespace(
+        id="brand-a",
+        workspace_id="workspace-a",
+        name="Ships & Shrugs",
+        slug="ships-and-shrugs",
+        style_category="professional",
+    )
+    selector = TopicSelector(
+        brand=brand,
+        knowledge_repo=Repository(),
+        knowledge_base_only=True,
+    )
+
+    assert selector.all_categories() == ["System Design"]
+    assert selector.topics_for("System Design") == [
+        "Cache invalidation and stale data"
+    ]
