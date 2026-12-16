@@ -305,7 +305,7 @@ def test_existing_slot_receipt_rejects_replacement_job_identity():
         ).fetchone()[0]
 
     assert rejected["received"] is False
-    assert rejected["error"] == "idempotency_fingerprint_conflict"
+    assert rejected["error"] == "request_identity_invalid"
 
 
 def test_request_receipt_is_idempotent_and_brand_workspace_scoped():
