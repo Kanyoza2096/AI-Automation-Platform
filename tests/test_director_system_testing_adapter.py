@@ -85,6 +85,7 @@ def test_adapter_runs_only_read_only_suite_and_returns_task_scoped_evidence():
 
     principal, enqueue = engine.enqueue_args
     assert principal.workspace_id == "workspace-1"
+    assert principal.scopes == (MUTATE_SCOPE,)
     assert enqueue["mode"] == MODE_READ_ONLY
     assert enqueue["suite"] == SUITE_WHOLE
     assert enqueue["max_attempts"] == 1
