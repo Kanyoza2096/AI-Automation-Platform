@@ -112,7 +112,9 @@ jobs:
             tests/test_native_verification_engine.py \
             tests/test_verification_internal_api.py \
             tests/test_verification_postgres_store.py \
-            tests/test_verification_workload_auth.py \\\n            tests/test_verification_key_provider.py \\\n            tests/test_verification_service.py
+            tests/test_verification_workload_auth.py \
+            tests/test_verification_key_provider.py \
+            tests/test_verification_service.py
       - name: Focused governance, tenant, worker and Director suites
         run: |
           python -m pytest -q \
