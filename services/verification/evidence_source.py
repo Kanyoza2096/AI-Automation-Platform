@@ -326,6 +326,18 @@ class KdoTestingEvidenceSource:
 
         if sha256_text(payload_json) != payload_sha256:
             raise EvidenceSourceError("evidence_payload_digest_mismatch")
+        try:
+            evidence_payload = json.loads(payload_json)
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise EvidenceSourceError("evidence_payload_json_invalid") from exc
+        if not isinstance(evidence_payload, Mapping):
+            raise EvidenceSourceError("evidence_payload_scope_invalid")
+        if (
+            _text(evidence_payload.get("workspace_id")) != workspace_id
+            or _text(evidence_payload.get("mission_id")) != mission_id
+            or _text(evidence_payload.get("task_id")) != task_id
+        ):
+            raise EvidenceSourceError("evidence_payload_task_scope_mismatch")
         expected_hash = evidence_record_hash(
             tenant_id=tenant_id,
             workspace_id=workspace_id,
