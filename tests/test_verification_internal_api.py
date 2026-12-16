@@ -1,8 +1,10 @@
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import hashlib
 import pytest
 
-from services.director.evidence_verification import build_verification_record
+from services.director.evidence_verification import build_verification_record, sign_verification_record
 from services.verification.api import (
     VerificationCaller,
     create_verification_router,
@@ -38,7 +40,7 @@ class Engine:
 
     async def verify_task(self, *, task, verification_id):
         self.calls.append((task, verification_id))
-        return build_verification_record(
+        unsigned = build_verification_record(
             verification_id=verification_id,
             workspace_id=task.workspace_id,
             mission_id=task.mission_id,
@@ -49,10 +51,14 @@ class Engine:
             independent=True,
             evidence_refs=("evidence-1",),
             checked_evidence_hashes=(
-                "sha256:" + __import__("hashlib").sha256(b"evidence-1").hexdigest(),
+                "sha256:" + hashlib.sha256(b"evidence-1").hexdigest(),
             ),
             result="UNCERTAIN",
             reason="Test reviewer returned an uncertain result.",
+        )
+        return sign_verification_record(
+            unsigned, Ed25519PrivateKey.generate(),
+            signer_key_id="kdo-native-verifier",
         )
 
 
