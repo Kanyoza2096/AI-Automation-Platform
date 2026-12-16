@@ -2182,6 +2182,9 @@ class KdoSystemTestingEngine:
                     result=summary,
                 )
             else:
+                # Persist the terminal execution status with the summary so an
+                # idempotent replay can return the exact completed test result.
+                summary["run_status"] = "failed"
                 terminal = self.queue.fail(
                     run_id,
                     tenant_id=principal.tenant_id,
