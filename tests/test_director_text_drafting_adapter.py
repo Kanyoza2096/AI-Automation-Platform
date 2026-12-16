@@ -44,7 +44,6 @@ def test_text_drafting_adapter_returns_advisory_caption_without_side_effects():
                 mode=SimpleNamespace(value="full"),
                 data={
                     "caption": "Responsible AI starts with clear permissions and careful oversight.",
-                    "topic": "Responsible AI adoption",
                     "rationale": "The caption stays within the supplied brief.",
                 },
                 provider="test-provider",
@@ -93,7 +92,7 @@ def test_text_drafting_adapter_rejects_platform_scope_before_gateway_call():
     assert calls == []
 
 
-def test_text_drafting_adapter_rejects_question_ended_caption():
+def test_text_drafting_adapter_records_question_ended_caption_as_known_failure():
     class FakeGateway:
         async def complete_async_structured(self, prompt, **kwargs):
             return SimpleNamespace(
@@ -101,18 +100,19 @@ def test_text_drafting_adapter_rejects_question_ended_caption():
                 mode=SimpleNamespace(value="full"),
                 data={
                     "caption": "What do you think?",
-                    "topic": "Topic",
                     "rationale": "Rationale",
                 },
             )
 
     adapter = TextOnlyContentDraftingMissionAdapter(gateway=FakeGateway())
+    result = asyncio.run(adapter.invoke(_context()))
 
-    async def run():
-        with pytest.raises(ValueError, match="content_draft_must_not_end_with_question"):
-            await adapter.invoke(_context())
-
-    asyncio.run(run())
+    assert result.status == "failed"
+    assert result.authority == "none"
+    assert result.side_effect_class == "read_only"
+    assert result.source_metadata["validation_error"] == "content_draft_must_not_end_with_question"
+    assert result.source_metadata["draft_only"] is True
+    assert result.source_metadata["publish_invoked"] is False
 
 
 def test_text_drafting_adapter_fails_closed_when_gateway_is_unavailable():

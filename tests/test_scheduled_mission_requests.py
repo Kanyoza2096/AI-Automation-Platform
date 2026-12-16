@@ -229,3 +229,27 @@ def test_manual_inbox_migration_is_separate_from_automation_job_binding():
     assert "b.id::text = v_brand AND b.workspace_id::text = v_workspace" in migration
     assert "ON CONFLICT DO NOTHING" in migration
     assert "TO service_role" in migration
+
+
+def test_archive_aware_inbox_migration_requires_exact_prior_scheduler_event():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "20261216143500_preserve_scheduler_director_intake_after_job_archive.sql"
+    ).read_text(encoding="utf-8")
+    assert "a.archive_reason = 'abandoned_unstarted_created'" in migration
+    assert "a.attempt_count = 0" in migration
+    assert "a.archived_job->>'id' = v_automation_job_id" in migration
+    assert "a.archived_job->>'workspace_id' = v_workspace" in migration
+    assert "a.archived_job->>'brand_id' = v_brand" in migration
+    assert "a.archived_job->>'attempt_count' = '0'" in migration
+    assert "e.event_name = 'director.scheduled_content_mission.requested'" in migration
+    assert "e.payload->>'request_fingerprint' = v_fingerprint" in migration
+    assert "e.created_at <= a.archived_at" in migration
+    assert "pg_timezone_names" in migration
+    assert "scheduled_for')::timestamptz" in migration
+    assert "a.archived_job->>'last_error' IS NULL" in migration
+    assert "FOR UPDATE" in migration
+    assert "GRANT EXECUTE" in migration and "TO service_role" in migration

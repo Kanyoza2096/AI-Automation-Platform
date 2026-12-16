@@ -1,11 +1,13 @@
-"""Workspace-scoped proposal processing for scheduled Director requests.
+"""Workspace-scoped planning, admission, and bounded dispatch for scheduled Director requests.
 
-A processed inbox request becomes a reviewable advisory proposal. The processor
+A processed inbox request becomes a durable advisory proposal. The processor
 may atomically admit it only when the current workspace policy explicitly
-pre-authorises routine research with approval mode none. That conversion
-creates planned task rows. When the separate workload-dispatch flag is enabled,
-the registered Director workload may spawn and run bounded advisory specialists;
-it never grants external-action authority or invokes content publication.
+pre-authorises the scheduled content action with approval mode none. Admission
+creates canonical planned task rows; a separate workload flag, exact brand
+rollout allowlist, and live signed Director workload grant are then required
+before bounded advisory swarm dispatch. KB-grounded content missions may ask
+for a distinct governed publish handoff after successful finalization; this
+processor never calls a social provider or bypasses the Action Kernel.
 """
 from __future__ import annotations
 
