@@ -102,6 +102,8 @@ def test_store_persists_signed_record_with_workspace_pinned_transaction():
     calls = connection.cursor_instance.calls
     assert "kdo_verification_writer" in calls[0][0]
     assert "service_role" in calls[0][0]
+    assert "session_user" in calls[0][0]
+    assert "NOT r.rolcanlogin" in calls[0][0]
     assert "kdo_verification_workspace_bindings" in calls[1][0]
     assert "session_user::text" in calls[1][0]
     assert calls[2] == (
