@@ -281,6 +281,41 @@ def test_viewer_cannot_enqueue_or_certify(engine):
         engine.certify(viewer)
 
 
+def test_mission_scoped_run_emits_task_bound_evidence_refs(engine):
+    principal = operator()
+    queued = engine.enqueue_run(
+        principal,
+        mode=MODE_READ_ONLY,
+        mission_id="mission-123",
+        task_id="task-456",
+    )
+    run = queued["run"]
+    assert run["request"]["mission_id"] == "mission-123"
+    assert run["request"]["task_id"] == "task-456"
+
+    result = engine.execute_run(principal, run["run_id"])
+    assert result["mission_id"] == "mission-123"
+    assert result["task_id"] == "task-456"
+    assert len(result["evidence_refs"]) == result["total"]
+    assert all(
+        item["ref"].startswith("kdo.testing.evidence:")
+        for item in result["evidence_refs"]
+    )
+    for row in engine.list_evidence(
+        principal, run_id=run["run_id"], limit=500
+    ):
+        if row["event_type"] in {"test_started", "test_result"}:
+            payload = row["payload"]
+            assert payload["workspace_id"] == principal.workspace_id
+            assert payload["mission_id"] == "mission-123"
+            assert payload["task_id"] == "task-456"
+
+
+def test_mission_and_task_scope_must_be_supplied_together(engine):
+    with pytest.raises(SystemTestingValidationError, match="mission_task_scope_pair_required"):
+        engine.enqueue_run(operator(), mission_id="mission-only")
+
+
 def test_read_only_run_executes_only_read_only_catalog(engine):
     principal = operator()
     run = engine.enqueue_run(principal, mode=MODE_READ_ONLY)
