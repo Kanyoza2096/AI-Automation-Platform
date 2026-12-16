@@ -167,13 +167,18 @@ class SQLiteMultiOrganisationStore:
         workspace_id = _text(workspace_id, "organisation_workspace_id")
         with self._lock:
             row = self._db.execute(
-                "SELECT payload, fingerprint FROM organisation_tenants WHERE workspace_id=?",
+                "SELECT tenant_id, workspace_id, payload, fingerprint "
+                "FROM organisation_tenants WHERE workspace_id=?",
                 (workspace_id,),
             ).fetchone()
         if row is None:
             return None
         entry = TenantWorkspace(**self._open(row["payload"], row["fingerprint"]))
-        if entry.workspace_id != workspace_id:
+        if (
+            entry.workspace_id != workspace_id
+            or entry.workspace_id != row["workspace_id"]
+            or entry.tenant_id != row["tenant_id"]
+        ):
             raise MultiOrganisationError("tenant_workspace_registry_binding_mismatch")
         return entry
 
