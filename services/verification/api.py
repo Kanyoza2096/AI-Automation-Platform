@@ -152,12 +152,15 @@ def create_verification_router() -> APIRouter:
             request, workspace_id=workspace_id, required_scope="verification:read"
         )
         try:
-            record = store.get(
+            record_result = store.get(
                 workspace_id=workspace_id,
                 mission_id=mission_id,
                 task_id=task_id,
                 verification_id=verification_id,
             )
+            if inspect.isawaitable(record_result):
+                record_result = await record_result
+            record = record_result
         except Exception as exc:
             raise HTTPException(503, "Verification record store is unavailable") from exc
         if not isinstance(record, VerificationRecord):
