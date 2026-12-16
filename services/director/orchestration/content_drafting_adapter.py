@@ -15,10 +15,9 @@ from .contracts import EngineContribution, MissionTaskContext
 _DRAFT_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["caption", "topic", "rationale"],
+    "required": ["caption", "rationale"],
     "properties": {
         "caption": {"type": "string", "minLength": 1, "maxLength": 3000},
-        "topic": {"type": "string", "minLength": 1, "maxLength": 300},
         "rationale": {"type": "string", "minLength": 1, "maxLength": 500},
     },
 }
@@ -141,8 +140,8 @@ class TextOnlyContentDraftingMissionAdapter:
             "Return only the requested structured draft. This is text drafting only: "
             "do not request or create images, render media, save content history, "
             "create scheduled posts, invoke integrations, or publish.\n\n"
-            "The output topic field must be an exact character-for-character copy of the supplied topic value. " +
-            "Do not paraphrase, shorten, or rename it. " +
+            "The selected topic is fixed by the Knowledge Base and is not an output field. " +
+            "Do not change, broaden, or substitute the topic. " +
             "Draft contract: " + json.dumps(_DRAFT_SCHEMA, separators=(",", ":")) +
             "\nInput: " + json.dumps(prompt_data, ensure_ascii=False, separators=(",", ":"))
         )
@@ -153,7 +152,7 @@ class TextOnlyContentDraftingMissionAdapter:
             workspace_id=str(context.workspace_id),
             temperature=0.65,
             max_tokens=1000,
-            required_keys=["caption", "topic", "rationale"],
+            required_keys=["caption", "rationale"],
             caller="director",
         )
         mode_value = getattr(getattr(result, "mode", None), "value", getattr(result, "mode", "unavailable"))
@@ -181,9 +180,6 @@ class TextOnlyContentDraftingMissionAdapter:
             caption = _bounded(data.get("caption"), 3000, "caption")
             if caption.endswith("?"):
                 raise ValueError("content_draft_must_not_end_with_question")
-            model_topic = _bounded(data.get("topic"), 300, "output_topic")
-            if brand_scoped_mission and model_topic.casefold() != topic.casefold():
-                raise ValueError("content_draft_topic_must_match_brand_knowledge")
             rationale = _bounded(data.get("rationale"), 500, "rationale")
         except ValueError as exc:
             # A structured model response that violates the deterministic
@@ -213,7 +209,7 @@ class TextOnlyContentDraftingMissionAdapter:
                 authority="none",
                 side_effect_class="read_only",
             )
-        output_topic = topic if brand_scoped_mission else model_topic
+        output_topic = topic
         return EngineContribution(
             engine_id=self.engine_id,
             capability=context.capability,
