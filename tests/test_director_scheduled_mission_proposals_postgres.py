@@ -486,3 +486,28 @@ def test_existing_inbox_replay_survives_later_source_job_archive():
 
     assert replay["received"] is True
     assert replay["replayed"] is True
+
+
+def test_archived_unstarted_job_requires_scheduler_event_to_precede_archive():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        conn.execute(
+            "DELETE FROM public.director_scheduled_mission_requests WHERE request_id=%s",
+            (request["request_id"],),
+        )
+        _archive_unstarted_job(conn, request)
+        conn.execute(
+            """
+            UPDATE public.automation_job_recovery_archive
+               SET archived_at = now() - interval '2 minutes'
+             WHERE job_id = %s
+            """,
+            (request["job_id"],),
+        )
+        receipt = conn.execute(
+            "SELECT public.record_director_scheduled_mission_request(%s)",
+            (Jsonb(request),),
+        ).fetchone()[0]
+
+    assert receipt["received"] is False
+    assert receipt["error"] == "automation_job_scope_or_state_mismatch"
