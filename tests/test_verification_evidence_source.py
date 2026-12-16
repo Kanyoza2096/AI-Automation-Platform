@@ -135,9 +135,7 @@ async def test_verified_chain_evidence_is_returned_as_verified_primary():
         assert record.provenance["record_hash"] == row["record_hash"]
         assert record.provenance["chain_verified_from_genesis"] is True
         assert record.provenance["chain_records"] == 2
-        assert "evidence_record_is_run_scoped_not_mission_or_task_scoped" in (
-            record.limitations
-        )
+        assert any("mission_and_task_scope_is_bound" in item for item in record.limitations)
 
 
 async def test_no_journal_refs_returns_empty_and_engine_fails_closed_later():
