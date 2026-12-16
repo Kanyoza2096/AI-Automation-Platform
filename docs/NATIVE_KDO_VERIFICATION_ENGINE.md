@@ -87,21 +87,59 @@ declared and explicitly granted to the dedicated caller in the live registry.
 No identity, permission grant, key, or production configuration is provisioned
 by this PR.
 
+
+## Standalone verifier workload composition
+
+`services/verification/service.py` now provides a separate FastAPI application
+factory. It is not imported or mounted by `main.py`. The factory requires an
+explicit evidence source, independent reviewer, canonical task source, record
+store, cryptographic workload authenticator, and expected Director service ID.
+Missing adapters prevent service composition; there are no permissive in-memory
+or Director-process fallbacks.
+
+`services/verification/key_provider.py` loads one 32-byte Ed25519 seed only
+inside the verifier process from these secret/configuration variables:
+
+- `KDO_VERIFICATION_VERIFIER_ID`
+- `KDO_VERIFICATION_SIGNING_KEY_ID`
+- `KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64`
+
+The verifier ID and signing key ID must match the signed-record contract. The
+provider exposes a base64url public-key representation for controlled
+publication to Director configuration, but does not generate, persist, log,
+or rotate private keys. The private-key field is excluded from object
+representations. Secret delivery, access policy, rotation and emergency
+revocation remain operator-owned. Do not put these variables on the Director
+web service.
+
+The standalone app exposes liveness only. It deliberately does not report
+readiness until the concrete evidence source, reviewer, canonical task source,
+workload identity and database adapters implement real connectivity probes.
+Composition alone is not evidence that the verifier can safely process tasks.
+
+The factory is a deployable service boundary, not a completed production
+deployment. Concrete producer-specific evidence and reviewer adapters, service
+entrypoint/Render workload definition, workspace-specific restricted database
+login and binding, Director caller registration/grants, and key publication
+remain separate gates. No production secret, identity, DB role, grant, or
+service has been provisioned by this PR.
+
 ## Remaining integration gates
 
 1. Register a dedicated Director caller identity and explicitly grant only
    `verification:request` / `verification:read` after review; compose the
    workload token verifier, live grant resolver and DPoP verifier with the new
    adapter using a trusted canonical origin.
-2. Implement the dedicated verifier workload identity, isolated key provider,
-   independent reviewer and service composition.
+2. Implement the dedicated verifier workload identity and concrete independent
+   reviewer; the standalone app factory and isolated environment key loader now
+   define the service composition boundary.
 3. Connect only verified producer-specific evidence adapters. The current
    Facebook health hydrator is a narrow source adapter, not a universal evidence
    source. Unsupported producer types remain blocked.
 4. Mount the router only after the independent verifier service composition,
    durable store and producer-specific evidence source are ready.
 5. Add public-key publication, overlapping rotation, emergency revocation, and
-   readiness diagnostics without exposing key material.
+   real adapter-backed readiness diagnostics without exposing key material.
 6. Wire the Director verification configuration endpoint to the actual
    repository/source connectivity checks. A configured public key alone must
    never report the evidence source as connected.
