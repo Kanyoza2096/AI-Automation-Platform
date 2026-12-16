@@ -18,6 +18,7 @@ from services.kdo_system_testing_engine import (
     SystemTestingNotFound,
     SystemTestingSandboxError,
     SystemTestingUnavailableError,
+    SystemTestingValidationError,
     TestingPrincipal,
     create_engine_from_environment,
 )
