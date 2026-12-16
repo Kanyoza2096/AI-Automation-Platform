@@ -124,12 +124,46 @@ canonical task being reviewed. A valid hash chain and a matching Director
 journal ref are not sufficient by themselves. This closes same-workspace
 cross-task evidence reuse at the verifier boundary.
 
-Legacy run-scoped records without the embedded tuple remain ineligible. The
-new producer contract is available through the System Testing Engine API, but
-end-to-end Director wiring and a live persisted-run test remain outstanding.
-Until the caller records the returned refs in Director's task journal, the
-verifier correctly reports unavailable evidence. This integration gate must
-not be bypassed or used as a reason to weaken verifier checks.
+Legacy run-scoped records without the embedded tuple remain ineligible.
+
+## Director producer adapter
+
+`services/director/orchestration/system_testing_adapter.py` adds an explicit
+Director adapter for the native System Testing Engine. It accepts only a
+workspace-scoped canonical `MissionTaskContext` with capability
+`system.verify.read_only` and a non-empty Director attempt identity. The
+adapter always enqueues the `whole_kdo` suite in `read_only` mode; no task
+input can select staging mutation, certification, publishing, or another
+external action.
+
+The adapter requires an injected trusted principal factory. The factory must
+return a `TestingPrincipal` for the exact context workspace and an explicit
+`kdo.testing.mutate` grant, used only for the engine's internal queue and
+append-only evidence writes. The System Testing Engine now preserves explicitly
+narrowed principal scopes instead of expanding them to every capability of the
+role. The adapter never calls the certification operation. Its contribution
+has `authority="none"` and `side_effect_class="internal_record"`.
+
+Queue idempotency is bound to workspace, mission, task, Director attempt, and
+suite. A terminal failed suite stores its result and evidence refs, so replay
+returns the original result rather than attempting to execute a completed run
+again. Failed assertions are reported as findings on a completed Director
+adapter invocation: the test run itself completed, while the suite outcome is
+FAIL. Runtime/process errors and cancelled runs remain failures.
+
+On successful adapter return, the existing Director orchestration runtime
+writes the contribution's `kdo.testing.evidence:<evidence_id>` refs into its
+canonical `engine.evidence.submitted` journal event for that same task. The
+runtime's bounded journal ref allowance is 50, enough for the full current
+read-only whole-KDO catalog.
+
+The adapter is **not registered by default**. It can be added to
+`build_default_adapter_registry` only when both the System Testing Engine and
+the trusted principal factory are explicitly injected. The production Director
+composition currently supplies neither, so this code change does not activate
+the adapter in the live service. A live persisted-run integration check and
+the independent verifier deployment gates remain outstanding. Do not bypass
+those gates or weaken verifier checks.
 
 ## Independent reviewer
 
