@@ -8,6 +8,7 @@ from .native_adapters import ContentIntelligenceMissionAdapter
 from .knowledge_base_adapter import BrandKnowledgeBaseMissionAdapter
 from .content_drafting_adapter import TextOnlyContentDraftingMissionAdapter
 from .condition_engine_adapter import ConditionEngineMissionAdapter
+from .system_testing_adapter import KdoSystemTestingMissionAdapter
 from .meta_engine_adapter import MetaEngineMissionAdapter
 from ..specialist_manifest import (
     RuntimeCompatibility,
@@ -22,7 +23,9 @@ def _manifest_for_native_adapter(adapter: Any) -> SpecialistManifest:
     """Describe a built-in adapter without granting any workspace authority."""
     engine_id = str(adapter.engine_id)
     side_effect_class = (
-        "internal_write" if engine_id == "condition_engine" else "advisory_only"
+        "internal_write"
+        if engine_id in {"condition_engine", "kdo_system_testing"}
+        else "advisory_only"
     )
     return seal_manifest(
         SpecialistManifest(
@@ -61,6 +64,8 @@ def build_default_adapter_registry(
     director_store: Any,
     condition_engine: Any | None = None,
     meta_engine: Any | None = None,
+    system_testing_engine: Any | None = None,
+    system_testing_principal_factory: Any | None = None,
 ) -> AdapterRegistry:
     """Build only adapters whose workspace boundaries are explicitly wired."""
     verifier = getattr(director_store, "brand_belongs_to_workspace", None)
@@ -80,6 +85,14 @@ def build_default_adapter_registry(
             brand_ownership_verifier=verifier,
         ),
     )
+    if (system_testing_engine is not None) != (system_testing_principal_factory is not None):
+        raise ValueError("system_testing_engine_and_principal_factory_must_be_configured_together")
+    if system_testing_engine is not None:
+        adapters = (*adapters, KdoSystemTestingMissionAdapter(
+            engine=system_testing_engine,
+            principal_factory=system_testing_principal_factory,
+        ))
+
     # Shadow-mode metadata: the same AdapterRegistry remains the only
     # invocation surface. Manifest registration grants no workspace access.
     for adapter in adapters:
