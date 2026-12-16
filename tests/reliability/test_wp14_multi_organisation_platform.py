@@ -123,6 +123,35 @@ def test_durable_organisation_store_detects_tampered_workspace_binding(tmp_path)
         store.close()
 
 
+
+def test_multi_organisation_platform_resolves_only_enabled_registered_workspaces():
+    from services.director.multi_organisation import (
+        MultiOrganisationError,
+        MultiOrganisationPlatform,
+        TenantWorkspace,
+    )
+
+    platform = MultiOrganisationPlatform(require_durable=False)
+    registered = platform.register(
+        tenant_id=TENANT_A,
+        workspace_id=WS_A,
+        policy_version="v1",
+    )
+    assert platform.resolve_workspace(WS_A) == registered
+
+    with pytest.raises(MultiOrganisationError, match="workspace_tenant_binding_not_found"):
+        platform.resolve_workspace("workspace-missing")
+
+    platform._tenants[(TENANT_B, WS_B)] = TenantWorkspace(
+        tenant_id=TENANT_B,
+        workspace_id=WS_B,
+        policy_version="v1",
+        enabled=False,
+    )
+    with pytest.raises(MultiOrganisationError, match="workspace_tenant_binding_disabled"):
+        platform.resolve_workspace(WS_B)
+
+
 def test_isolation_binding_is_fail_closed(isolation):
     binding = isolation.bind("mission", "mission-1", TENANT_A, WS_A)
 
