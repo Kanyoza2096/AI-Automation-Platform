@@ -1496,7 +1496,9 @@ class KdoSystemTestingEngine:
         role_scopes = _role_scopes(role)
         if not explicit <= role_scopes:
             raise SystemTestingAuthorizationError("scope_exceeds_role_authority")
-        scopes = role_scopes
+        # Preserve an explicitly narrowed service-principal grant. Expanding
+        # it back to every role capability would defeat least-privilege callers.
+        scopes = explicit if explicit else role_scopes
         return TestingPrincipal(
             tenant_id=_nonempty(principal.tenant_id, "tenant_id"),
             workspace_id=_nonempty(principal.workspace_id, "workspace_id"),
