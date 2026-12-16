@@ -13,13 +13,12 @@ Deterministic guarantees
 * The response must match an exact local schema. Unknown keys, wrong types,
   oversized fields, unknown evidence ids and mismatched content hashes fail
   closed.
-* A ``PASS`` is only accepted when every read-only catalog test is represented
-  exactly once by a valid structured observation, every outcome is passed,
-  every evidence record is cited with its exact content hash, and every stated
-  criterion is met. Contradictory or incomplete evidence is downgraded to
-  ``UNCERTAIN``.
+* A PASS is accepted only when every read-only test in the current catalog is
+  represented exactly once, every evidence record is cited with its exact hash,
+  every structured outcome is passed, and every stated criterion is met.
+  Incomplete or contradictory evidence is downgraded to UNCERTAIN.
 * Provider, model, request id and a decision digest are recorded in the signed
-  verification record's ``method`` field, which is bounded to 200 characters.
+  verification record's method field, which is bounded to 200 characters.
 """
 from __future__ import annotations
 
