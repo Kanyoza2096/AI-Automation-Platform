@@ -336,7 +336,7 @@ class DirectorWorkloadClient:
                 pass
             diagnostic_path = re.sub(
                 r"(/missions/)[^/]+(/orchestration/publish/handoff)$",
-                r"\\1{mission_id}\\2",
+                r"\1{mission_id}\2",
                 path,
             )
             raise DirectorWorkloadDispatchError(
@@ -346,7 +346,7 @@ class DirectorWorkloadClient:
             reason = getattr(exc, "reason", exc)
             diagnostic_path = re.sub(
                 r"(/missions/)[^/]+(/orchestration/publish/handoff)$",
-                r"\\1{mission_id}\\2",
+                r"\1{mission_id}\2",
                 path,
             )
             raise DirectorWorkloadDispatchError(
