@@ -118,6 +118,42 @@ def build_publish_action_parameters(
     return parameters
 
 
+def build_publish_authorization_parameters(
+    *,
+    brand_id: Optional[str] = None,
+    platform: Optional[str] = None,
+    topic: str = "",
+    caption: str = "",
+    decision_id: Optional[str] = None,
+    scheduled_post_id: Optional[str] = None,
+    automation_job_id: Optional[str] = None,
+    image_url: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
+    dry_run: bool = False,
+    container=None,
+) -> Dict[str, Any]:
+    """Return the exact payload a publish DecisionGate decision must bind.
+
+    The DecisionGate digest and the Action Kernel's execution-time digest are
+    computed from this same builder. Media generated inside the execution
+    pipeline is deliberately excluded: callers that defer rendering pass no
+    image, and the kernel re-derives the identical payload before authorizing.
+    """
+    return build_publish_action_parameters(
+        brand_id=brand_id,
+        platform=platform,
+        topic=topic,
+        caption=caption,
+        decision_id=decision_id,
+        scheduled_post_id=scheduled_post_id,
+        automation_job_id=automation_job_id,
+        image_url=image_url,
+        image_bytes=image_bytes,
+        dry_run=dry_run,
+        container=container,
+    )
+
+
 async def execute_governed_publish(
     *,
     container=None,

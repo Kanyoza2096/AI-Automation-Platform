@@ -42,7 +42,7 @@ Before creating a publish decision, the backend must verify all of the following
 4. KB contribution includes trusted `kdo-kb:` evidence references and source material. Internet research is not an acceptable substitute for the brand Knowledge Base.
 5. Draft content is non-empty, within platform/brand limits, and passes the configured content validators. No question-ended Facebook captions.
 6. Brand is active and publication-enabled. Scheduled triggers additionally pass the brand timezone, due-slot, daily-cap, and minimum-interval checks. Manual triggers still pass publication enablement and all applicable brand limits.
-7. The exact publish parameters are digested and bound into the authorization decision and durable outbox intent.
+7. The exact canonical Action Kernel publish parameters are digested and bound into the authorization decision and durable outbox intent. The Director evidence envelope is persisted alongside them and must describe the same workspace, brand, platform, content, and idempotency key.
 
 A failed check creates no publish decision and no external side effect. It produces a durable reason/evidence record for recovery or operator attention, not an approval task.
 
@@ -53,20 +53,22 @@ The Director workload client now invokes the handoff immediately after successfu
 The backend handoff uses an ordered DecisionGate-plus-durable-outbox protocol to persist:
 - mission and verified trigger receipt identifiers;
 - workspace, brand, platform, and canonical task/evidence references;
-- content digest and exact action parameters in the DecisionGate record;
+- content digest and the exact canonical Action Kernel publish parameters in the DecisionGate record;
+- the Director evidence envelope, including its `kdo-kb:` references and content digest;
 - bounded DecisionGate decision id;
 - deterministic mission idempotency key;
 - outbox payload, state, and correlation.
 
-A replay with the same mission/item/idempotency key returns the existing handoff. The canonical outbox uses a deterministic item ID and preserves the Director evidence envelope. The worker never mints a missing decision. Before Action Kernel execution, the outbox drainer recomputes the caption digest, verifies trusted `kdo-kb:` references, and checks the DecisionGate parameter digest against the exact persisted action parameters. A decision without a successfully enqueued outbox item cannot cause a provider side effect. The provider is invoked only through the canonical Action Kernel/outbox path. Unknown provider outcome transitions to reconciliation/uncertain, not a second publish attempt.
+Media rendering is deferred to the outbox worker so the authorized payload is stable across the durable queue. A replay with the same mission/item/idempotency key returns the existing handoff. The canonical outbox uses a deterministic item ID and preserves the Director evidence envelope. The worker never mints a missing decision. Before Action Kernel execution, the outbox drainer recomputes the caption digest, verifies trusted `kdo-kb:` references, rebuilds the canonical publish payload, requires the persisted decision parameters to match it exactly, and checks the DecisionGate parameter digest against that canonical payload. The drainer executes with the authorized `outbox` source so Council is not re-convened on an already-authorized entry-point publish. A decision without a successfully enqueued outbox item cannot cause a provider side effect. The provider is invoked only through the canonical Action Kernel/outbox path. Unknown provider outcome transitions to reconciliation/uncertain, not a second publish attempt.
 
 ## Required implementation sequence
 
 1. Implemented on the draft branch: distinct Director publish-handoff capability, route mapping, audited grant endpoint, registry validation, renewal support, and focused tests. Production grant remains inactive.
 2. Implemented on the draft branch: mission-specific handoff endpoint verifies manual/scheduled durable receipts, plan fingerprint, canonical task manifest, KB evidence, and workspace/brand binding.
 3. Implemented on the draft branch: bounded DecisionGate decision and deterministic canonical outbox handoff, with brand lock, daily cap, minimum interval, due-slot, and publication-enable checks.
-4. Remaining: add comprehensive endpoint-level integration tests for both trigger modes, forged/missing receipts, cross-workspace/brand mismatches, incomplete KB evidence, duplicate handoff, changed-content replay, brand limits, worker decision absence, and uncertain provider outcomes.
-5. Deploy only after all CI checks pass, migrations 230/231 are applied in staging, and staging dry-run evidence is reviewed. Do not use a real social post as a test.
+4. Added on the feature branch: contract tests for the canonical decision binding, outbox replay/idempotency, changed-content/media rejection, deferred rendering, authorized drainer source, and no-provider-call durable handoff.
+5. Remaining: add comprehensive endpoint-level integration tests for both trigger modes, forged/missing receipts, cross-workspace/brand mismatches, incomplete KB evidence, duplicate handoff, brand limits, worker decision absence, and uncertain provider outcomes.
+6. Deploy only after all CI checks pass, migrations 230/231 are applied in staging, and staging dry-run evidence is reviewed. Do not use a real social post as a test.
 
 ## Explicit non-goals
 
