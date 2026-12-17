@@ -574,6 +574,77 @@ async def test_processor_acknowledges_uncertain_wave_without_publishing(
 
 
 @pytest.mark.asyncio
+async def test_proposal_only_manual_trigger_does_not_request_publish_handoff(
+    monkeypatch,
+):
+    dispatch_result = {
+        "status": "dispatched",
+        "stop_reason": "follow_up_limit_reached",
+        "follow_up_rounds": 0,
+        "worker_waves": [{"wave_id": "wave-1", "status": "completed", "results": []}],
+        "publish_handoff": {
+            "status": "not_requested",
+            "reason": "publish_handoff_not_requested",
+            "mission_finalized": True,
+            "publication_queued": False,
+            "publication_started": False,
+            "external_actions_permitted": False,
+        },
+        "external_actions_permitted": False,
+        "canonical_task_state_changed": False,
+    }
+    processor, manager = _processor_with_dispatch(monkeypatch, dispatch_result)
+    proposal = _kb_content_proposal()
+    proposal["trigger_source"] = "manual"
+
+    acknowledged = await processor._dispatch_admitted_mission(
+        workspace_id="workspace-a",
+        mission_id="mission-a",
+        task_ids=["task-kb", "task-draft"],
+        proposal=proposal,
+    )
+
+    assert acknowledged is True
+    assert "publish_handoff" not in manager.calls[0]
+
+
+@pytest.mark.asyncio
+async def test_explicit_manual_publication_intent_can_request_governed_handoff(
+    monkeypatch,
+):
+    dispatch_result = {
+        "status": "dispatched",
+        "stop_reason": "follow_up_limit_reached",
+        "follow_up_rounds": 0,
+        "worker_waves": [{"wave_id": "wave-1", "status": "completed", "results": []}],
+        "publish_handoff": {
+            "status": "not_requested",
+            "reason": "publish_handoff_not_requested",
+            "mission_finalized": True,
+            "publication_queued": False,
+            "publication_started": False,
+            "external_actions_permitted": False,
+        },
+        "external_actions_permitted": False,
+        "canonical_task_state_changed": False,
+    }
+    processor, manager = _processor_with_dispatch(monkeypatch, dispatch_result)
+    proposal = _kb_content_proposal()
+    proposal["trigger_source"] = "manual"
+    proposal["publication_intent"] = True
+
+    acknowledged = await processor._dispatch_admitted_mission(
+        workspace_id="workspace-a",
+        mission_id="mission-a",
+        task_ids=["task-kb", "task-draft"],
+        proposal=proposal,
+    )
+
+    assert acknowledged is True
+    assert manager.calls[0]["publish_handoff"] is True
+
+
+@pytest.mark.asyncio
 async def test_processor_treats_missing_publish_handoff_receipt_as_invalid(
     monkeypatch, caplog
 ):
