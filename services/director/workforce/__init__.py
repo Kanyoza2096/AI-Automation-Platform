@@ -21,6 +21,16 @@ from .contracts import (
     WorkforceReplanDecision,
     WorkforceValidation,
 )
+from .inference import (
+    CapabilityInference,
+    CapabilityInferenceRequest,
+    CapabilityInferenceResult,
+    ModelCapabilityInference,
+    canonical_evidence_refs,
+    detect_content_publishing,
+    model_inference_enabled,
+    model_inference_workspaces,
+)
 from .lifecycle import AdaptiveWorkforceCoordinator
 from .runtime_bridge import (
     WorkforceCompletionResult,
@@ -44,12 +54,16 @@ __all__ = [
     "CapabilityCatalogue",
     "CapabilityDescriptor",
     "CapabilityGap",
+    "CapabilityInference",
+    "CapabilityInferenceRequest",
+    "CapabilityInferenceResult",
     "CapabilityMatch",
     "CapabilityRequirement",
     "CataloguePolicy",
     "CompletionAssessment",
     "MissionCapabilityProfile",
     "MissionUnderstanding",
+    "ModelCapabilityInference",
     "RoleManifest",
     "RoleSynthesisResult",
     "RoleSynthesizer",
@@ -69,5 +83,9 @@ __all__ = [
     "WorkforceRuntimeService",
     "WorkforceSpawnResult",
     "WorkforceValidation",
+    "canonical_evidence_refs",
+    "detect_content_publishing",
+    "model_inference_enabled",
+    "model_inference_workspaces",
     "validate_workforce",
 ]

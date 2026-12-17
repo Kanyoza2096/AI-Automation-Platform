@@ -7,6 +7,11 @@ from fastapi.testclient import TestClient
 
 from services.director.orchestration import AdapterRegistry, MissionOrchestrationRuntime
 from services.director.orchestration.state_machine import MissionStateMachine
+from services.director.workforce import (
+    CapabilityInferenceResult,
+    CapabilityRequirement,
+    canonical_evidence_refs,
+)
 from tests.test_director_mission_runtime import FakeNativeAdapter, MemoryMissionStore
 from tests.workforce_support import workspace_manifest
 
@@ -15,6 +20,39 @@ SECOND_TASK_ID = "task-runtime-second"
 
 class WorkspaceFakeAdapter(FakeNativeAdapter):
     scope_type = "workspace"
+
+
+class ScriptedInference:
+    def __init__(self, task_ids: tuple[str, str]):
+        self.task_ids = task_ids
+
+    async def infer(self, request):
+        refs = canonical_evidence_refs(request)
+
+        def requirement(capability: str, task_id: str) -> CapabilityRequirement:
+            task_ref = f"task:{task_id}:description"
+            assert task_ref in refs
+            return CapabilityRequirement(
+                capability=capability,
+                necessity="required",
+                rationale="Inferred from the task.",
+                confidence=0.8,
+                evidence_refs=(task_ref,),
+                task_ids=(task_id,),
+                risk_class="LOW",
+                side_effect_class="advisory_only",
+                origin="model_inference",
+            )
+
+        return CapabilityInferenceResult(
+            requirements=(
+                requirement("research.analyze", self.task_ids[0]),
+                requirement("content.draft_text", self.task_ids[1]),
+            ),
+            provider="scripted_gateway",
+            model="scripted-model",
+            used=True,
+        )
 
 
 def _store(*, deny_drafting: bool = False) -> MemoryMissionStore:
@@ -159,6 +197,33 @@ def test_workforce_spawn_and_completion_endpoints(monkeypatch):
     )
     assert completion.status_code == 200, completion.text
     assert completion.json()["completion"]["status"] == "NEEDS_EVIDENCE"
+
+
+def test_workforce_design_uses_injected_bounded_inference_for_free_text_tasks(monkeypatch):
+    store = _store()
+    del store.task["payload"]["capability"]
+    del store.extra_tasks[SECOND_TASK_ID]["payload"]["capability"]
+    app = _build_app(monkeypatch, _runtime(store))
+    app.state.director_workforce_capability_inference = ScriptedInference(
+        (store.task_id, SECOND_TASK_ID)
+    )
+    client = TestClient(app)
+
+    response = client.post(
+        f"/missions/{store.mission_id}/orchestration/workforce/design",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json=_body(),
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["design"]["status"] == "READY"
+    assert {
+        role["capability"] for role in payload["design"]["roles"]
+    } == {"research.analyze", "content.draft_text"}
+    assert payload["understanding"]["inference"]["used"] is True
+    assert payload["execution_started"] is False
+    assert store.events == []
 
 
 def test_workforce_spawn_denies_policy_gap_without_mutation(monkeypatch):

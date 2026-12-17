@@ -88,6 +88,11 @@ def _merge_requirement(
             if base.side_effect_class != "advisory_only"
             else incoming.side_effect_class
         ),
+        origin=(
+            base.origin
+            if base.origin in {"mission", "operator", "policy"}
+            else incoming.origin
+        ),
     )
 
 
@@ -180,6 +185,7 @@ class AdaptiveWorkforceCoordinator:
                 reason_codes=("capacity_deferred",),
                 safe_next_steps=("Run a later bounded wave after current agents complete.",),
                 task_ids=(role.task_id,),
+                origin="synthesis",
             )
             for role in synthesis.deferred_roles
         )

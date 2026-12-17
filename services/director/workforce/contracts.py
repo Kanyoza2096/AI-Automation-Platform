@@ -26,6 +26,12 @@ DESIGN_SCHEMA = "kdo.workforce.design.v1"
 COMPLETION_SCHEMA = "kdo.workforce.completion-assessment.v1"
 
 NECESSITIES = frozenset({"required", "optional"})
+REQUIREMENT_ORIGINS = frozenset(
+    {"mission", "operator", "model_inference", "model_proposal", "policy"}
+)
+GAP_ORIGINS = frozenset(
+    {"mission", "operator", "model_inference", "model_proposal", "policy", "catalogue", "synthesis"}
+)
 RISK_CLASSES = frozenset({"LOW", "MEDIUM", "HIGH", "CRITICAL"})
 SIDE_EFFECT_CLASSES = frozenset({"advisory_only", "internal_write", "external_action"})
 AUTHORITY_SCOPES = frozenset({"advisory", "read_only", "internal_record", "external_action"})
@@ -143,12 +149,15 @@ class CapabilityRequirement:
     requested_tools: tuple[str, ...] = ()
     risk_class: str = "LOW"
     side_effect_class: str = "advisory_only"
+    origin: str = "mission"
     schema_version: str = REQUIREMENT_SCHEMA
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "capability", _capability(self.capability))
         if self.necessity not in NECESSITIES:
             raise WorkforceContractError("capability_necessity_invalid")
+        if self.origin not in REQUIREMENT_ORIGINS:
+            raise WorkforceContractError("requirement_origin_invalid")
         object.__setattr__(self, "rationale", _text(self.rationale, "requirement_rationale", limit=1000))
         object.__setattr__(self, "confidence", _confidence(self.confidence))
         evidence = _texts(self.evidence_refs, "requirement_evidence_refs", limit=24, width=500)
@@ -175,6 +184,7 @@ class CapabilityRequirement:
             "confidence": round(self.confidence, 3),
             "task_ids": list(self.task_ids),
             "risk_class": self.risk_class,
+            "origin": self.origin,
         }
 
 
@@ -192,6 +202,9 @@ class MissionCapabilityProfile:
     confidence: float = 0.5
     evidence_refs: tuple[str, ...] = ()
     reason_codes: tuple[str, ...] = ()
+    inference_provider: str = "deterministic"
+    inference_model: str | None = None
+    inference_used: bool = False
     advisory_only: bool = True
     authority_granted: bool = False
     schema_version: str = PROFILE_SCHEMA
@@ -231,6 +244,17 @@ class MissionCapabilityProfile:
             self, "reason_codes",
             _texts(self.reason_codes, "profile_reason_codes", limit=32, width=120),
         )
+        object.__setattr__(
+            self, "inference_provider",
+            _text(self.inference_provider, "profile_inference_provider", limit=80),
+        )
+        if self.inference_model is not None:
+            object.__setattr__(
+                self, "inference_model",
+                _text(self.inference_model, "profile_inference_model", limit=120),
+            )
+        if not isinstance(self.inference_used, bool):
+            raise WorkforceContractError("profile_inference_used_invalid")
         if self.advisory_only is not True or self.authority_granted is not False:
             raise WorkforceContractError("profile_authority_contract_invalid")
         if self.schema_version != PROFILE_SCHEMA:
@@ -255,6 +279,11 @@ class MissionCapabilityProfile:
             "optional_capabilities": list(self.optional_capabilities),
             "confidence": round(self.confidence, 3),
             "reason_codes": list(self.reason_codes),
+            "inference": {
+                "provider": self.inference_provider,
+                "model": self.inference_model,
+                "used": self.inference_used,
+            },
             "authority": "advisory_only",
             "execution_authority_granted": False,
         }
@@ -352,6 +381,7 @@ class CapabilityGap:
     reason_codes: tuple[str, ...] = ()
     safe_next_steps: tuple[str, ...] = ()
     task_ids: tuple[str, ...] = ()
+    origin: str = "catalogue"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "capability", _capability(self.capability))
@@ -359,6 +389,8 @@ class CapabilityGap:
             raise WorkforceContractError("gap_necessity_invalid")
         if self.kind not in GAP_KINDS:
             raise WorkforceContractError("gap_kind_invalid")
+        if self.origin not in GAP_ORIGINS:
+            raise WorkforceContractError("gap_origin_invalid")
         if not isinstance(self.blocking, bool):
             raise WorkforceContractError("gap_blocking_invalid")
         object.__setattr__(self, "confidence", _confidence(self.confidence))
@@ -385,6 +417,7 @@ class CapabilityGap:
             "confidence": round(self.confidence, 3),
             "task_ids": list(self.task_ids),
             "next_steps": list(self.safe_next_steps),
+            "origin": self.origin,
         }
 
 

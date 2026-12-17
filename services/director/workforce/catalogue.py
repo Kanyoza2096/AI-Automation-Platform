@@ -286,7 +286,11 @@ class CapabilityCatalogue:
         for requirement in requirements:
             if not isinstance(requirement, CapabilityRequirement):
                 raise WorkforceContractError("catalogue_requirement_type_invalid")
-            descriptors = self.descriptors_for(requirement.capability)
+            descriptors = (
+                ()
+                if requirement.capability.startswith("proposed.")
+                else self.descriptors_for(requirement.capability)
+            )
             eligible = [item for item in descriptors if self._eligible(requirement, item)]
             if eligible:
                 best = eligible[0]
@@ -337,6 +341,7 @@ class CapabilityCatalogue:
                     reason_codes=reason_codes,
                     safe_next_steps=_GAP_STEPS.get(kind, ()),
                     task_ids=requirement.task_ids,
+                    origin=requirement.origin,
                 )
             )
             matches.append(

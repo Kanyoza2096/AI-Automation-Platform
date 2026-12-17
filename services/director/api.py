@@ -3642,9 +3642,19 @@ def create_app(director: Director, *, redis_client=None):
         }
 
     def _workforce_service():
-        from .workforce import WorkforceRuntimeService
+        from .workforce import (
+            ModelCapabilityInference,
+            WorkforceRuntimeService,
+            model_inference_enabled,
+            model_inference_workspaces,
+        )
 
-        return WorkforceRuntimeService(_get_mission_runtime())
+        inference = getattr(app.state, "director_workforce_capability_inference", None)
+        if inference is None and model_inference_enabled():
+            inference = ModelCapabilityInference(
+                allowed_workspaces=model_inference_workspaces()
+            )
+        return WorkforceRuntimeService(_get_mission_runtime(), inference=inference)
 
     @app.post("/missions/{mission_id}/orchestration/workforce/design")
     async def design_mission_workforce(

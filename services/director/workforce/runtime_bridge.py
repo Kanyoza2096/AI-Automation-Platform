@@ -24,6 +24,7 @@ from .contracts import (
     WorkforceReplanDecision,
     WorkforceValidation,
 )
+from .inference import CapabilityInference
 from .lifecycle import AdaptiveWorkforceCoordinator
 from .synthesis import WorkforceLimits
 from .understanding import MissionUnderstanding
@@ -49,6 +50,7 @@ class WorkforceDesignResult:
         return {
             "design": self.design.to_operator_view(),
             "validation": self.validation.to_operator_view(),
+            "understanding": self.profile.to_operator_view(),
             "mission_id": self.profile.mission_id,
             "task_ids": list(self.task_ids),
             "authority": "advisory_only",
@@ -155,6 +157,7 @@ class WorkforceRuntimeService:
         runtime: Any,
         *,
         understanding: MissionUnderstanding | None = None,
+        inference: CapabilityInference | None = None,
         coordinator: AdaptiveWorkforceCoordinator | None = None,
         policy_provider: Any | None = None,
         require_manifest: bool = True,
@@ -162,7 +165,7 @@ class WorkforceRuntimeService:
         if runtime is None or not callable(getattr(runtime, "load_snapshot", None)):
             raise WorkforceRuntimeError("mission_runtime_required")
         self.runtime = runtime
-        self.understanding = understanding or MissionUnderstanding()
+        self.understanding = understanding or MissionUnderstanding(inference=inference)
         self.coordinator = coordinator or AdaptiveWorkforceCoordinator()
         self.policy_provider = policy_provider or StoreWorkspacePolicyProvider(runtime.store)
         self.require_manifest = require_manifest
@@ -212,7 +215,7 @@ class WorkforceRuntimeService:
             scope_type="workspace" if workspace_id is not None else "platform",
             require_manifest=self.require_manifest,
         )
-        profile = self.understanding.infer(
+        profile = await self.understanding.infer_async(
             mission_id=mission_id,
             workspace_id=workspace_id,
             objective=objective or self._default_objective(snapshot),
@@ -220,6 +223,7 @@ class WorkforceRuntimeService:
             success_criteria=success_criteria,
             constraints=constraints,
             requested_requirements=requested_requirements,
+            descriptors=catalogue.descriptors,
         )
         design = self.coordinator.design(
             profile=profile,
