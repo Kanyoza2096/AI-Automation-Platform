@@ -131,3 +131,12 @@ def test_text_drafting_adapter_fails_closed_when_gateway_is_unavailable():
     assert result.status == "unavailable"
     assert result.authority == "none"
     assert result.source_metadata["draft_only"] is True
+
+def test_content_drafting_is_allowed_by_default_without_publishing_authority(monkeypatch):
+    monkeypatch.delenv("LLM_ALLOWED_CALLERS", raising=False)
+    from ai.gateway import LLMGateway
+
+    gateway = LLMGateway()
+
+    assert gateway.caller_allowed("content_drafting") is True
+    assert gateway.caller_allowed("content.publish") is False
