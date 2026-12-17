@@ -139,8 +139,9 @@ def test_manual_request_has_unique_identity_and_no_scheduled_job_or_slot():
         brand_id="brand-a",
         platform="facebook",
         objective="Prepare a fresh evidence-grounded content proposal.",
-        expected_outcome="A reviewable draft; no publication.",
+        expected_outcome="A reviewable draft for governed publication.",
         request_nonce=str(uuid4()),
+        publication_intent=True,
     )
     second = build_manual_mission_request(
         workspace_id="workspace-a",
@@ -151,6 +152,7 @@ def test_manual_request_has_unique_identity_and_no_scheduled_job_or_slot():
         request_nonce=str(uuid4()),
     )
     assert first["trigger_source"] == "manual"
+    assert first["publication_intent"] is True
     assert first["request_id"] != second["request_id"]
     assert first["idempotency_key"] != second["idempotency_key"]
     assert "automation_job_id" not in first

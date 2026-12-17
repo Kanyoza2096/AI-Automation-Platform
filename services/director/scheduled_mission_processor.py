@@ -917,6 +917,7 @@ class ScheduledMissionProposalProcessor:
                 "expected_outcome": request["expected_outcome"],
                 "scheduled_slot": request.get("scheduled_slot"),
                 "trigger_source": request.get("trigger_source", "scheduled"),
+                "publication_intent": request.get("publication_intent") is True,
                 "platform": request["platform"],
             },
             "brand_profile": dict(brand),
@@ -1038,6 +1039,7 @@ class ScheduledMissionProposalProcessor:
                 }
             } if request.get("trigger_source") == "scheduled" else {}),
             "trigger_source": str(request.get("trigger_source") or "scheduled"),
+            **({"publication_intent": True} if request.get("trigger_source") == "manual" and request.get("publication_intent") is True else {}),
             **({"scheduled_slot": dict(request["scheduled_slot"])} if isinstance(request.get("scheduled_slot"), Mapping) else {}),
             "platform": request["platform"],
             "brand_profile": dict(brand),

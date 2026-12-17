@@ -108,6 +108,33 @@ async def test_scheduled_proposal_carries_durable_source_job_identity():
     }
 
 
+
+@pytest.mark.asyncio
+async def test_manual_publication_intent_is_preserved_in_director_proposal():
+    from uuid import uuid4
+    from services.director.scheduled_mission_requests import build_manual_mission_request
+
+    request = build_manual_mission_request(
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        platform="facebook",
+        objective="Create a fresh Facebook post from the brand Knowledge Base.",
+        expected_outcome="A governed post handoff after all Director checks.",
+        request_nonce=str(uuid4()),
+        publication_intent=True,
+    )
+    processor = object.__new__(ScheduledMissionProposalProcessor)
+    proposal = await processor._proposal_payload(
+        request=request,
+        brand=_brand(),
+        status="review_required",
+    )
+
+    assert proposal["trigger_source"] == "manual"
+    assert proposal["publication_intent"] is True
+    assert "source_job" not in proposal
+
+
 def test_plan_validator_creates_deterministic_workspace_scoped_proposal_tasks():
     request = _request()
     tasks, summary = _validate_plan(
