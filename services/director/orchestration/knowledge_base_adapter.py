@@ -7,9 +7,10 @@ source excerpts for dependent drafting specialists.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Iterable
 
 from domain.content.topic_selector import TopicSelector, UNCONFIGURED_CATEGORY
 from repositories.knowledge_repository import KnowledgeRepository
@@ -26,6 +27,156 @@ def _is_new_nature_brand(brand: Any) -> bool:
         return bool(is_new_nature_bible_teaching_brand(brand))
     except Exception:
         return False
+
+
+_ALLOWED_KB_TRUST_CLASSES = frozenset({
+    "government",
+    "regulatory",
+    "peer_reviewed",
+    "academic",
+    "official_documentation",
+    "publisher_primary",
+})
+
+
+def _load_approved_promoted_entries(
+    *,
+    repository: Any,
+    supabase_client: Any,
+    workspace_id: str,
+    brand_id: str,
+) -> list[Any]:
+    """Return only exact content versions that passed review and were promoted.
+
+    A KB row, source URL, trust label, or model summary is not enough on its
+    own. The current content hash must match an approved review case, the
+    promotion metadata must bind that exact case/hash/source, and the append-
+    only promotion ledger must contain a matching promotion with no revocation.
+    """
+    if repository is None or supabase_client is None:
+        raise RuntimeError("approved_knowledge_repository_unavailable")
+
+    entries = repository.find_by_brand(brand_id, workspace_id) or []
+    if not entries:
+        return []
+
+    cases_response = (
+        supabase_client.table("knowledge_evidence_review_cases")
+        .select(
+            "id,knowledge_entry_id,workspace_id,brand_id,source_id,source_url,"
+            "trust_class,content_sha256,review_status,reviewed_by,reviewed_at"
+        )
+        .eq("workspace_id", workspace_id)
+        .eq("brand_id", brand_id)
+        .eq("review_status", "approved")
+        .limit(1000)
+        .execute()
+    )
+    cases = list(getattr(cases_response, "data", None) or [])
+    if len(cases) >= 1000:
+        raise RuntimeError("approved_knowledge_review_case_scan_limit_reached")
+    if not cases:
+        return []
+
+    eligible_cases: dict[str, dict[str, Any]] = {}
+    entry_by_id = {str(getattr(item, "id", "") or ""): item for item in entries}
+    for case in cases:
+        entry_id = str(case.get("knowledge_entry_id") or "").strip()
+        entry = entry_by_id.get(entry_id)
+        if entry is None:
+            continue
+        metadata = getattr(entry, "metadata", None)
+        metadata = metadata if isinstance(metadata, dict) else {}
+        content = str(getattr(entry, "content", "") or "")
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        source_id = str(case.get("source_id") or "").strip()
+        source_url = str(case.get("source_url") or "").strip()
+        trust_class = str(case.get("trust_class") or "").strip().lower()
+        case_id = str(case.get("id") or "").strip()
+        if (
+            not case_id
+            or case.get("review_status") != "approved"
+            or not str(case.get("reviewed_by") or "").strip()
+            or not case.get("reviewed_at")
+            or str(case.get("workspace_id") or "") != workspace_id
+            or str(case.get("brand_id") or "") != brand_id
+            or digest != str(case.get("content_sha256") or "")
+            or trust_class not in _ALLOWED_KB_TRUST_CLASSES
+            or not source_id
+            or source_id.startswith("unverified-entry:")
+            or not source_url.startswith("https://")
+            or metadata.get("verified") is not True
+            or str(metadata.get("evidence_review_case_id") or "") != case_id
+            or str(metadata.get("evidence_content_sha256") or "") != digest
+            or str(metadata.get("source_id") or "") != source_id
+            or str(metadata.get("source_url") or "") != source_url
+        ):
+            continue
+        eligible_cases[case_id] = case
+
+    if not eligible_cases:
+        return []
+
+    events_response = (
+        supabase_client.table("knowledge_evidence_promotion_events")
+        .select(
+            "case_id,knowledge_entry_id,workspace_id,brand_id,event_type,"
+            "content_sha256,source_id,source_url"
+        )
+        .in_("case_id", list(eligible_cases))
+        .limit(2000)
+        .execute()
+    )
+    events = list(getattr(events_response, "data", None) or [])
+    if len(events) >= 2000:
+        raise RuntimeError("knowledge_evidence_promotion_event_scan_limit_reached")
+
+    promoted: set[str] = set()
+    revoked: set[str] = set()
+    for event in events:
+        case_id = str(event.get("case_id") or "")
+        case = eligible_cases.get(case_id)
+        if case is None:
+            continue
+        entry_id = str(case.get("knowledge_entry_id") or "")
+        exact_binding = (
+            str(event.get("knowledge_entry_id") or "") == entry_id
+            and str(event.get("workspace_id") or "") == workspace_id
+            and str(event.get("brand_id") or "") == brand_id
+            and str(event.get("content_sha256") or "") == str(case.get("content_sha256") or "")
+            and str(event.get("source_id") or "") == str(case.get("source_id") or "")
+            and str(event.get("source_url") or "") == str(case.get("source_url") or "")
+        )
+        if not exact_binding:
+            continue
+        if event.get("event_type") == "promoted":
+            promoted.add(case_id)
+        elif event.get("event_type") == "revoked":
+            revoked.add(case_id)
+
+    approved_entry_ids = {
+        str(case.get("knowledge_entry_id") or "")
+        for case_id, case in eligible_cases.items()
+        if case_id in promoted and case_id not in revoked
+    }
+    return [
+        entry for entry in entries
+        if str(getattr(entry, "id", "") or "") in approved_entry_ids
+    ]
+
+
+class _ApprovedPromotedKnowledgeRepository:
+    """Read-only repository view over one prevalidated tenant-scoped KB set."""
+
+    def __init__(self, entries: Iterable[Any]) -> None:
+        self._entries = tuple(entries)
+
+    def find_by_brand(self, brand_id: str, workspace_id: str) -> list[Any]:
+        return [
+            entry for entry in self._entries
+            if str(getattr(entry, "brand_id", "") or "") == brand_id
+            and str(getattr(entry, "workspace_id", "") or "") == workspace_id
+        ]
 
 
 class BrandKnowledgeBaseMissionAdapter:
@@ -77,6 +228,79 @@ class BrandKnowledgeBaseMissionAdapter:
         )
 
         repository = KnowledgeRepository(supabase_client=self._repository_client)
+        # New Nature's Scripture adapter has its own signed source-snapshot
+        # validation. Other Director brand-content tasks must use only KB
+        # records that are approved AND explicitly promoted for the exact
+        # current content hash. Quarantined, pending, stale, or merely
+        # labelled records are never topic candidates.
+        if not _is_new_nature_brand(brand):
+            try:
+                eligible_entries = await asyncio.to_thread(
+                    _load_approved_promoted_entries,
+                    repository=repository,
+                    supabase_client=self._repository_client,
+                    workspace_id=workspace_id,
+                    brand_id=brand_id,
+                )
+            except Exception as exc:
+                logger = __import__("logging").getLogger(__name__)
+                logger.warning(
+                    "director_kb_approval_lookup_unavailable error_class=%s",
+                    type(exc).__name__,
+                )
+                return EngineContribution(
+                    engine_id=self.engine_id,
+                    capability=context.capability,
+                    task_id=context.task_id,
+                    mission_id=context.mission_id,
+                    workspace_id=workspace_id,
+                    status="unavailable",
+                    summary="Approved Knowledge Base evidence could not be checked; drafting is held.",
+                    limitations=[
+                        "The evidence-review and promotion ledger is unavailable; no unverified KB material may be used."
+                    ],
+                    source_metadata={
+                        "source": "kdo_brand_knowledge_base",
+                        "brand_id": brand_id,
+                        "knowledge_base_only": True,
+                        "approved_promoted_evidence_required": True,
+                        "internet_research_used": False,
+                    },
+                    correlation_id=context.correlation_id,
+                    started_at=started,
+                    finished_at=datetime.now(timezone.utc),
+                    authority="none",
+                    side_effect_class="read_only",
+                )
+            repository = _ApprovedPromotedKnowledgeRepository(eligible_entries)
+            if not eligible_entries:
+                return EngineContribution(
+                    engine_id=self.engine_id,
+                    capability=context.capability,
+                    task_id=context.task_id,
+                    mission_id=context.mission_id,
+                    workspace_id=workspace_id,
+                    status="unavailable",
+                    summary="No approved and promoted Knowledge Base evidence is available for this brand; drafting is held.",
+                    limitations=[
+                        "Quarantined, pending, unverified, stale, or unpromoted KB records cannot supply publishing topics or factual support.",
+                        "No external research fallback is permitted.",
+                    ],
+                    source_metadata={
+                        "source": "kdo_brand_knowledge_base",
+                        "brand_id": brand_id,
+                        "knowledge_base_only": True,
+                        "approved_promoted_evidence_required": True,
+                        "eligible_entry_count": 0,
+                        "internet_research_used": False,
+                    },
+                    correlation_id=context.correlation_id,
+                    started_at=started,
+                    finished_at=datetime.now(timezone.utc),
+                    authority="none",
+                    side_effect_class="read_only",
+                )
+
         selector = await asyncio.to_thread(
             TopicSelector,
             brand=brand,
@@ -282,6 +506,8 @@ class BrandKnowledgeBaseMissionAdapter:
                 "category": category,
                 "entries_retrieved": len(evidence),
                 "knowledge_base_only": True,
+                "approved_promoted_evidence_required": not _is_new_nature_brand(brand),
+                "eligible_entry_count": len(eligible_entries) if not _is_new_nature_brand(brand) else len(eligible),
                 "internet_research_used": False,
             },
             correlation_id=context.correlation_id,
