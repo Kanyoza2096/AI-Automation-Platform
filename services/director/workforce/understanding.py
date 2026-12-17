@@ -437,6 +437,7 @@ class MissionUnderstanding:
         unresolved = {
             "mission_capability_requirements_unresolved",
             "task_capability_metadata_incomplete",
+            "capability_requirement_unregistered",
         }
         return any(code in unresolved for code in profile.reason_codes)
 
