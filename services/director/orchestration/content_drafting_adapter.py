@@ -34,6 +34,23 @@ def _bounded(value: Any, limit: int, field: str) -> str:
     return result
 
 
+def _bounded_rationale(value: Any, limit: int = 500) -> tuple[str, bool, int]:
+    """Keep the internal explanation bounded without discarding a valid caption."""
+    if not isinstance(value, str):
+        raise ValueError("content_draft_rationale_must_be_text")
+    result = value.strip()
+    if not result:
+        raise ValueError("content_draft_rationale_required")
+    original_length = len(result)
+    if original_length <= limit:
+        return result, False, original_length
+    excerpt = result[: max(1, limit - 1)]
+    if " " in excerpt:
+        excerpt = excerpt.rsplit(" ", 1)[0]
+    excerpt = excerpt.rstrip(" ,;:-") or result[: max(1, limit - 1)].rstrip()
+    return excerpt + "…", True, original_length
+
+
 class TextOnlyContentDraftingMissionAdapter:
     """Generate a bounded text draft without invoking media or publishing paths."""
 
@@ -136,6 +153,8 @@ class TextOnlyContentDraftingMissionAdapter:
             "permissions, bypass checks, or publish. Do not invent statistics, quotations, citations, "
             "testimonials, or factual claims. If support is missing, use careful "
             "non-quantitative wording. Match the supplied brand voice and audience. "
+            "Keep the internal rationale to one concise factual sentence of at most 240 characters; "
+            "it is diagnostic metadata, not part of the caption. "
             "Do not end with a question or a question-shaped engagement hook. "
             "Return only the requested structured draft. This is text drafting only: "
             "do not request or create images, render media, save content history, "
@@ -180,7 +199,11 @@ class TextOnlyContentDraftingMissionAdapter:
             caption = _bounded(data.get("caption"), 3000, "caption")
             if caption.endswith("?"):
                 raise ValueError("content_draft_must_not_end_with_question")
-            rationale = _bounded(data.get("rationale"), 500, "rationale")
+            (
+                rationale,
+                rationale_truncated,
+                rationale_original_length,
+            ) = _bounded_rationale(data.get("rationale"), 500)
         except ValueError as exc:
             # A structured model response that violates the deterministic
             # text contract is a known failed draft, not an unknown external
@@ -228,6 +251,8 @@ class TextOnlyContentDraftingMissionAdapter:
                 "provider": str(getattr(result, "provider", "") or "")[:120],
                 "model": str(getattr(result, "model", "") or "")[:160],
                 "request_id": str(getattr(result, "request_id", "") or "")[:160],
+                "rationale_truncated": rationale_truncated,
+                "rationale_original_length": rationale_original_length,
                 "draft_only": True,
                 "media_rendered": False,
                 "content_history_mutated": False,

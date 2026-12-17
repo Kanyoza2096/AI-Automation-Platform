@@ -177,3 +177,31 @@ async def test_question_ending_draft_is_recorded_as_known_failed_not_outcome_unk
     assert result.status == "failed"
     assert result.source_metadata["validation_error"] == "content_draft_must_not_end_with_question"
     assert result.source_metadata["publish_invoked"] is False
+
+
+@pytest.mark.asyncio
+async def test_overlong_internal_rationale_is_bounded_without_discarding_valid_caption():
+    class VerboseRationaleGateway:
+        async def complete_async_structured(self, *_args, **_kwargs):
+            return type("Result", (), {
+                "ok": True,
+                "mode": type("Mode", (), {"value": "full"})(),
+                "data": {
+                    "caption": "Consistency is a set of guarantees, not one universal switch.",
+                    "rationale": (
+                        "This caption explains the selected Knowledge Base topic clearly "
+                        "and keeps its factual claims within the supplied source material. "
+                    ) * 12,
+                },
+            })()
+
+    adapter = TextOnlyContentDraftingMissionAdapter(gateway=VerboseRationaleGateway())
+    result = await adapter.invoke(_draft_context())
+
+    assert result.status == "completed"
+    assert result.summary == "Consistency is a set of guarantees, not one universal switch."
+    assert len(result.findings[0]) <= 500
+    assert result.findings[0].endswith("…")
+    assert result.source_metadata["rationale_truncated"] is True
+    assert result.source_metadata["rationale_original_length"] > 500
+    assert result.source_metadata["publish_invoked"] is False
