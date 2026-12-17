@@ -1601,10 +1601,9 @@ def create_app(director: Director, *, redis_client=None):
         if not isinstance(plan_row, Mapping) or not isinstance(plan_row.get("plan_payload"), Mapping):
             raise HTTPException(409, "Persisted mission plan is missing or invalid")
         plan = plan_row["plan_payload"]
-        from services.director.scheduled_mission_admission import _fingerprint
-        fingerprint_payload = dict(plan)
-        recorded_fingerprint = fingerprint_payload.pop("plan_fingerprint", None)
-        computed_fingerprint = _fingerprint(fingerprint_payload)
+        from services.director.scheduled_mission_admission import workspace_mission_plan_fingerprint
+        recorded_fingerprint = plan.get("plan_fingerprint")
+        computed_fingerprint = workspace_mission_plan_fingerprint(plan)
         if (plan_row.get("plan_id") != workspace_plan_id
             or plan_row.get("schema_version") != "kdo.director.workspace-mission-plan.v1"
             or plan.get("workspace_id") != workspace_id or plan.get("mission_id") != mission_id
