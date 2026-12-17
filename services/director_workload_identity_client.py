@@ -42,6 +42,33 @@ SESSION_SUPERVISOR_FAILED_EVENT = "director_workload_session_supervisor_failed"
 
 DIRECTOR_SERVICE_MODES = frozenset({"full", "core", "director"})
 
+# Persisted lifecycle states that prove a worker wave did not finish cleanly.
+# ``dispatching``/``running`` mean an adapter may have been invoked; a timeout
+# or lost acknowledgement is never proof that no side effect occurred.
+UNCERTAIN_WAVE_STATUSES = frozenset(
+    {"needs_reconciliation", "outcome_unknown", "unknown", "timeout"}
+)
+UNCERTAIN_AGENT_STATUSES = frozenset(
+    {"needs_reconciliation", "outcome_unknown", "unknown", "timeout", "dispatching", "running"}
+)
+# The handoff route returns ``queued_for_publication`` for a fresh enqueue and
+# the durable outbox status for an idempotent replay (``core/publish_outbox``
+# uses pending|processing|published|failed|dead|uncertain). Both shapes are
+# receipts; neither is provider confirmation.
+PUBLISH_HANDOFF_QUEUED_STATUSES = frozenset(
+    {"queued_for_publication", "pending", "processing", "published"}
+)
+PUBLISH_HANDOFF_HELD_STATUSES = frozenset(
+    {"held", "blocked", "failed", "dead", "uncertain"}
+)
+RECOGNIZED_PUBLISH_HANDOFF_STATUSES = (
+    PUBLISH_HANDOFF_QUEUED_STATUSES | PUBLISH_HANDOFF_HELD_STATUSES
+)
+# Advisory finalization closes a mission as ``partial``; an already terminal
+# mission replays its own terminal status. Both are confirmed finalization
+# receipts. Anything else is not.
+CONFIRMED_FINALIZATION_STATUSES = frozenset({"partial", "completed"})
+
 
 class DirectorWorkloadDispatchError(RuntimeError):
     """The Director could not authenticate or dispatch its bounded swarm work."""
@@ -86,6 +113,164 @@ def _normalize_mount_path(value: str | None) -> str:
     ):
         raise DirectorWorkloadDispatchError("director_workload_mount_path_invalid")
     return raw
+
+
+def _worker_wave_reconciliation(
+    *,
+    mission_id: str,
+    waves: Sequence[Any],
+    agent_records: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Derive a fail-closed reconciliation receipt from durable wave receipts.
+
+    Only identifiers and lifecycle states are copied. Objectives, provider
+    output and wave payloads never leave the Director API response, so the
+    receipt is safe to log and persist. A wave is unresolved when its own
+    status or any of its agent results is uncertain, and a persisted mission
+    agent is unresolved when its status is uncertain. An unresolved wave is
+    never converted into success and never automatically retried.
+    """
+    unresolved_agents: set[str] = set()
+    unresolved_waves: list[dict[str, Any]] = []
+    for wave in waves or ():
+        if not isinstance(wave, Mapping):
+            continue
+        wave_status = str(wave.get("status") or "").strip().lower() or "unknown"
+        agents: list[dict[str, str]] = []
+        for item in wave.get("results") or ():
+            if not isinstance(item, Mapping):
+                continue
+            agent_id = str(item.get("agent_id") or "").strip()
+            agent_status = str(item.get("status") or "").strip().lower() or "unknown"
+            if agent_id:
+                agents.append({"agent_id": agent_id, "status": agent_status})
+                if agent_status in UNCERTAIN_AGENT_STATUSES:
+                    unresolved_agents.add(agent_id)
+        if wave_status not in UNCERTAIN_WAVE_STATUSES and not any(
+            agent["status"] in UNCERTAIN_AGENT_STATUSES for agent in agents
+        ):
+            continue
+        unresolved_waves.append(
+            {
+                "wave_id": str(wave.get("wave_id") or "").strip(),
+                "status": wave_status,
+                "recovery": "outcome_unknown",
+                "operator_review_required": True,
+                "agents": agents,
+                "automatic_retry_permitted": False,
+            }
+        )
+    for agent_id, record in (agent_records or {}).items():
+        if not isinstance(record, Mapping):
+            continue
+        if str(record.get("status") or "").strip().lower() in UNCERTAIN_AGENT_STATUSES:
+            unresolved_agents.add(str(agent_id))
+    required = bool(unresolved_waves or unresolved_agents)
+    return {
+        "required": required,
+        "blocked_reason": (
+            "uncertain_worker_wave_requires_reconciliation" if required else None
+        ),
+        "unresolved_agent_ids": sorted(unresolved_agents),
+        "waves": unresolved_waves,
+        "operator_review_required": required,
+        "operator_action": {
+            "method": "POST",
+            "path": f"/missions/{mission_id}/orchestration/worker-waves/{{wave_id}}/reconcile",
+            "bulk_path": f"/missions/{mission_id}/orchestration/worker-waves/reconcile-stale",
+            "read_path": f"/missions/{mission_id}/orchestration/worker-waves",
+            "feature_flag": "KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED",
+            "required_role": "workspace_operator",
+            "documentation": "docs/DIRECTOR_WORKER_WAVE_RECONCILIATION.md",
+        },
+        "automatic_retry_permitted": False,
+        "external_actions_permitted": False,
+    }
+
+
+def _publish_handoff_receipt(
+    *,
+    requested: bool,
+    mission_id: str,
+    stop_reason: str,
+    finalization: Any,
+    finalization_confirmed: bool,
+    receipt: Any,
+    reconciliation: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return one explicit publish handoff receipt for every dispatch outcome.
+
+    ``None`` is never returned: an absent receipt is indistinguishable from a
+    lost receipt, so every state maps to a machine-readable status and reason.
+    Only an explicitly recognized handoff receipt can report a queued
+    publication, and external action authority stays false in all cases.
+    """
+    base = {
+        "mission_id": mission_id,
+        "mission_finalized": finalization is not None,
+        "external_actions_permitted": False,
+        "publication_started": False,
+        "publication_queued": False,
+        "provider_outcome_uncertain": False,
+        "reconciliation": dict(reconciliation),
+    }
+    if not requested:
+        return {
+            **base,
+            "status": "not_requested",
+            "reason": "publish_handoff_not_requested",
+        }
+    if finalization is None:
+        return {
+            **base,
+            "status": "blocked",
+            "reason": (
+                "mission_finalization_blocked_uncertain_worker_wave"
+                if stop_reason == "uncertain_worker_wave_requires_reconciliation"
+                else "mission_finalization_not_confirmed"
+            ),
+            "blocked_reason": stop_reason,
+        }
+    if not finalization_confirmed:
+        return {
+            **base,
+            "status": "blocked",
+            "reason": "mission_finalization_receipt_invalid",
+            "blocked_reason": "mission_finalization_receipt_invalid",
+        }
+    if not isinstance(receipt, Mapping):
+        return {
+            **base,
+            "status": "invalid",
+            "reason": "publish_handoff_receipt_missing",
+            "blocked_reason": "publish_handoff_receipt_missing",
+        }
+    status = str(receipt.get("status") or "").strip().lower()
+    if status not in RECOGNIZED_PUBLISH_HANDOFF_STATUSES:
+        return {
+            **base,
+            "status": "invalid",
+            "reason": "publish_handoff_receipt_unrecognized",
+            "blocked_reason": "publish_handoff_receipt_unrecognized",
+        }
+    result = {**dict(receipt), **base}
+    result["status"] = status
+    result["publication_queued"] = status in PUBLISH_HANDOFF_QUEUED_STATUSES
+    result["provider_outcome_uncertain"] = status == "uncertain"
+    result["publication_started"] = status in (
+        PUBLISH_HANDOFF_QUEUED_STATUSES | {"uncertain"}
+    )
+    if receipt.get("reason"):
+        result["reason"] = str(receipt["reason"])
+    elif status == "queued_for_publication":
+        result["reason"] = "none"
+    elif status == "uncertain":
+        result["reason"] = "publish_outbox_outcome_uncertain"
+    elif status in {"failed", "dead"}:
+        result["reason"] = "publish_outbox_failed"
+    else:
+        result["reason"] = status
+    return result
 
 
 class DirectorWorkloadClient:
@@ -278,6 +463,7 @@ class DirectorWorkloadClient:
                         "Manual trigger receipt storage is unavailable": "manual_trigger_receipt_store_unavailable",
                         "Manual trigger receipt verification failed": "manual_trigger_receipt_verification_failed",
                         "Durable manual trigger receipt does not match this mission": "manual_trigger_receipt_mismatch",
+                        "Manual trigger request is proposal-only and does not request publication": "manual_publication_intent_not_requested",
                         "Only authenticated manual or due scheduled missions can publish": "trigger_source_not_publishable",
                         "A canonical mission task is missing": "canonical_mission_task_missing",
                         "Internet research tasks are not permitted in the autonomous publishing path": "internet_research_forbidden",
@@ -664,6 +850,13 @@ class DirectorWorkloadClient:
         Director API. Only newly registered agent IDs are dispatched; an agent
         that was already attempted (including an uncertain outcome) is never
         submitted to a second worker wave by this client.
+
+        Durable reconciliation is a precondition, not a retry: a persisted
+        uncertain agent blocks any new wave, advisory finalization and publish
+        handoff, and is reported through ``reconciliation`` plus an explicit
+        ``publish_handoff`` receipt. This client never invokes the operator
+        reconciliation route, never marks a task verified and never publishes
+        without a confirmed finalization and a recognized handoff receipt.
         """
         mission = str(mission_id or "").strip()
         tasks = [str(item).strip() for item in task_ids if str(item).strip()]
@@ -728,6 +921,7 @@ class DirectorWorkloadClient:
         waves: list[dict[str, Any]] = []
         dispatched_agent_ids: set[str] = set()
         stop_reason = "follow_up_limit_reached"
+        blocked_task_ids: list[str] = []
 
         # Initial roster plus at most two model-led follow-up assessments.
         # The Director endpoint enforces the mission's persisted specialist
@@ -754,6 +948,25 @@ class DirectorWorkloadClient:
                 ):
                     completed_task_ids.add(task_id)
 
+            # Reconcile from durable state before any new wave, retry or
+            # finalization. A previously dispatched agent whose persisted
+            # status is uncertain may already have invoked an adapter; it is
+            # never resubmitted and it blocks finalization/publishing until an
+            # operator reconciles the wave.
+            persisted_uncertain_agents = sorted(
+                str(agent_id)
+                for agent_id, record in agent_records.items()
+                if isinstance(record, Mapping)
+                and str(record.get("status") or "").strip().lower()
+                in UNCERTAIN_AGENT_STATUSES
+            )
+            if persisted_uncertain_agents:
+                stop_reason = "uncertain_worker_wave_requires_reconciliation"
+                blocked_task_ids = [
+                    task for task in ordered_tasks if task not in completed_task_ids
+                ]
+                break
+
             reported_agents = [
                 str(item).strip()
                 for item in (assessment.get("spawned_agents") or [])
@@ -768,6 +981,10 @@ class DirectorWorkloadClient:
                     task for task in ordered_tasks if task not in completed_task_ids
                 ]
                 if round_index == 0 and incomplete_tasks:
+                    blocked_reason = "director_workload_assessment_spawned_no_specialists"
+                    blocked_reconciliation = _worker_wave_reconciliation(
+                        mission_id=mission, waves=waves, agent_records=agent_records,
+                    )
                     return {
                         "mission_id": mission,
                         "assessment": assessments[0],
@@ -775,8 +992,19 @@ class DirectorWorkloadClient:
                         "follow_up_rounds": 0,
                         "worker_waves": [],
                         "status": "blocked_no_active_specialist",
-                        "stop_reason": "director_workload_assessment_spawned_no_specialists",
+                        "stop_reason": blocked_reason,
+                        "blocked_reason": blocked_reason,
                         "blocked_task_ids": incomplete_tasks,
+                        "reconciliation": blocked_reconciliation,
+                        "publish_handoff": _publish_handoff_receipt(
+                            requested=publish_handoff,
+                            mission_id=mission,
+                            stop_reason=blocked_reason,
+                            finalization=None,
+                            finalization_confirmed=False,
+                            receipt=None,
+                            reconciliation=blocked_reconciliation,
+                        ),
                         "external_actions_permitted": False,
                         "canonical_task_state_changed": False,
                     }
@@ -802,6 +1030,10 @@ class DirectorWorkloadClient:
                 and task_id not in completed_task_ids
             ]
             if round_index == 0 and incomplete_tasks_without_specialists:
+                blocked_reason = "director_workload_task_without_active_specialist"
+                blocked_reconciliation = _worker_wave_reconciliation(
+                    mission_id=mission, waves=waves, agent_records=agent_records,
+                )
                 return {
                     "mission_id": mission,
                     "assessment": assessments[0],
@@ -809,8 +1041,19 @@ class DirectorWorkloadClient:
                     "follow_up_rounds": 0,
                     "worker_waves": [],
                     "status": "blocked_no_active_specialist",
-                    "stop_reason": "director_workload_task_without_active_specialist",
+                    "stop_reason": blocked_reason,
+                    "blocked_reason": blocked_reason,
                     "blocked_task_ids": incomplete_tasks_without_specialists,
+                    "reconciliation": blocked_reconciliation,
+                    "publish_handoff": _publish_handoff_receipt(
+                        requested=publish_handoff,
+                        mission_id=mission,
+                        stop_reason=blocked_reason,
+                        finalization=None,
+                        finalization_confirmed=False,
+                        receipt=None,
+                        reconciliation=blocked_reconciliation,
+                    ),
                     "external_actions_permitted": False,
                     "canonical_task_state_changed": False,
                 }
@@ -841,10 +1084,11 @@ class DirectorWorkloadClient:
 
             round_waves = waves[round_wave_start:]
             uncertain_wave = any(
-                str(wave.get("status") or "").lower() in {"needs_reconciliation", "outcome_unknown", "unknown"}
+                str(wave.get("status") or "").strip().lower() in UNCERTAIN_WAVE_STATUSES
                 or any(
                     isinstance(item, Mapping)
-                    and str(item.get("status") or "").lower() in {"outcome_unknown", "timeout"}
+                    and str(item.get("status") or "").strip().lower()
+                    in UNCERTAIN_AGENT_STATUSES
                     for item in (wave.get("results") or [])
                 )
                 for wave in round_waves
@@ -852,6 +1096,9 @@ class DirectorWorkloadClient:
             )
             if uncertain_wave:
                 stop_reason = "uncertain_worker_wave_requires_reconciliation"
+                blocked_task_ids = [
+                    task for task in ordered_tasks if task not in completed_task_ids
+                ]
                 break
 
             if round_index >= self.MAX_FOLLOW_UP_ASSESSMENTS:
@@ -872,20 +1119,54 @@ class DirectorWorkloadClient:
             )
             assessments.append(assessment)
 
+        reconciliation = _worker_wave_reconciliation(
+            mission_id=mission,
+            waves=waves,
+            agent_records=assessment.get("agents") if isinstance(assessment, Mapping) else None,
+        )
+        if reconciliation["required"]:
+            stop_reason = "uncertain_worker_wave_requires_reconciliation"
+
         finalization = None
-        if stop_reason != "uncertain_worker_wave_requires_reconciliation":
+        finalization_confirmed = False
+        if not reconciliation["required"]:
             # Close only after all bounded Director follow-up assessments.
             # This records an advisory partial outcome; it never approves tasks.
             finalization = self._authorized_post(
                 self._endpoint(f"/missions/{mission}/orchestration/advisory/finalize"),
                 {},
             )
+            # A publish handoff requires an explicitly confirmed advisory
+            # finalization receipt. Anything else stays blocked.
+            finalization_confirmed = (
+                isinstance(finalization, Mapping)
+                and str(finalization.get("status") or "").strip().lower()
+                in CONFIRMED_FINALIZATION_STATUSES
+                and finalization.get("publishing_authority_granted", False) is False
+                and finalization.get("external_actions_permitted", False) is False
+            )
 
-        publish_handoff_receipt = None
-        if finalization is not None and publish_handoff:
-            publish_handoff_receipt = self.handoff_publish(
+        handoff_result = None
+        if publish_handoff and finalization_confirmed:
+            handoff_result = self.handoff_publish(
                 mission_id=mission, correlation_id=correlation,
             )
+        publish_handoff_receipt = _publish_handoff_receipt(
+            requested=publish_handoff,
+            mission_id=mission,
+            stop_reason=stop_reason,
+            finalization=finalization,
+            finalization_confirmed=finalization_confirmed,
+            receipt=handoff_result,
+            reconciliation=reconciliation,
+        )
+
+        if stop_reason == "uncertain_worker_wave_requires_reconciliation":
+            dispatch_status = "reconciliation_required"
+        elif waves:
+            dispatch_status = "dispatched"
+        else:
+            dispatch_status = "already_completed"
 
         return {
             "mission_id": mission,
@@ -893,8 +1174,11 @@ class DirectorWorkloadClient:
             "follow_up_assessments": assessments[1:],
             "follow_up_rounds": len(assessments) - 1,
             "worker_waves": waves,
-            "status": "dispatched" if waves else "already_completed",
+            "status": dispatch_status,
             "stop_reason": stop_reason,
+            "blocked_reason": reconciliation["blocked_reason"],
+            "blocked_task_ids": blocked_task_ids,
+            "reconciliation": reconciliation,
             "mission_finalization": finalization,
             "publish_handoff": publish_handoff_receipt,
             "external_actions_permitted": False,
