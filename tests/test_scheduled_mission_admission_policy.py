@@ -8,6 +8,7 @@ from services.director.scheduled_mission_admission import (
     evaluate_scheduled_mission_admission,
     validate_workspace_admission_policy,
     workspace_mission_plan_fingerprint,
+    manual_publication_intent_requested,
 )
 
 
@@ -142,6 +143,16 @@ def test_plan_conversion_requires_auto_admission_and_is_deterministic():
     assert first["execution_started"] is False
     assert first["agents_spawned"] is False
     assert first["external_actions_authorized"] is False
+
+
+def test_manual_publication_requires_explicit_durable_intent():
+    proposal_only = {
+        "expected_outcome": "A reviewable content proposal with supporting evidence. "
+        "No post is published by this request."
+    }
+    assert manual_publication_intent_requested(proposal_only) is False
+    assert manual_publication_intent_requested({"publication_intent": "true"}) is False
+    assert manual_publication_intent_requested({"publication_intent": True}) is True
 
 
 def test_workspace_plan_fingerprint_survives_database_appended_canonical_task_ids():
