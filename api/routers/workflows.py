@@ -268,7 +268,7 @@ async def workflow_trigger(
                 brand_id=brand_id,
                 platform=platform,
                 objective=objective or (
-                    "Create a fresh, evidence-grounded content proposal for this brand. "
+                    "Create a fresh, evidence-grounded Facebook post for this brand. "
                     "Use the approved brand voice and audience context."
                 ),
                 expected_outcome=(
