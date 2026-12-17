@@ -405,6 +405,11 @@ def build_workspace_mission_plan(
     return plan
 
 
+def manual_publication_intent_requested(payload: Mapping[str, Any]) -> bool:
+    """Require an explicit, durable intent before a manual content request can publish."""
+    return isinstance(payload, Mapping) and payload.get("publication_intent") is True
+
+
 def workspace_mission_plan_fingerprint(plan: Mapping[str, Any]) -> str:
     """Fingerprint the immutable plan envelope, excluding database-derived task IDs.
 
@@ -424,6 +429,7 @@ __all__ = [
     "MissionAdmissionPolicyError",
     "SCHEMA_VERSION",
     "build_workspace_mission_plan",
+    "manual_publication_intent_requested",
     "workspace_mission_plan_fingerprint",
     "evaluate_scheduled_mission_admission",
     "validate_workspace_admission_policy",
