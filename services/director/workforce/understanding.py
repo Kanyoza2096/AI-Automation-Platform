@@ -253,6 +253,22 @@ class MissionUnderstanding:
             constraints=constraints,
             requested_requirements=requested_requirements,
         )
+        registered_capabilities = {
+            item.capability for item in descriptors if item.registered
+        }
+        if any(
+            item.capability not in registered_capabilities
+            for item in profile.requirements
+        ):
+            profile = replace(
+                profile,
+                reason_codes=tuple(
+                    dict.fromkeys(
+                        profile.reason_codes + ("capability_requirement_unregistered",)
+                    )
+                ),
+            )
+
         if self.inference is None:
             if self._needs_inference(profile):
                 # Make the fail-closed configuration state explicit to the
@@ -421,6 +437,7 @@ class MissionUnderstanding:
         unresolved = {
             "mission_capability_requirements_unresolved",
             "task_capability_metadata_incomplete",
+            "capability_requirement_unregistered",
         }
         return any(code in unresolved for code in profile.reason_codes)
 
