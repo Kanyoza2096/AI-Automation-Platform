@@ -903,6 +903,7 @@ def _mount_routes(app: FastAPI) -> None:
         ("Production Route/Event Wiring", "routes.runtime_wiring_routes", "router"),
         ("Legacy Runtime Authority Fence", "routes.legacy_runtime_fencing_routes", "router"),
         ("Command Center Read Model", "routes.command_center_routes", "router"),
+        ("Workspace Inspection (read-only)", "routes.inspection_routes", "router"),
         ("Operational Attention", "routes.operational_attention_routes", "router"),
         ("Failure Recovery", "routes.failure_recovery_routes", "router"),
         ("Connector Fabric", "routes.connector_fabric_routes", "router"),

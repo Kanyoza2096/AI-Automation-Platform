@@ -20,6 +20,13 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from core.inspection_context import (
+    INSPECTION_STAGE,
+    InspectionRequestContext,
+    clear_inspection_context,
+    is_inspection_request,
+    set_inspection_context,
+)
 from core.request_context import (
     bind_from_auth_identity,
     clear_request_context,
@@ -325,11 +332,30 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             # Phase 37.14 — lifecycle truth: an authenticated workspace must
             # have a started organism runtime before downstream health/status
             # routes report its state.  Creation alone is not "alive".
+            #
+            # Stage 1 inspection exception: only dedicated GET inspection
+            # requests skip this start. Authentication, identity binding,
+            # workspace validation, RequestContext creation and tenant
+            # isolation above are unchanged. The skip is recorded explicitly
+            # so it cannot be confused with an alive or failed runtime.
             try:
                 if identity.is_species and bound_ws == "platform":
                     # Platform operators do not own a tenant organism. A tenant
                     # organism starts only after an explicit, DB-validated selector.
                     request.state.organism_lifecycle = "PLATFORM"
+                elif is_inspection_request(request):
+                    request.state.organism_lifecycle = "INSPECTION_SKIPPED"
+                    request.state.inspection_request = True
+                    set_inspection_context(
+                        InspectionRequestContext(
+                            path=request.url.path,
+                            method=request.method,
+                            workspace_id=bound_ws,
+                            principal_id=str(ctx.principal_id),
+                            correlation_id=correlation_id,
+                            stage=INSPECTION_STAGE,
+                        )
+                    )
                 else:
                     from core.organism import organism_registry
                     await organism_registry.ensure_started(bound_ws)
@@ -348,6 +374,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             try:
                 response = await call_next(request)
             finally:
+                clear_inspection_context()
                 clear_request_context()
                 clear_workspace_context()
 
@@ -357,6 +384,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 
         except Exception as exc:
             logger.exception("RequestContext middleware failure")
+            clear_inspection_context()
             clear_request_context()
             clear_workspace_context()
             return JSONResponse(
