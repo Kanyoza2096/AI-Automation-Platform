@@ -674,6 +674,14 @@ class WorkforceDesign:
             "design_id": self.design_id,
             "mission_id": self.profile.mission_id,
             "required_capabilities": list(self.profile.required_capabilities),
+            # Preserve the full advisory understanding envelope so operators can
+            # distinguish deterministic fallback, model inference, and unresolved
+            # or rejected capability proposals without inspecting internal logs.
+            "understanding": self.profile.to_operator_view(),
+            "capability_requirements": [
+                item.to_operator_view() for item in self.profile.requirements
+            ],
+            "evidence_refs": list(self.profile.evidence_refs),
             "role_count": len(self.roles),
             "deferred_role_count": len(self.deferred_roles),
             "roles": [item.to_operator_view() for item in self.roles],
