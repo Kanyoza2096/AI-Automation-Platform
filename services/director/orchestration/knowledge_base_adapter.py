@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Iterable
@@ -17,6 +18,8 @@ from repositories.knowledge_repository import KnowledgeRepository
 from services.knowledge_base import KnowledgeBase
 
 from .contracts import EngineContribution, MissionTaskContext
+
+logger = logging.getLogger(__name__)
 
 
 def _is_new_nature_brand(brand: Any) -> bool:
@@ -243,7 +246,6 @@ class BrandKnowledgeBaseMissionAdapter:
                     brand_id=brand_id,
                 )
             except Exception as exc:
-                logger = __import__("logging").getLogger(__name__)
                 logger.warning(
                     "director_kb_approval_lookup_unavailable error_class=%s",
                     type(exc).__name__,
