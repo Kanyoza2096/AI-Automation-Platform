@@ -220,6 +220,8 @@ def build_manual_mission_request(
     brand = str(brand_id or "").strip()
     target_platform = str(platform or "").strip().lower()
     nonce = str(request_nonce or "").strip()
+    if not isinstance(publication_intent, bool):
+        raise ValueError("manual_mission_publication_intent_invalid")
     if not workspace or workspace.lower() in _INVALID_WORKSPACE_IDS:
         raise ValueError("manual_mission_workspace_required")
     if not brand or len(brand) > 128 or len(workspace) > 128:
@@ -240,7 +242,7 @@ def build_manual_mission_request(
         "idempotency_key": f"manual-content:{request_id}",
         "correlation_id": correlation_id,
         "trigger_source": "manual",
-        "publication_intent": bool(publication_intent),
+        "publication_intent": publication_intent,
         "platform": target_platform,
         "objective": str(objective or "").strip()[:4000],
         "expected_outcome": str(expected_outcome or "").strip()[:4000],
