@@ -213,6 +213,7 @@ def validate_scheduled_mission_request(request: Mapping[str, Any]) -> dict[str, 
 def build_manual_mission_request(
     *, workspace_id: str, brand_id: str, platform: str,
     objective: str, expected_outcome: str, request_nonce: str,
+    publication_intent: bool = False,
 ) -> dict[str, Any]:
     """Build a unique manual Director intake envelope; no publishing job is created."""
     workspace = str(workspace_id or "").strip()
@@ -239,6 +240,7 @@ def build_manual_mission_request(
         "idempotency_key": f"manual-content:{request_id}",
         "correlation_id": correlation_id,
         "trigger_source": "manual",
+        "publication_intent": bool(publication_intent),
         "platform": target_platform,
         "objective": str(objective or "").strip()[:4000],
         "expected_outcome": str(expected_outcome or "").strip()[:4000],
@@ -272,6 +274,8 @@ def validate_manual_mission_request(request: Mapping[str, Any]) -> dict[str, Any
         raise ValueError("manual_mission_workspace_invalid")
     if len(value["brand_id"]) > 128 or len(value["platform"]) > 40:
         raise ValueError("manual_mission_identity_too_long")
+    if not isinstance(value.get("publication_intent"), bool):
+        raise ValueError("manual_mission_publication_intent_invalid")
     try:
         request_uuid = uuid.UUID(value["request_id"])
         correlation_uuid = uuid.UUID(value["correlation_id"])
