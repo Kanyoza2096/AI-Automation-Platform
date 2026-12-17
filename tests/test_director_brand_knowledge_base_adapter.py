@@ -66,7 +66,10 @@ class _Query:
 
 
 class _Supabase:
-    def __init__(self, *, case_status="approved", include_promotion=True):
+    def __init__(
+        self, *, case_status="approved", include_promotion=True,
+        include_revocation=False,
+    ):
         self.brand_query = _Query([{
             "id": "brand-a",
             "workspace_id": "workspace-a",
@@ -87,8 +90,9 @@ class _Supabase:
             "reviewed_by": "human-reviewer-1",
             "reviewed_at": "2026-12-01T10:00:00+00:00",
         }])
-        self.promotion_query = _Query(
-            [{
+        promotion_events = []
+        if include_promotion:
+            promotion_events.append({
                 "case_id": "case-1",
                 "knowledge_entry_id": "kb-entry-1",
                 "workspace_id": "workspace-a",
@@ -97,8 +101,19 @@ class _Supabase:
                 "content_sha256": "b74f212e36a1852eef2d3a0b2a6d43ddba647c3893aa7814c2cd36b22126bb67",
                 "source_id": "source-1",
                 "source_url": "https://example.com/manual",
-            }] if include_promotion else []
-        )
+            })
+        if include_revocation:
+            promotion_events.append({
+                "case_id": "case-1",
+                "knowledge_entry_id": "kb-entry-1",
+                "workspace_id": "workspace-a",
+                "brand_id": "brand-a",
+                "event_type": "revoked",
+                "content_sha256": "b74f212e36a1852eef2d3a0b2a6d43ddba647c3893aa7814c2cd36b22126bb67",
+                "source_id": "source-1",
+                "source_url": "https://example.com/manual",
+            })
+        self.promotion_query = _Query(promotion_events)
 
     def table(self, name):
         if name == "brands":
@@ -193,18 +208,20 @@ async def test_adapter_returns_only_exact_brand_workspace_knowledge_material(mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case_status,include_promotion",
+    "case_status,include_promotion,include_revocation",
     [
-        ("quarantined", True),
-        ("approved", False),
+        ("quarantined", True, False),
+        ("approved", False, False),
+        ("approved", True, True),
     ],
 )
-async def test_adapter_rejects_quarantined_or_unpromoted_knowledge(
-    monkeypatch, case_status, include_promotion
+async def test_adapter_rejects_quarantined_unpromoted_or_revoked_knowledge(
+    monkeypatch, case_status, include_promotion, include_revocation
 ):
     client = _Supabase(
         case_status=case_status,
         include_promotion=include_promotion,
+        include_revocation=include_revocation,
     )
     entry = SimpleNamespace(
         id="kb-entry-1",
