@@ -41,7 +41,7 @@ class TextOnlyContentDraftingMissionAdapter:
     scope_type = "workspace"
     capabilities = frozenset({"content.draft_text"})
     max_concurrency = 2
-    timeout_seconds = 90.0
+    timeout_seconds = 135.0
 
     def __init__(self, gateway: Any = None) -> None:
         self._gateway = gateway
@@ -153,7 +153,7 @@ class TextOnlyContentDraftingMissionAdapter:
             temperature=0.65,
             max_tokens=1000,
             required_keys=["caption", "rationale"],
-            caller="director",
+            caller="content_drafting",
         )
         mode_value = getattr(getattr(result, "mode", None), "value", getattr(result, "mode", "unavailable"))
         mode = str(mode_value or "unavailable").lower()
