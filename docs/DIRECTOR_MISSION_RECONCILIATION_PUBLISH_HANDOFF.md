@@ -147,6 +147,7 @@ completion (including a successful fallback) is not verification.
 
 ## Residual blockers
 
+- The live `automation_jobs_status_check` constraint still omits `DELEGATED`, even though the backend model supports it. Apply `migrations/231_automation_job_director_delegation_state.sql` before the next scheduled slot; otherwise the source job remains `CREATED`, is archived, and cannot satisfy the publish-handoff provenance check.
 - The production database has migration 192's base reconciliation function,
   but migration 194's audited reconciliation function is absent. The
   KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED feature flag is also not set.
