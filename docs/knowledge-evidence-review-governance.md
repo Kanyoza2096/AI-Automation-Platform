@@ -329,3 +329,18 @@ for controlled backend execution.
 A separate human-workspace-admin endpoint, `POST /api/v1/admin/knowledge/lightweight-review/apply`, persists the deterministic report under each selected entry's `metadata.kdo_lightweight_review`. It derives workspace scope only from the authenticated administrator context, uses bounded batches, and reports attempted, confirmed, and failed writes. Existing metadata keys are preserved.
 
 This is an operational record of deterministic integrity/provenance checks only. It does **not** set `metadata.verified`, approve an entry, create a review case, promote evidence, or authorize publishing. A successful write count must not be represented as a verified-entry count. The read-only `/lightweight-review` endpoint remains available separately.
+
+
+## Director content-mission retrieval gate (2026-12-17)
+
+Director brand-content missions use the workspace/brand-scoped Knowledge Base only. A knowledge row is eligible to supply a topic or draft material only when all of the following hold:
+
+- its exact current content hash matches an `approved` evidence review case for the same workspace and brand;
+- the review has a recorded reviewer identity and timestamp, a non-placeholder source ID, and an allowlisted trust class;
+- the entry's promoted metadata binds the exact review-case ID, content hash, source ID, and HTTPS source URL;
+- the append-only promotion ledger contains a matching `promoted` event for that same case, entry, workspace, brand, content hash, source ID, and URL; and
+- no matching `revoked` promotion event exists.
+
+A missing, unavailable, incomplete, or over-limit review/promotion lookup is a hold, not permission to use the KB index as a fallback. Pending, quarantined, rejected, superseded, stale, unpromoted, or revoked knowledge must not be used for Director content drafting. The adapter does not fetch external research or infer trust from a URL, topic, source label, or model output.
+
+This gate does not approve or promote knowledge, create review evidence, verify a draft, or grant publishing authority. The isolated Native KDO Verification Engine and its content-task evidence-source/reviewer integration remain separate requirements; system-testing evidence is not interchangeable with content/knowledge evidence. Publishing remains blocked until independent task verification and the existing governed Action Kernel / KCPG / outbox path have their own valid evidence and authorization receipts.
