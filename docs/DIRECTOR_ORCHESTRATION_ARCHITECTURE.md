@@ -160,6 +160,12 @@ Keep these transitions separate:
 
 Collaboration is advisory and grants no execution authority. Publishing, financial operations, destructive database changes, credential changes, and other consequential actions must continue through existing authorization and Action Kernel controls. No silent authority escalation through engine collaboration.
 
+### 3.9 Adaptive workforce intelligence
+
+The Director now derives a mission capability profile, discovers registered and policy-eligible capabilities, reports explicit gaps, composes temporary advisory specialist roles from existing capabilities, validates them before spawn, replans within a bounded allowance, and assesses completion only from evidence-backed outcomes. The design layer is separate from mission admission and execution authority; spawning is delegated to the existing mission runtime and remains subject to workspace policy, human-operator checks, budgets and stop conditions.
+
+See [DIRECTOR_ADAPTIVE_WORKFORCE.md](DIRECTOR_ADAPTIVE_WORKFORCE.md) for the capability model, role manifest, validation matrix, status/reason codes, tests and staged activation gates.
+
 ## 4. Mission Control acceptance criteria
 
 The upgraded Director Mission Control must show:

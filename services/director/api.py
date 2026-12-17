@@ -214,6 +214,46 @@ class MissionSwarmAssessBody(BaseModel):
     complexity_score: Optional[float] = Field(default=None, ge=0, le=1)
 
 
+class MissionWorkforceRequirementBody(BaseModel):
+    capability: str = Field(..., min_length=2, max_length=128, pattern=r"^[a-z][a-z0-9_.:-]{1,127}$")
+    necessity: str = Field(default="required", pattern=r"^(required|optional)$")
+    rationale: str = Field(..., min_length=1, max_length=1000)
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=24)
+    task_ids: list[str] = Field(default_factory=list, max_length=24)
+    requested_tools: list[str] = Field(default_factory=list, max_length=24)
+    risk_class: str = Field(default="LOW", pattern=r"^(LOW|MEDIUM|HIGH|CRITICAL)$")
+    side_effect_class: str = Field(default="advisory_only", pattern=r"^(advisory_only|internal_write|external_action)$")
+
+
+class MissionWorkforceBody(BaseModel):
+    task_ids: list[str] = Field(default_factory=list, max_length=12)
+    objective: str = Field(default="", max_length=4000)
+    success_criteria: list[str] = Field(default_factory=list, max_length=24)
+    constraints: list[str] = Field(default_factory=list, max_length=24)
+    requested_requirements: list[MissionWorkforceRequirementBody] = Field(default_factory=list, max_length=24)
+    complexity_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    max_replans: int = Field(default=1, ge=0, le=3)
+    replans_used: int = Field(default=0, ge=0, le=3)
+
+
+class MissionWorkforceSpawnBody(MissionWorkforceBody):
+    idempotency_prefix: str = Field(..., min_length=8, max_length=31)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionWorkforceReplanBody(MissionWorkforceBody):
+    new_requirements: list[MissionWorkforceRequirementBody] = Field(default_factory=list, max_length=12)
+    reason: str = Field(default="evidence_gap", min_length=1, max_length=500)
+    severity: str = Field(default="medium", pattern=r"^(low|medium|high|critical)$")
+    observed_deviation: str = Field(
+        default="A required capability has no completed evidence.",
+        min_length=1,
+        max_length=2000,
+    )
+    evidence_refs: list[str] = Field(default_factory=list, max_length=32)
+
+
 class MissionAgentExecuteBody(BaseModel):
     # Retained as optional compatibility fields; the route derives execution
     # context from the canonical workspace/mission-scoped task and ignores them.
@@ -3581,6 +3621,232 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             log.warning("Director swarm assessment/registration failed: %s", type(exc).__name__)
             raise HTTPException(503, "Director swarm assessment could not be confirmed") from exc
+
+    def _workforce_design_kwargs(body: MissionWorkforceBody) -> dict:
+        return {
+            "task_ids": body.task_ids or None,
+            "objective": body.objective,
+            "success_criteria": body.success_criteria,
+            "constraints": body.constraints,
+            "requested_requirements": [
+                item.model_dump(exclude_none=True) for item in body.requested_requirements
+            ],
+            "max_replans": body.max_replans,
+            "replans_used": body.replans_used,
+        }
+
+    def _workforce_planning_kwargs(body: MissionWorkforceBody) -> dict:
+        return {
+            **_workforce_design_kwargs(body),
+            "complexity_score": body.complexity_score,
+        }
+
+    def _workforce_service():
+        from .workforce import (
+            ModelCapabilityInference,
+            WorkforceRuntimeService,
+            model_inference_enabled,
+            model_inference_workspaces,
+        )
+
+        inference = getattr(app.state, "director_workforce_capability_inference", None)
+        if inference is None and model_inference_enabled():
+            inference = ModelCapabilityInference(
+                allowed_workspaces=model_inference_workspaces()
+            )
+        return WorkforceRuntimeService(_get_mission_runtime(), inference=inference)
+
+    @app.post("/missions/{mission_id}/orchestration/workforce/design")
+    async def design_mission_workforce(
+        mission_id: str,
+        body: MissionWorkforceBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Design a capability-derived workforce without spawning agents."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request)
+        from .workforce import WorkforceContractError, WorkforceRuntimeError
+
+        try:
+            result = await _workforce_service().design(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                identity_verified=True,
+                **_workforce_design_kwargs(body),
+            )
+            return {"accepted": True, "mission_id": mission_id, **result.to_operator_view()}
+        except WorkforceContractError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except WorkforceRuntimeError as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director workforce design failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission workforce design is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/workforce/preview")
+    async def preview_mission_workforce(
+        mission_id: str,
+        body: MissionWorkforceBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Preview the bounded runtime roster for an adaptive workforce design."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request)
+        from .workforce import WorkforceContractError, WorkforceRuntimeError
+
+        try:
+            result = await _workforce_service().preview(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                identity_verified=True,
+                **_workforce_planning_kwargs(body),
+            )
+            return {"accepted": True, "mission_id": mission_id, **result.to_operator_view()}
+        except WorkforceContractError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except WorkforceRuntimeError as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director workforce preview failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission workforce preview is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/workforce/spawn")
+    async def spawn_mission_workforce(
+        mission_id: str,
+        body: MissionWorkforceSpawnBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Validate and register an adaptive advisory workforce under the runtime."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_operator(request, workspace_id)
+        from .workforce import (
+            WorkforceAdmissionDenied,
+            WorkforceContractError,
+            WorkforceRuntimeError,
+        )
+
+        try:
+            result = await _workforce_service().spawn(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                identity_verified=True,
+                idempotency_prefix=body.idempotency_prefix,
+                correlation_id=body.correlation_id,
+                director_id=actor_id,
+                **_workforce_planning_kwargs(body),
+            )
+            return {"accepted": True, "mission_id": mission_id, **result.to_operator_view()}
+        except WorkforceAdmissionDenied as exc:
+            raise HTTPException(
+                403,
+                {
+                    "reason": exc.reason,
+                    "validation": exc.validation.to_operator_view() if exc.validation else None,
+                },
+            ) from exc
+        except WorkforceContractError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except WorkforceRuntimeError as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director workforce spawn failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission workforce registration could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/workforce/completion")
+    async def assess_mission_workforce_completion(
+        mission_id: str,
+        body: MissionWorkforceBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Assess evidence-backed capability completion; never completes the mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request)
+        from .workforce import WorkforceContractError, WorkforceRuntimeError
+
+        try:
+            result = await _workforce_service().assess_completion(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                identity_verified=True,
+                **_workforce_design_kwargs(body),
+            )
+            return {"accepted": True, "mission_id": mission_id, **result.to_operator_view()}
+        except WorkforceContractError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except WorkforceRuntimeError as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director workforce completion failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission workforce completion is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/workforce/replan")
+    async def replan_mission_workforce(
+        mission_id: str,
+        body: MissionWorkforceReplanBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a bounded replan decision; this endpoint never spawns agents."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request)
+        from .workforce import WorkforceContractError, WorkforceRuntimeError
+
+        try:
+            result = await _workforce_service().replan(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                identity_verified=True,
+                new_requirements=[
+                    item.model_dump(exclude_none=True) for item in body.new_requirements
+                ],
+                reason=body.reason,
+                severity=body.severity,
+                observed_deviation=body.observed_deviation,
+                evidence_refs=body.evidence_refs,
+                **_workforce_design_kwargs(body),
+            )
+            return {"accepted": True, "mission_id": mission_id, **result.to_operator_view()}
+        except WorkforceContractError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except WorkforceRuntimeError as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director workforce replan failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission workforce replan is temporarily unavailable") from exc
 
     @app.post("/missions/{mission_id}/orchestration/worker-wave")
     async def run_mission_worker_wave(
