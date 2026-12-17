@@ -110,8 +110,9 @@ missing/invalid handoff receipt is logged as `status=invalid` with
    operator/admin/owner:
    - `POST /missions/{mission_id}/orchestration/worker-waves/{wave_id}/reconcile`
    - `POST /missions/{mission_id}/orchestration/worker-waves/reconcile-stale`
-   - Requires `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED` and migrations
-     192/194. These routes never retry an adapter, cancel a provider call,
+   - Requires `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED` and migration
+     194's audited RPC (migration 192's base function is already present in
+     production). These routes never retry an adapter, cancel a provider call,
      approve a task or publish.
 4. Only after the wave is terminal can a later scheduled dispatch of the same
    mission finalize and request the governed publish handoff. The handoff
