@@ -253,7 +253,22 @@ class MissionUnderstanding:
             constraints=constraints,
             requested_requirements=requested_requirements,
         )
-        if self.inference is None or not self._needs_inference(profile):
+        if self.inference is None:
+            if self._needs_inference(profile):
+                # Make the fail-closed configuration state explicit to the
+                # operator. An empty deterministic profile must never look
+                # like a successful workforce match.
+                profile = replace(
+                    profile,
+                    inference_provider="deterministic_fallback",
+                    reason_codes=tuple(
+                        dict.fromkeys(
+                            profile.reason_codes + ("capability_inference_not_configured",)
+                        )
+                    ),
+                )
+            return self._apply_publishing_guard(profile)
+        if not self._needs_inference(profile):
             return self._apply_publishing_guard(profile)
         if not descriptors:
             return self._apply_publishing_guard(
