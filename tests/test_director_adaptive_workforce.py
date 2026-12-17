@@ -618,3 +618,24 @@ def test_catalogue_reports_registration_and_policy_as_distinct_facts() -> None:
 def test_requirement_requires_evidence(bad_requirement: dict) -> None:
     with pytest.raises(Exception, match="requirement_evidence_required"):
         CapabilityRequirement(**bad_requirement)
+
+
+
+def test_design_operator_view_exposes_understanding_and_inference_diagnostics() -> None:
+    design, _, _ = _design(
+        [{ "task_id": "t1", "description": "Analyze evidence", "capability": "research.analyze" }]
+    )
+
+    view = design.to_operator_view()
+
+    assert view["understanding"]["mission_id"] == "mission-1"
+    assert view["understanding"]["inference"] == {
+        "provider": "deterministic",
+        "model": None,
+        "used": False,
+    }
+    assert view["capability_requirements"][0]["capability"] == "research.analyze"
+    assert view["capability_requirements"][0]["task_ids"] == ["t1"]
+    assert view["evidence_refs"]
+    assert view["execution_authority_granted"] is False
+    assert view["execution_started"] is False

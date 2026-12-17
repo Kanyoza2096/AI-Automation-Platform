@@ -146,6 +146,34 @@ def _requirement(
 
 
 @pytest.mark.asyncio
+async def test_missing_model_inference_is_reported_as_incomplete_not_success() -> None:
+    store = _store(
+        first_description="Coordinate a specialist workflow",
+        second_description="Verify the resulting evidence",
+        objective="Coordinate an unfamiliar specialist workflow",
+    )
+    service = WorkforceRuntimeService(
+        _runtime(store, (("content_intelligence", "research.analyze"),))
+    )
+
+    design = await service.design(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        objective="Coordinate an unfamiliar specialist workflow",
+        actor_id="operator-1",
+        identity_verified=True,
+    )
+
+    assert design.profile.inference_used is False
+    assert design.profile.inference_provider == "deterministic_fallback"
+    assert "capability_inference_not_configured" in design.profile.reason_codes
+    assert design.design.roles == ()
+    assert design.design.status == "NEEDS_REVIEW"
+    assert design.validation.allowed is False
+    assert store.events == []
+
+
+@pytest.mark.asyncio
 async def test_natural_language_mission_uses_bounded_canonical_inference() -> None:
     store = _store(
         first_description="Analyze the campaign evidence",
