@@ -41,7 +41,7 @@ class TextOnlyContentDraftingMissionAdapter:
     scope_type = "workspace"
     capabilities = frozenset({"content.draft_text"})
     max_concurrency = 2
-    timeout_seconds = 135.0
+    timeout_seconds = 120.0
 
     def __init__(self, gateway: Any = None) -> None:
         self._gateway = gateway
