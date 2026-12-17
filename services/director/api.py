@@ -1601,10 +1601,9 @@ def create_app(director: Director, *, redis_client=None):
         if not isinstance(plan_row, Mapping) or not isinstance(plan_row.get("plan_payload"), Mapping):
             raise HTTPException(409, "Persisted mission plan is missing or invalid")
         plan = plan_row["plan_payload"]
-        from services.director.scheduled_mission_admission import _fingerprint
-        fingerprint_payload = dict(plan)
-        recorded_fingerprint = fingerprint_payload.pop("plan_fingerprint", None)
-        computed_fingerprint = _fingerprint(fingerprint_payload)
+        from services.director.scheduled_mission_admission import workspace_mission_plan_fingerprint
+        recorded_fingerprint = plan.get("plan_fingerprint")
+        computed_fingerprint = workspace_mission_plan_fingerprint(plan)
         if (plan_row.get("plan_id") != workspace_plan_id
             or plan_row.get("schema_version") != "kdo.director.workspace-mission-plan.v1"
             or plan.get("workspace_id") != workspace_id or plan.get("mission_id") != mission_id
@@ -1705,6 +1704,12 @@ def create_app(director: Director, *, redis_client=None):
                 or durable_payload.get("correlation_id") != manual_receipt["correlation_id"]
                 or durable_payload.get("platform") != manual_receipt["platform"]):
                 raise HTTPException(409, "Durable manual trigger receipt does not match this mission")
+            from services.director.scheduled_mission_admission import manual_publication_intent_requested
+            if not manual_publication_intent_requested(durable_payload):
+                raise HTTPException(
+                    409,
+                    "Manual trigger request is proposal-only and does not request publication",
+                )
         else:
             raise HTTPException(409, "Only authenticated manual or due scheduled missions can publish")
 
