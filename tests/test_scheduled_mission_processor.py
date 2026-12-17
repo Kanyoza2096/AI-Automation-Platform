@@ -109,7 +109,8 @@ async def test_scheduled_proposal_carries_durable_source_job_identity():
 
 
 
-def test_manual_publication_intent_is_preserved_in_director_proposal():
+@pytest.mark.asyncio
+async def test_manual_publication_intent_is_preserved_in_director_proposal():
     from uuid import uuid4
     from services.director.scheduled_mission_requests import build_manual_mission_request
 
@@ -123,7 +124,7 @@ def test_manual_publication_intent_is_preserved_in_director_proposal():
         publication_intent=True,
     )
     processor = object.__new__(ScheduledMissionProposalProcessor)
-    proposal = processor._proposal_payload(
+    proposal = await processor._proposal_payload(
         request=request,
         brand=_brand(),
         status="review_required",
