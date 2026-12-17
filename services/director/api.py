@@ -566,6 +566,38 @@ def _require_director_publish_handoff_context(context: Any, identity: Any, workl
         raise HTTPException(403, "A verified Director publish-handoff grant is required")
     return principal_id[:128]
 
+def _director_handoff_authorization_parameters(
+    *,
+    brand_id: str,
+    platform: str,
+    topic: str,
+    caption: str,
+    decision_id: str | None = None,
+    automation_job_id: str | None = None,
+) -> Dict[str, Any]:
+    """Build the exact publish payload the Action Kernel will re-authorize.
+
+    The handoff runs before the outbox worker renders media, so it must bind the
+    decision to the same payload shape the worker rebuilds from the durable
+    outbox item. Anything else makes the kernel reject the decision at execution.
+    """
+    from services.publish_orchestration import build_publish_authorization_parameters
+
+    return build_publish_authorization_parameters(
+        brand_id=brand_id,
+        platform=platform,
+        topic=topic,
+        caption=caption,
+        decision_id=decision_id,
+        scheduled_post_id=None,
+        automation_job_id=automation_job_id,
+        image_url=None,
+        image_bytes=None,
+        dry_run=False,
+        container=None,
+    )
+
+
 def create_app(director: Director, *, redis_client=None):
     """Create FastAPI app with full authentication."""
     from fastapi import FastAPI, HTTPException
@@ -1875,12 +1907,21 @@ def create_app(director: Director, *, redis_client=None):
         }
         handoff_evidence["caption_sha256"] = action_parameters["caption_sha256"]
         handoff_evidence["action_parameters"] = action_parameters
+        # The outbox worker re-authorizes through the Action Kernel, which
+        # recomputes the digest from its own canonical publish payload. Bind the
+        # decision to that identical payload (without worker-rendered media) so
+        # the approved action can actually reach the existing publishing engine.
+        decision_parameters = _director_handoff_authorization_parameters(
+            brand_id=brand_id, platform=platform, topic=topic, caption=caption.strip(),
+            automation_job_id=automation_job_id,
+        )
+        handoff_evidence["decision_parameters"] = decision_parameters
         try:
             from core.publish_authorization import issue_internal_publish_decision
             decision = issue_internal_publish_decision(
                 workspace_id=workspace_id, source=trigger_source, risk_level="low",
                 correlation_id=str(plan.get("correlation_id") or mission_id),
-                brand_id=brand_id, platform=platform, action_parameters=action_parameters,
+                brand_id=brand_id, platform=platform, action_parameters=decision_parameters,
             )
             from domain.publishing.canonical_pipeline import run_canonical_publish
             result = await run_canonical_publish(
@@ -1889,6 +1930,7 @@ def create_app(director: Director, *, redis_client=None):
                 decision_id=str(getattr(decision, "decision_id", "")), durable=True,
                 idempotency_key=idempotency_key, correlation_id=str(plan.get("correlation_id") or mission_id),
                 automation_job_id=automation_job_id, brand=brand, director_handoff=handoff_evidence,
+                defer_image_generation=True,
             )
         except Exception as exc:
             log.warning("Director autonomous publish handoff failed closed: %s", type(exc).__name__)

@@ -584,10 +584,46 @@ class PublishOutbox:
                 raise RuntimeError("Director outbox payload no longer matches its admitted action digest")
             from core.decision_gate import DecisionSource, decision_gate
             from core.publish_authorization import assert_publish_allowed
+            from services.publish_orchestration import build_publish_authorization_parameters
             decision = assert_publish_allowed(item.decision_id, item.workspace_id, strict=True)
             metadata = getattr(decision, "metadata", None)
             metadata = metadata if isinstance(metadata, Mapping) else {}
-            expected_digest = decision_gate.canonical_parameter_digest(action_parameters)
+
+            # The Action Kernel recomputes its authorization digest from the
+            # canonical publish payload at execution time. Reconstruct that
+            # identical payload from the durable outbox row and require the
+            # persisted handoff to match it. A decision bound to the handoff
+            # evidence alone cannot authorize the kernel's publish intent.
+            persisted_decision_parameters = handoff.get("decision_parameters")
+            if not isinstance(persisted_decision_parameters, Mapping):
+                raise RuntimeError("Director outbox handoff is missing its canonical decision parameters")
+            image_bytes = None
+            encoded_image = (item.payload or {}).get("image_bytes_b64")
+            if encoded_image:
+                try:
+                    image_bytes = base64.b64decode(encoded_image)
+                except Exception as exc:
+                    raise RuntimeError("Director outbox media payload is invalid") from exc
+            canonical_parameters = build_publish_authorization_parameters(
+                brand_id=item.brand_id,
+                platform=item.platform,
+                topic=item.topic or "",
+                caption=item.caption or "",
+                decision_id=item.decision_id,
+                scheduled_post_id=(item.payload or {}).get("scheduled_post_id"),
+                automation_job_id=item.automation_job_id,
+                image_url=(item.payload or {}).get("media_url"),
+                image_bytes=image_bytes,
+                dry_run=False,
+                container=None,
+            )
+            persisted_without_decision = dict(persisted_decision_parameters)
+            canonical_without_decision = dict(canonical_parameters)
+            persisted_without_decision.pop("decision_id", None)
+            canonical_without_decision.pop("decision_id", None)
+            if persisted_without_decision != canonical_without_decision:
+                raise RuntimeError("Director outbox payload no longer matches its admitted action digest")
+            expected_digest = decision_gate.canonical_parameter_digest(canonical_parameters)
             decision_source = getattr(getattr(decision, "source", None), "value", getattr(decision, "source", None))
             if (decision_source != DecisionSource.DIRECTOR_AUTO.value
                 or decision.action_name != "publish" or decision.approved is not True
@@ -641,7 +677,10 @@ class PublishOutbox:
                 platform=item.platform,
                 topic=item.topic or "",
                 caption=item.caption or "",
-                source="outbox_drainer",
+                # "outbox" is the canonical authorized drainer source; the
+                # pipeline already treats manual/scheduled/outbox publishes as
+                # entry-point-authorized rather than convening Council again.
+                source="outbox",
                 risk_level=item.risk_level,
                 decision_id=item.decision_id,
                 idempotency_key=item.idempotency_key,

@@ -16,7 +16,9 @@ async def test_manual_content_dispatch_uses_exact_brand_rollout_allowlist(
     dispatch_calls = []
 
     class FakeClient:
-        async def dispatch_mission(self, **kwargs):
+        # The processor invokes the workload client through asyncio.to_thread,
+        # so the real client boundary is synchronous.
+        def dispatch_mission(self, **kwargs):
             dispatch_calls.append(kwargs)
             return {"status": "dispatched", "worker_waves": [{"status": "completed"}]}
 
