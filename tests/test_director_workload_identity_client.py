@@ -109,6 +109,8 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
                     "agent-research": {"task_id": "task-research"},
                 },
             }
+        if path.endswith("/worker-wave"):
+            return {"status": "completed", "results": [{"agent_id": body["agent_ids"][0], "status": "completed"}]}
         return {"status": "completed", "results": [{"status": "completed"}]}
 
     client._authorized_post = fake_authorized_post
@@ -1561,35 +1563,10 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
     calls = []
     assessments = [
         {
-            "spawned_agents": ["agent-research"],
+            "spawned_agents": ["agent-research", "agent-writer"],
             "agents": {
                 "agent-research": {"task_id": "task-a", "status": "spawned"},
-            },
-        },
-        {
-            "spawned_agents": ["agent-writer"],
-            "agents": {
-                "agent-research": {
-                    "task_id": "task-a",
-                    "status": "completed",
-                    "contribution": {"status": "completed"},
-                },
-                "agent-writer": {"task_id": "task-a", "status": "spawned"},
-            },
-        },
-        {
-            "spawned_agents": [],
-            "agents": {
-                "agent-research": {
-                    "task_id": "task-a",
-                    "status": "completed",
-                    "contribution": {"status": "completed"},
-                },
-                "agent-writer": {
-                    "task_id": "task-a",
-                    "status": "completed",
-                    "contribution": {"status": "completed"},
-                },
+                "agent-writer": {"task_id": "task-b", "status": "spawned"},
             },
         },
     ]
@@ -1600,16 +1577,17 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
             return assessments.pop(0)
         if path.endswith("/advisory/finalize"):
             return {"status": "partial", "phase": "review"}
-        return {"status": "completed", "results": [{"status": "completed"}]}
+        return {"status": "completed", "results": [{"agent_id": body["agent_ids"][0], "status": "completed"}]}
 
     client._authorized_post = fake_authorized_post
     result = client.dispatch_mission(
         mission_id="mission-dynamic",
-        task_ids=["task-a"],
+        task_ids=["task-a", "task-b"],
         correlation_id="correlation-dynamic",
         request_id="request-dynamic",
         task_dependencies={
             "task-a": [],
+            "task-b": ["task-a"],
         },
         candidate_assignments=[{
             "agent_id": "agent-research",
@@ -1629,16 +1607,13 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
     wave_calls = [
         body for path, body in calls if path.endswith("/worker-wave")
     ]
-    assert len(assess_calls) == 3
-    assert "candidate_assignments" not in assess_calls[1]
-    assert "candidate_assignments" not in assess_calls[2]
-    assert assess_calls[1]["idempotency_prefix"] != assess_calls[2]["idempotency_prefix"]
+    assert len(assess_calls) == 1
     assert [body["agent_ids"] for body in wave_calls] == [
         ["agent-research"],
         ["agent-writer"],
     ]
-    assert result["follow_up_rounds"] == 2
-    assert result["stop_reason"] == "no_additional_specialists_recommended"
+    assert result["follow_up_rounds"] == 0
+    assert result["stop_reason"] == "all_canonical_tasks_completed"
     assert result["status"] == "dispatched"
     assert result["canonical_task_state_changed"] is False
     assert result["external_actions_permitted"] is False

@@ -453,8 +453,13 @@ class DirectorWorkloadClient:
                         "A verified Director publish-handoff grant is required": "publish_handoff_scope_not_granted",
                         "A trusted workspace identity is required": "trusted_workspace_identity_required",
                         "Another publish handoff for this brand is already being admitted": "publish_handoff_lock_conflict",
+                        "Mission handoff evidence is temporarily unavailable": "mission_handoff_evidence_unavailable",
                         "Only a finalized advisory mission in review can enter the publish handoff": "mission_not_finalized_for_handoff",
                         "Mission state is not an advisory-only publish candidate": "mission_authority_contract_invalid",
+                        "Persisted mission plan is temporarily unavailable": "workspace_mission_plan_unavailable",
+                        "Scheduled trigger provenance is not bound to this mission": "scheduled_trigger_provenance_mismatch",
+                        "Scheduled source-job receipt is temporarily unavailable": "scheduled_source_job_receipt_unavailable",
+                        "Scheduled source job is not durably delegated to this mission": "scheduled_source_job_not_delegated",
                         "A persisted workspace-native mission plan is required": "workspace_mission_plan_missing",
                         "Persisted mission plan is missing or invalid": "workspace_mission_plan_invalid",
                         "Persisted mission plan fingerprint or identity is invalid": "workspace_mission_plan_fingerprint_invalid",
@@ -475,15 +480,21 @@ class DirectorWorkloadClient:
                         "Content draft must depend only on the brand-scoped Knowledge Base": "knowledge_dependency_scope_invalid",
                         "Exactly one completed brand-scoped Knowledge Base source is required": "knowledge_source_invalid",
                         "Mission plan has no valid brand/platform binding": "brand_platform_binding_invalid",
+                        "Brand policy storage is unavailable": "brand_policy_storage_unavailable",
+                        "Brand policy could not be loaded": "brand_policy_load_failed",
                         "Brand is inactive or publication is disabled": "brand_publication_disabled",
                         "Brand posting schedule is disabled or invalid": "brand_schedule_invalid",
+                        "Scheduled slot does not match the brand timezone": "scheduled_slot_timezone_mismatch",
+                        "Scheduled slot is malformed": "scheduled_slot_invalid",
                         "Brand posting timezone is invalid": "brand_timezone_invalid",
                         "Scheduled mission is not due in the brand posting window": "scheduled_slot_not_due",
                         "Brand publishing limits are not configured safely": "brand_publish_limits_invalid",
                         "Durable publish outbox is unavailable": "publish_outbox_unavailable",
                         "Brand publish handoff lock is unavailable": "publish_lock_unavailable",
                         "Brand publish handoff lock could not be acquired": "publish_lock_acquisition_failed",
+                        "Brand publishing limit evidence is unavailable": "brand_limit_evidence_unavailable",
                         "Brand daily publishing limit has been reached": "brand_daily_limit_reached",
+                        "Recent brand publish evidence is unavailable": "brand_recent_publish_evidence_unavailable",
                         "Brand minimum publishing interval has not elapsed": "brand_minimum_interval_not_elapsed",
                         "Canonical publish handoff could not be queued": "canonical_publish_handoff_failed",
                         "Canonical publish outbox did not confirm a durable queue receipt": "publish_outbox_receipt_missing",
@@ -1099,6 +1110,32 @@ class DirectorWorkloadClient:
                 blocked_task_ids = [
                     task for task in ordered_tasks if task not in completed_task_ids
                 ]
+                break
+
+            # Do not ask the model for another roster after every canonical
+            # task already has a completed contribution in the just-finished
+            # durable worker wave. This avoids redundant follow-up assignments
+            # (and prevents a model from inventing a different engine/capability
+            # after the exact task allowlist has already been satisfied).
+            completed_wave_task_ids: set[str] = set()
+            for wave in round_waves:
+                if not isinstance(wave, Mapping):
+                    continue
+                for result in wave.get("results") or ():
+                    if not isinstance(result, Mapping):
+                        continue
+                    if str(result.get("status") or "").strip().lower() != "completed":
+                        continue
+                    agent_id = str(result.get("agent_id") or "").strip()
+                    record = agent_records.get(agent_id) if agent_id else None
+                    task_id = (
+                        str(record.get("task_id") or "").strip()
+                        if isinstance(record, Mapping) else ""
+                    )
+                    if task_id in ordered_tasks:
+                        completed_wave_task_ids.add(task_id)
+            if len(completed_task_ids | completed_wave_task_ids) == len(ordered_tasks):
+                stop_reason = "all_canonical_tasks_completed"
                 break
 
             if round_index >= self.MAX_FOLLOW_UP_ASSESSMENTS:
