@@ -33,6 +33,7 @@ MIGRATIONS = [
     ROOT / "migrations/212_director_scheduled_mission_request_inbox.sql",
     ROOT / "migrations/213_director_scheduled_mission_proposals.sql",
     ROOT / "migrations/20261216143500_preserve_scheduler_director_intake_after_job_archive.sql",
+    ROOT / "migrations/20261216210000_hold_scheduler_director_intake_conflicts.sql",
 ]
 
 
@@ -244,6 +245,67 @@ def test_migrations_create_restricted_tenant_tables_and_service_role_functions()
     assert service_select is True
     assert anon_claim is False
     assert service_claim is True
+
+
+def test_deterministic_intake_conflict_is_durably_held_for_reconciliation():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        conflict = conn.execute(
+            """
+            SELECT public.record_director_scheduled_mission_intake_hold(%s, %s)
+            """,
+            (Jsonb(request), "idempotency_fingerprint_conflict"),
+        ).fetchone()[0]
+        stored = conn.execute(
+            """
+            SELECT status, reason_code, occurrence_count, request_fingerprint
+              FROM public.director_scheduled_mission_intake_holds
+             WHERE workspace_id=%s AND request_id=%s
+            """,
+            (request["workspace_id"], request["request_id"]),
+        ).fetchone()
+        replay = conn.execute(
+            """
+            SELECT public.record_director_scheduled_mission_intake_hold(%s, %s)
+            """,
+            (Jsonb(request), "idempotency_fingerprint_conflict"),
+        ).fetchone()[0]
+        count = conn.execute(
+            """
+            SELECT occurrence_count
+              FROM public.director_scheduled_mission_intake_holds
+             WHERE workspace_id=%s AND request_id=%s
+            """,
+            (request["workspace_id"], request["request_id"]),
+        ).fetchone()[0]
+
+    assert conflict["held"] is True
+    assert conflict["status"] == "held_for_reconciliation"
+    assert stored[0] == "held_for_reconciliation"
+    assert stored[1] == "idempotency_fingerprint_conflict"
+    assert stored[2] == 1
+    assert stored[3] == request["request_fingerprint"]
+    assert replay["held"] is True
+    assert count == 2
+
+
+def test_existing_slot_receipt_rejects_replacement_job_identity():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        replacement = dict(request)
+        replacement["request_id"] = "replacement-" + uuid.uuid4().hex[:10]
+        replacement["automation_job_id"] = "replacement-job"
+        replacement["job_id"] = "pub_20261209_replacement"
+        replacement["automation_job_idempotency_key"] = "replacement-slot-key"
+        replacement["idempotency_key"] = request["idempotency_key"]
+        replacement["request_fingerprint"] = "c" * 64
+        rejected = conn.execute(
+            "SELECT public.record_director_scheduled_mission_request(%s)",
+            (Jsonb(replacement),),
+        ).fetchone()[0]
+
+    assert rejected["received"] is False
+    assert rejected["error"] == "request_identity_invalid"
 
 
 def test_request_receipt_is_idempotent_and_brand_workspace_scoped():

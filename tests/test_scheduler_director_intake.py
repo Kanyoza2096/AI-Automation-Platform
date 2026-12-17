@@ -99,17 +99,66 @@ def test_event_consumer_does_not_persist_tampered_request(monkeypatch):
     assert consumer._handle_scheduled_content_mission_request(request) is False
 
 
-def test_event_consumer_keeps_event_unacknowledged_when_inbox_rpc_rejects(monkeypatch):
+def test_event_consumer_durably_holds_permanent_inbox_conflict(monkeypatch):
+    calls = []
+
     class FakeRpc:
+        def __init__(self, result):
+            self.result = result
+
         def execute(self):
-            return SimpleNamespace(data={
-                "received": False,
-                "error": "brand_workspace_mismatch",
-            })
+            return SimpleNamespace(data=self.result)
 
     class FakeSupabase:
-        def rpc(self, *_args, **_kwargs):
-            return FakeRpc()
+        def rpc(self, name, args):
+            calls.append((name, args))
+            if name == "record_director_scheduled_mission_request":
+                return FakeRpc({
+                    "received": False,
+                    "error": "idempotency_fingerprint_conflict",
+                })
+            if name == "record_director_scheduled_mission_intake_hold":
+                return FakeRpc({
+                    "held": True,
+                    "status": "held_for_reconciliation",
+                    "reason_code": "idempotency_fingerprint_conflict",
+                })
+            pytest.fail(f"unexpected RPC: {name}")
+
+    async def fake_get_director():
+        return SimpleNamespace(store=SimpleNamespace(supabase=FakeSupabase()))
+
+    import services.director as director_package
+    monkeypatch.setattr(director_package, "get_director", fake_get_director)
+
+    request = _request()
+    consumer = EventConsumer()
+    assert consumer._handle_scheduled_content_mission_request(request) is True
+    assert [name for name, _args in calls] == [
+        "record_director_scheduled_mission_request",
+        "record_director_scheduled_mission_intake_hold",
+    ]
+    hold_request = calls[1][1]["p_request"]
+    assert hold_request["request_id"] == request["request_id"]
+    assert calls[1][1]["p_reason_code"] == "idempotency_fingerprint_conflict"
+
+
+def test_event_consumer_keeps_conflict_retryable_if_hold_is_not_durable(monkeypatch):
+    class FakeRpc:
+        def __init__(self, result):
+            self.result = result
+
+        def execute(self):
+            return SimpleNamespace(data=self.result)
+
+    class FakeSupabase:
+        def rpc(self, name, _args):
+            if name == "record_director_scheduled_mission_request":
+                return FakeRpc({
+                    "received": False,
+                    "error": "automation_job_scope_or_state_mismatch",
+                })
+            return FakeRpc({"held": False, "error": "hold_identity_invalid"})
 
     async def fake_get_director():
         return SimpleNamespace(store=SimpleNamespace(supabase=FakeSupabase()))

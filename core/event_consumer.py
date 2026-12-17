@@ -248,7 +248,6 @@ class EventConsumer:
                         "Director inbox unavailable: Director service store is not ready"
                     )
                     return False
-
                 response = await asyncio.to_thread(
                     lambda: supabase.rpc(
                         (
@@ -272,10 +271,72 @@ class EventConsumer:
                     or receipt.get("received") is not True
                     or receipt.get("request_id") != request.get("request_id")
                 ):
+                    reason_code = (
+                        receipt.get("error")
+                        if isinstance(receipt, dict)
+                        else "receipt_missing"
+                    )
+                    permanent_intake_errors = {
+                        "idempotency_fingerprint_conflict",
+                        "automation_job_scope_or_state_mismatch",
+                        "brand_workspace_mismatch",
+                        "request_identity_conflict",
+                        "request_identity_invalid",
+                        "request_schema_invalid",
+                    }
+                    if (
+                        request.get("trigger_source") != "manual"
+                        and reason_code in permanent_intake_errors
+                    ):
+                        # A deterministic identity/scope rejection cannot be
+                        # repaired by redelivery. Persist a durable hold record
+                        # before acknowledging the source event; if that write
+                        # fails, retain the event for retry.
+                        try:
+                            hold_response = await asyncio.to_thread(
+                                lambda: supabase.rpc(
+                                    "record_director_scheduled_mission_intake_hold",
+                                    {
+                                        "p_request": request,
+                                        "p_reason_code": reason_code,
+                                    },
+                                ).execute()
+                            )
+                            hold_receipt = getattr(hold_response, "data", None)
+                            if isinstance(hold_receipt, list):
+                                hold_receipt = hold_receipt[0] if hold_receipt else None
+                            if isinstance(hold_receipt, str):
+                                try:
+                                    hold_receipt = json.loads(hold_receipt)
+                                except json.JSONDecodeError:
+                                    hold_receipt = None
+                            if (
+                                not isinstance(hold_receipt, dict)
+                                or hold_receipt.get("held") is not True
+                            ):
+                                logger.error(
+                                    "Director intake conflict hold was not durable request_id=%s reason=%s",
+                                    request.get("request_id"),
+                                    reason_code,
+                                )
+                                return False
+                        except Exception:
+                            logger.exception(
+                                "Director intake conflict hold persistence failed request_id=%s",
+                                request.get("request_id"),
+                            )
+                            return False
+                        logger.error(
+                            "Director scheduled intake held for reconciliation request_id=%s reason=%s",
+                            request.get("request_id"),
+                            reason_code,
+                        )
+                        return True
+
                     logger.error(
                         "Director inbox rejected request_id=%s error=%s",
                         request.get("request_id"),
-                        (receipt or {}).get("error") if isinstance(receipt, dict) else "receipt_missing",
+                        reason_code,
                     )
                     return False
 
@@ -747,12 +808,12 @@ class EventConsumer:
             return False
         now = datetime.now(timezone.utc)
         try:
-            try:
-                event_time = datetime.fromisoformat(str(created_at).replace("Z", "+00:00")) if created_at else now
-                if event_time.tzinfo is None:
-                    event_time = event_time.replace(tzinfo=timezone.utc)
-            except (TypeError, ValueError):
-                event_time = now
+            event_time = datetime.fromisoformat(str(created_at).replace("Z", "+00:00")) if created_at else now
+            if event_time.tzinfo is None:
+                event_time = event_time.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            event_time = now
+        try:
             cutoff = (event_time - timedelta(minutes=30)).isoformat()
             result = (
                 self.supabase.table("events")
