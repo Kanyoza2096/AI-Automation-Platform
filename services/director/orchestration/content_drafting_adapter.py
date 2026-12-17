@@ -199,9 +199,11 @@ class TextOnlyContentDraftingMissionAdapter:
             caption = _bounded(data.get("caption"), 3000, "caption")
             if caption.endswith("?"):
                 raise ValueError("content_draft_must_not_end_with_question")
-            rationale, rationale_truncated, rationale_original_length = _bounded_rationale(
-                data.get("rationale"), 500
-            )
+            (
+                rationale,
+                rationale_truncated,
+                rationale_original_length,
+            ) = _bounded_rationale(data.get("rationale"), 500)
         except ValueError as exc:
             # A structured model response that violates the deterministic
             # text contract is a known failed draft, not an unknown external
