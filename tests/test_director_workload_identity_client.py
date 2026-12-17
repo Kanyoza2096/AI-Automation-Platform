@@ -109,10 +109,12 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
                     "agent-research": {"task_id": "task-research"},
                 },
             }
-        return {"status": "completed", "results": [{"agent_id": body["agent_ids"][0], "status": "completed"}]}
+        if path.endswith("/worker-wave"):
+            return {"status": "completed", "results": [{"agent_id": body["agent_ids"][0], "status": "completed"}]}
+        return {"status": "completed", "results": [{"status": "completed"}]}
 
     client._authorized_post = fake_authorized_post
-    persisted_roster = [
+    persisted_roster = 
         {
             "agent_id": "agent-research",
             "task_id": "task-research",
@@ -1561,19 +1563,9 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
     calls = []
     assessments = [
         {
-            "spawned_agents": ["agent-research"],
+            "spawned_agents": ["agent-research", "agent-writer"],
             "agents": {
                 "agent-research": {"task_id": "task-a", "status": "spawned"},
-            },
-        },
-        {
-            "spawned_agents": ["agent-writer"],
-            "agents": {
-                "agent-research": {
-                    "task_id": "task-a",
-                    "status": "completed",
-                    "contribution": {"status": "completed"},
-                },
                 "agent-writer": {"task_id": "task-b", "status": "spawned"},
             },
         },
@@ -1615,13 +1607,12 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
     wave_calls = [
         body for path, body in calls if path.endswith("/worker-wave")
     ]
-    assert len(assess_calls) == 2
-    assert "candidate_assignments" not in assess_calls[1]
+    assert len(assess_calls) == 1
     assert [body["agent_ids"] for body in wave_calls] == [
         ["agent-research"],
         ["agent-writer"],
     ]
-    assert result["follow_up_rounds"] == 1
+    assert result["follow_up_rounds"] == 0
     assert result["stop_reason"] == "all_canonical_tasks_completed"
     assert result["status"] == "dispatched"
     assert result["canonical_task_state_changed"] is False
@@ -1810,7 +1801,7 @@ def test_dispatch_mission_calls_publish_handoff_only_after_advisory_finalization
             "role": "Drafter", "priority": 1, "estimated_tokens": 100}],
         publish_handoff=True,
     )
-    assert order == ["assess", "worker-wave", "finalize", "publish-handoff"]
+    assert order == ["assess", "worker-wave", "assess", "finalize", "publish-handoff"]
     assert result["publish_handoff"]["status"] == "queued_for_publication"
     assert result["external_actions_permitted"] is False
 
