@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
@@ -35,6 +35,14 @@ class WorkspaceContext:
     auth_method: str = ""
 
 
+@dataclass(frozen=True)
+class WorkspaceContextToken:
+    """Token that restores both the ContextVar and the thread-local fallback."""
+
+    ctx_token: Token
+    previous_thread_local: Optional[WorkspaceContext]
+
+
 _ctx_var: ContextVar[Optional[WorkspaceContext]] = ContextVar(
     "kanyoza_workspace_context", default=None
 )
@@ -48,7 +56,7 @@ def set_workspace_context(
     *,
     is_species: bool = False,
     auth_method: str = "",
-) -> None:
+) -> WorkspaceContextToken:
     context = WorkspaceContext(
         workspace_id=workspace_id,
         brand_id=brand_id,
@@ -56,11 +64,21 @@ def set_workspace_context(
         is_species=is_species,
         auth_method=auth_method,
     )
-    _ctx_var.set(context)
+    previous_thread_local = getattr(_thread_local, "workspace_context", None)
+    token = _ctx_var.set(context)
     _thread_local.workspace_context = context
+    return WorkspaceContextToken(token, previous_thread_local)
 
 
-def clear_workspace_context() -> None:
+def clear_workspace_context(token: Optional[WorkspaceContextToken] = None) -> None:
+    if token is not None:
+        _ctx_var.reset(token.ctx_token)
+        if token.previous_thread_local is None:
+            if hasattr(_thread_local, "workspace_context"):
+                del _thread_local.workspace_context
+        else:
+            _thread_local.workspace_context = token.previous_thread_local
+        return
     _ctx_var.set(None)
     if hasattr(_thread_local, "workspace_context"):
         del _thread_local.workspace_context

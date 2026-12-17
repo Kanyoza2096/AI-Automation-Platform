@@ -434,6 +434,42 @@ class UpstashRedisClient:
             self._fallback_set_expiry(key, seconds)
             return False
 
+    def incr_with_expiry(self, key: str, seconds: int) -> int:
+        """Atomically increment a counter and set its TTL against Redis only.
+
+        Unlike ``incr``, this never reads or writes the in-memory fallback.
+        Callers that need a shared cross-process quota must use this method and
+        treat ``RedisConnectionError`` as a hard unavailability signal.
+        """
+        if seconds <= 0:
+            raise ValueError("seconds must be positive")
+        if not self.is_available:
+            raise RedisConnectionError("Redis unavailable; atomic INCR refused")
+        if not self._check_budget():
+            raise RedisConnectionError("Redis request budget exhausted; atomic INCR refused")
+
+        script = (
+            "local c = redis.call('INCR', KEYS[1]); "
+            "if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end; "
+            "return c"
+        )
+        try:
+            self._requests_used += 1
+            if self.mode == "traditional" and self._redis_client:
+                return int(self._redis_client.eval(script, 1, key, str(seconds)))
+            if self.mode == "upstash":
+                result = self._cmd("EVAL", script, "1", key, str(seconds))
+                return int(result.get("result", 0))
+            raise RedisConnectionError("Redis transport is not configured")
+        except RedisConnectionError:
+            self._available = False
+            raise
+        except Exception as exc:
+            self._available = False
+            raise RedisConnectionError(
+                f"Atomic INCR failed ({type(exc).__name__})"
+            ) from exc
+
     def setnx(self, key: str, value: str) -> bool:
         if not self.is_available:
             return self._fallback_setnx(key, value)

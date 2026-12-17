@@ -8,9 +8,9 @@ client body alone.
 
 from __future__ import annotations
 
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from core.authorization import normalize_role
 
@@ -93,12 +93,15 @@ _request_ctx: ContextVar[Optional[RequestContext]] = ContextVar(
 )
 
 
-def set_request_context(ctx: RequestContext) -> None:
-    _request_ctx.set(ctx)
+def set_request_context(ctx: RequestContext) -> Token:
+    return _request_ctx.set(ctx)
 
 
-def clear_request_context() -> None:
-    _request_ctx.set(None)
+def clear_request_context(token: Optional[Token] = None) -> None:
+    if token is not None:
+        _request_ctx.reset(token)
+    else:
+        _request_ctx.set(None)
 
 
 def get_request_context() -> Optional[RequestContext]:
@@ -112,9 +115,12 @@ def require_request_context() -> RequestContext:
     return ctx
 
 
-def bind_from_auth_identity(identity: Any, *, correlation_id: str = "", brand_id: Optional[str] = None) -> RequestContext:
+def bind_from_auth_identity_with_token(
+    identity: Any, *, correlation_id: str = "", brand_id: Optional[str] = None
+) -> Tuple[RequestContext, Token]:
     """
-    Build RequestContext from Species AuthIdentity (or compatible object).
+    Build RequestContext from Species AuthIdentity (or compatible object) and
+    return the ContextVar token so callers can restore a prior context exactly.
     """
     is_species = bool(getattr(identity, "is_species", False))
     workspace_id = getattr(identity, "workspace_id", None)
@@ -172,5 +178,15 @@ def bind_from_auth_identity(identity: Any, *, correlation_id: str = "", brand_id
         brand_id=brand_id,
         user_email=getattr(identity, "user_email", None),
     )
-    set_request_context(ctx)
+    token = set_request_context(ctx)
+    return ctx, token
+
+
+def bind_from_auth_identity(
+    identity: Any, *, correlation_id: str = "", brand_id: Optional[str] = None
+) -> RequestContext:
+    """Compatibility wrapper that binds the context and returns only it."""
+    ctx, _token = bind_from_auth_identity_with_token(
+        identity, correlation_id=correlation_id, brand_id=brand_id
+    )
     return ctx
