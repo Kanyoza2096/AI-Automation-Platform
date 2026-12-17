@@ -697,7 +697,9 @@ class ScheduledMissionProposalProcessor:
                 or (
                     not worker_waves
                     and dispatch_status not in {
-                        "already_completed", "blocked_no_active_specialist"
+                        "already_completed",
+                        "blocked_no_active_specialist",
+                        "reconciliation_required",
                     }
                 )
             ):
@@ -714,14 +716,73 @@ class ScheduledMissionProposalProcessor:
                 # transient delivery failure. Stop replaying the same inbox
                 # event; preserve mission and worker evidence for reconciliation.
                 return True
-            if publish_handoff:
-                handoff_receipt = dispatch.get("publish_handoff") if isinstance(dispatch, Mapping) else None
-                log.info(
-                    "Director autonomous publish handoff receipt mission_id=%s status=%s reason=%s",
-                    mission,
-                    str(handoff_receipt.get("status") or "missing") if isinstance(handoff_receipt, Mapping) else "missing",
-                    str(handoff_receipt.get("reason") or "none") if isinstance(handoff_receipt, Mapping) else "receipt_missing",
+            if dispatch_status == "reconciliation_required":
+                reconciliation = dispatch.get("reconciliation")
+                reconciliation = reconciliation if isinstance(reconciliation, Mapping) else {}
+                waves_to_reconcile = reconciliation.get("waves")
+                unresolved_agents = reconciliation.get("unresolved_agent_ids")
+                operator_action = reconciliation.get("operator_action")
+                operator_path = (
+                    str(operator_action.get("bulk_path") or "")
+                    if isinstance(operator_action, Mapping) else ""
                 )
+                log.error(
+                    "Director workload dispatch blocked on worker-wave reconciliation "
+                    "mission_id=%s blocked_reason=%s unresolved_waves=%d unresolved_agents=%d "
+                    "operator_action=%s automatic_retry_permitted=%s; mission finalization "
+                    "and publish handoff remain blocked",
+                    mission,
+                    str(
+                        dispatch.get("blocked_reason")
+                        or dispatch.get("stop_reason")
+                        or "uncertain_worker_wave_requires_reconciliation"
+                    )[:80],
+                    len(waves_to_reconcile) if isinstance(waves_to_reconcile, list) else 0,
+                    len(unresolved_agents) if isinstance(unresolved_agents, list) else 0,
+                    operator_path[:160] or "none",
+                    bool(reconciliation.get("automatic_retry_permitted", False)),
+                )
+                # Uncertainty is not a transient delivery failure. Retrying the
+                # same inbox event cannot prove what an adapter did and would
+                # risk duplicate work. Preserve the durable mission/wave state
+                # and stop replaying the event; an operator reconciles the wave
+                # through the audited route before any later dispatch.
+            handoff_receipt = dispatch.get("publish_handoff")
+            if publish_handoff:
+                if not isinstance(handoff_receipt, Mapping) or not handoff_receipt.get("status"):
+                    # A missing receipt is an explicit blocked state, never a
+                    # success and never a reason to call the publish route.
+                    log.error(
+                        "Director autonomous publish handoff receipt invalid "
+                        "mission_id=%s status=invalid reason=publish_handoff_receipt_missing "
+                        "publish_permitted=false",
+                        mission,
+                    )
+                else:
+                    handoff_status = str(handoff_receipt.get("status") or "invalid")[:40]
+                    handoff_reason = str(handoff_receipt.get("reason") or "none")[:80]
+                    if handoff_receipt.get("provider_outcome_uncertain"):
+                        # The outbox exists but the provider outcome is unknown.
+                        # This needs reconciliation, never a retry or a success log.
+                        log_method = log.error
+                    elif handoff_receipt.get("publication_started") or handoff_status in {
+                        "not_requested",
+                    }:
+                        log_method = log.info
+                    else:
+                        log_method = log.error
+                    log_method(
+                        "Director autonomous publish handoff receipt mission_id=%s "
+                        "status=%s reason=%s mission_finalized=%s publication_queued=%s "
+                        "provider_outcome_uncertain=%s external_actions_permitted=%s",
+                        mission,
+                        handoff_status,
+                        handoff_reason,
+                        bool(handoff_receipt.get("mission_finalized", False)),
+                        bool(handoff_receipt.get("publication_queued", False)),
+                        bool(handoff_receipt.get("provider_outcome_uncertain", False)),
+                        bool(handoff_receipt.get("external_actions_permitted", False)),
+                    )
             log.info(
                 "Director workload dispatch receipt mission_id=%s status=%s waves=%s follow_up_rounds=%s stop_reason=%s",
                 mission,
