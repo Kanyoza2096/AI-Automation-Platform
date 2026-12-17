@@ -234,6 +234,55 @@ async def test_natural_language_mission_uses_bounded_canonical_inference() -> No
 
 
 @pytest.mark.asyncio
+async def test_unregistered_task_capabilities_trigger_bounded_inference() -> None:
+    store = _store(
+        first_description="Analyze the campaign evidence",
+        second_description="Draft the campaign brief",
+        objective="Research and draft the campaign",
+    )
+    store.task["payload"]["capability"] = "legacy.unregistered_research"
+    store.extra_tasks[SECOND_TASK_ID]["payload"]["capability"] = "legacy.unregistered_drafting"
+    inference = ScriptedInference(
+        lambda request: CapabilityInferenceResult(
+            requirements=(
+                _requirement(request, "research.analyze", store.task_id),
+                _requirement(request, "content.draft_text", SECOND_TASK_ID),
+            ),
+            provider="scripted_gateway",
+            model="scripted-model",
+            used=True,
+        )
+    )
+    service = WorkforceRuntimeService(
+        _runtime(
+            store,
+            (
+                ("content_intelligence", "research.analyze"),
+                ("content_drafting", "content.draft_text"),
+            ),
+        ),
+        inference=inference,
+    )
+
+    design = await service.design(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        objective="Research and draft the campaign",
+        actor_id="operator-1",
+        identity_verified=True,
+    )
+
+    assert inference.requests
+    assert "capability_requirement_unregistered" in design.profile.reason_codes
+    assert design.profile.inference_used is True
+    assert design.profile.inference_provider == "scripted_gateway"
+    assert {
+        role.primary_capability for role in design.design.roles
+    } >= {"research.analyze", "content.draft_text"}
+    assert store.events == []
+
+
+@pytest.mark.asyncio
 async def test_hallucinated_capability_is_rejected_as_an_explicit_proposed_gap() -> None:
     store = _store(
         first_description="Optimize the quantum workflow",
