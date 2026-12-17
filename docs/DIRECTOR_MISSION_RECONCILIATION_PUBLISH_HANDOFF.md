@@ -3,7 +3,10 @@
 **Incident:** scheduled mission `mission_137824031295f65b1cd9` (2026-12-17)
 **Authority:** advisory only. Director admission/dispatch is not publish
 authorization; publishing still runs through the Action Kernel / governed
-handoff and approval policy.
+handoff and approval policy. Manual content requests are proposal-only unless
+their durable receipt explicitly carries `publication_intent: true`. The current
+Ships & Shrugs manual receipt says no post is published by that request; the
+due-time scheduled path is the intended automatic publishing route.
 
 ## Observed production evidence
 
@@ -56,10 +59,11 @@ Multiple independent blockers, only the first two of which explain the logs:
 3. **No durable reconciliation signal.** The inbox event is acknowledged, so
    nothing retried, and the only trace of the block was a log line. The audited
    operator reconciliation routes exist but are behind
-   `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED` and depend on migrations
-   192/194, which `docs/DIRECTOR_WORKER_WAVE_RECONCILIATION.md` records as not
-   applied to the live database. Until an operator applies them and enables the
-   flag, an uncertain wave cannot be closed.
+   `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. Live DB inspection confirms
+   migration 192's base reconciliation function is present, while migration
+   194's audited function is absent and the feature flag is not set. Until an
+   operator applies migration 194 and enables the flag, an uncertain wave cannot
+   be reviewed through the audited route.
 4. **Verification is blocked (separate, pre-existing).** No trusted verifier
    public keys are configured and no trusted canonical
    workspace/mission/task-scoped evidence source is connected, per
