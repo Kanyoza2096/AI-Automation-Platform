@@ -116,7 +116,8 @@ Deliberately rejected:
 |---|---|
 | `api/v1_stores.AsyncAuditLog` | In-memory seeded deque; not durable truth. |
 | `public.audit_logs` (migration 008) | Table has no `workspace_id` column, so it cannot be tenant-scoped here. `AuditService` attempts to write `workspace_id`, but the base schema does not provide it. |
-| `core.publish_outbox` used by `api/outbox_routes.py` | Process-local publisher state, not the durable `action_outbox` table. |
+| `core.publish_outbox` used by `api/outbox_routes.py` | Process-local publisher state, not the durable `action_outbox` table. The route also requires species operator scope. |
+| `api/organism_body_routes.py` | Platform organism inspection and mutation share a species check; not a tenant-scoped read-only source. |
 | `core.unified_bus` / `core.event_api` / `routes/event_api.py` | In-memory bounded event deques; not durable and not a workspace-scoped read model. |
 | `api/timeline_routes.py` | Composes in-memory decision/bus state and has weak correlation-scoped reads; not a durable tenant-scoped source. |
 | `services.intelligence_brain_read_model` preconfigured sources | The module's configured columns for `director_decisions` / `council_decisions` do not match the actual migrations (`decision`/`created_at` vs `payload`/`timestamp`, and `payload` vs topic/decision columns). Only its generic `SupabaseTableSource` adapter is reused, with columns verified per table. |
