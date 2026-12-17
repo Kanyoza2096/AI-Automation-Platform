@@ -142,9 +142,11 @@ completion (including a successful fallback) is not verification.
 
 ## Residual blockers
 
-- Migrations 192/194 are not applied in production and the reconciliation
-  feature flag is off. Applying migrations and changing environment variables
-  are operator actions outside this change.
+- The production database has migration 192's base reconciliation function,
+  but migration 194's audited reconciliation function is absent. The
+  KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED feature flag is also not set.
+  Applying migration 194 and changing the environment variable are operator
+  actions outside this change.
 - No trusted verifier keys and no canonical content evidence source are
   configured. Until both exist, canonical tasks cannot be verified PASS.
 - A wave closed as failed/partial by reconciliation does not automatically
