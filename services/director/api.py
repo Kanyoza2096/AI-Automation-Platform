@@ -1704,6 +1704,12 @@ def create_app(director: Director, *, redis_client=None):
                 or durable_payload.get("correlation_id") != manual_receipt["correlation_id"]
                 or durable_payload.get("platform") != manual_receipt["platform"]):
                 raise HTTPException(409, "Durable manual trigger receipt does not match this mission")
+            from services.director.scheduled_mission_admission import manual_publication_intent_requested
+            if not manual_publication_intent_requested(durable_payload):
+                raise HTTPException(
+                    409,
+                    "Manual trigger request is proposal-only and does not request publication",
+                )
         else:
             raise HTTPException(409, "Only authenticated manual or due scheduled missions can publish")
 
