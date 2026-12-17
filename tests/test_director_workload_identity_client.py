@@ -114,7 +114,7 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
         return {"status": "completed", "results": [{"status": "completed"}]}
 
     client._authorized_post = fake_authorized_post
-    persisted_roster = 
+    persisted_roster = [
         {
             "agent_id": "agent-research",
             "task_id": "task-research",
