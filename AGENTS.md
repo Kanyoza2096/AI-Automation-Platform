@@ -1,0 +1,203 @@
+# Repository memory
+
+Persistent notes for future agent sessions. Keep this file current; it is the
+only durable context that survives a conversation.
+
+## What this repo is
+
+KDO / AI-Automation-Platform: a multi-tenant automation platform whose central
+subsystem is the **Director** (`services/director/`), which admits missions,
+spawns agent "engines" in bounded worker waves, records mission events, and
+hands off to a governed publish pipeline. Base branch is `staging`.
+
+Key paths:
+
+- `services/director/api.py` (~7.7k lines) - HTTP surface, 113 bare `except Exception`
+- `services/director/core.py` (~7k lines) - Director object, `_main_loop`, `_event_drain_loop`
+- `services/director/orchestration/runtime.py` (~3.8k) - mission runtime, `execute_agent`, engine Q&A
+- `services/director/orchestration/state_machine.py` - event -> state transitions
+- `services/director/orchestration/worker_loop.py` - bounded wave runner
+- `services/director/workforce/` - capability inference, selection, validation
+- `services/director/cognition/` - advisory cognition, calibration, memory
+- `services/director/evidence_verification.py` - WP-04 trust boundary
+- `services/action_outbox_worker.py` - publish outbox (the most robust component here)
+
+## Hard invariants (never weaken these)
+
+- Director admission/dispatch is **not** publish authorization. Publishing goes
+  through the Action Kernel / governed handoff + approval policy.
+- No producer self-attestation: a model/provider completion is never task
+  verification. `docs/WP04_VERIFICATION_AUTHORITY_CONTRACT.md` requires a
+  canonical workspace/mission/task-scoped evidence source plus an independent
+  signed verifier with operator-configured **public** keys.
+- Never generate, mint, or configure verifier keys; never accept a private key
+  in the Director.
+- `outcome_unknown` must never be relabeled success, and uncertain waves must
+  never auto-retry.
+
+## Verified weaknesses (from three analysis passes)
+
+1. Wave deadline < provider fallback chain: `MAX_RUN_SECONDS=120`,
+   `native_adapters.timeout_seconds=75`, NIM 90s + Cloudflare 30s. Route-aware
+   deadlines are missing; this caused the 2026-12-17 `outcome_unknown` incident.
+2. `outcome_unknown` has no transition out of it (`state_machine.py:1019-1027`);
+   only the flag-gated audited operator route can close it.
+3. No Director leadership election: every instance runs `_main_loop` +
+   `_event_drain_loop` (`core.py:1354-1362`); no `distributed_lock`.
+4. Verification is structurally blocked: only trusted evidence producer is
+   `kdo-tenant-health-facebook` (`api.py:1274-1285`).
+5. Cognition calibration ingests only VERIFIED/INEFFECTIVE outcomes, which can
+   never occur -> confidence is permanently uncalibrated.
+6. No Director metrics/SLOs; no alerting on blocked missions.
+7. 120 tests fail on `staging` (identical on baseline); CI runs only 17 curated jobs.
+8. Council/organism/meta_engine are read-only or decorative (council: 3 refs).
+9. Capacity/resource leases released on `except`, not `finally`; `CancelledError`
+   bypasses -> up to 900s slot leak.
+
+## Director intelligence intent (USER DESIGN GOAL - not implemented yet)
+
+Discussed 2026-12-17. The operator wants the Director to actually *think*, not
+just comply. Stated requirements, in their words:
+
+- Read the task, **infer the domain**, then spawn agents *relevant to that task*.
+  Example: a "gospel Facebook page" posting task should spawn a **writer** and a
+  **reviewer** who is a **theologian**; a database investigation should spawn a
+  **database specialist**.
+- Spawned agents should **talk to each other while working**, like human
+  coworkers discussing a job - not run as four parallel monologues.
+- Agents should be able to disagree, review each other, and revise.
+
+### Gap between that vision and the code
+
+Exists already:
+
+- Engine-to-engine Q&A plumbing: `runtime.ask_engine` (`runtime.py:3013`),
+  `answer_engine_question` (`:3084`), `reconcile_engine_question` (`:3304`);
+  routes `POST /missions/{id}/orchestration/messages` (+ `/answer`, `/reconcile`);
+  events `engine.answer.dispatching` / `engine.answer.received`; thread ids
+  `task:{task_id}`; `pending_questions` + `reconciled_questions` in state.
+- Disagreement vocabulary: `engine.challenge.raised` (`runtime.py:2721`,
+  validated `state_machine.py:1259`) - but only projections read it
+  (`mission_control_projection.py:213`, `collaboration_summary.py:93`). It never
+  blocks completion or forces a revision.
+- Capability inference: `workforce/inference.py::detect_content_publishing`
+  (keyword heuristic) + deterministic fallback; model inference is opt-in per
+  workspace allowlist.
+
+Missing:
+
+- **Role composition.** The *role* concept is absent from the contract:
+  `CapabilityRequirement` (`workforce/contracts.py:140-153`) carries capability,
+  necessity, rationale, confidence, evidence_refs, task_ids, requested_tools,
+  risk_class - and no role / persona / consumes / may_veto field. Inference can
+  say "needs capability X" but not "needs a theologian who reviews the writer and
+  may veto". (An earlier version of this file wrongly said the role set is
+  closed - see "Resolution reached" below.)
+- **Dialogue inside a wave.** `worker_loop.run_spawned_wave` uses
+  `asyncio.gather` over static `inputs` built in `api.py:3960-3977` (task_id,
+  capability, success_criteria, depends_on + a capped `inputs_preview`). The
+  adapter contract (`orchestration/contracts.py`) has no ask/question channel, so
+  an agent cannot consult a peer mid-wave. No shared blackboard; agents never see
+  each other's output.
+- **Reviewer with consequence.** No reviewer role, no revision round. WP-04
+  forbids an agent reviewer from producing PASS (that is producer
+  self-attestation), so a reviewer can only be a *quality gate*, not a verifier.
+
+### Key distinction to preserve
+
+Collaboration improves output quality and is allowed. Collaboration must never
+become verification authority. The theologian can veto a draft (producer-side
+quality gate); only canonical evidence + an independent signed verifier can mark
+a task PASS.
+
+### Resolution reached (2026-12-17)
+
+An earlier note in this file claimed "the spawnable role set is closed". That was
+wrong and is corrected here: **roles are composed, capabilities are declared.**
+
+- Role = `verb x domain knowledge x voice`. The verb set (research, write,
+  review, critique, analyze, publish) is small, audited and declared in
+  manifests. The role set is combinatorial and unbounded.
+- So 100 Facebook pages x 5 roles = 500 specialists costs nothing structurally:
+  that is 500 context packs over ~6 declared capabilities, not 500 engines or 500
+  manifests.
+- The Director may compose arbitrary roles per mission. It may not manufacture
+  authority: every composed role binds to a declared capability, validated by
+  `validate_workforce`. Model-proposed capabilities that do not exist surface as
+  `proposed_gaps` (`CapabilityInferenceResult.proposed_requirements`) and are
+  never auto-spawned.
+
+The real constraint at scale is **grounding, not agent count**. Composing a role
+does not create expertise; a persona on a generic engine confabulates confidently
+on narrow niches. Three context layers per page:
+
+| Layer | Status |
+| --- | --- |
+| Voice/stance (tone, audience, AI profile, content styles) | exists: `models/brand.py:190-211`, `config/content_styles.yaml` |
+| Niche knowledge (sources, doctrine, constraints) | missing |
+| Performance memory (what worked on THIS page) | missing from agent context; engagement is read in `proposals.py`, but the wave stub only gets brand_name/audience/voice capped at 500 chars |
+
+Platform breadth is the asset: 100 pages = 100 independent feedback loops. Feeding
+each page's outcomes back into its own context pack compounds niche expertise with
+no new code per niche. Nothing in the repo exploits this today.
+
+### Decisions taken
+
+- Reviewer veto **blocks completion** by default at scale. A stalled mission is
+  recoverable; a nonexistent theologian approving heresy on a client page is not.
+- Engagement is a **learning label, not publish authority**. Capturing it is
+  compatible with WP-04 and is what unblocks compounding.
+- Collaboration improves quality; it never becomes verification authority.
+
+### Build order agreed
+
+1. Role plan object: `role`, `persona_ref`, `binds_to_capability`, `consumes`,
+   `may_veto`.
+2. Per-page context pack: voice (have) + niche knowledge (build) + performance
+   history (capture).
+3. Blackboard + `consult(peer, question)` in the adapter contract. The runtime
+   already has `ask_engine` / `answer_engine_question` / `engine.challenge.raised`;
+   they are simply unwired from the wave.
+4. Outcome capture per page (engagement as a learning signal).
+5. Model inference on by default. Today
+   `KDO_DIRECTOR_WORKFORCE_MODEL_INFERENCE_ENABLED` plus a workspace allowlist
+   means the reasoning composer is off and only the keyword detector runs.
+
+### Implemented (2026-12-17, branch `feat/director-intelligence-substrate`)
+
+Four additive modules, 45 tests, no migrations, no hot-path change:
+
+- `services/director/workforce/role_plan.py` - plan-level composition over the
+  existing `RoleManifest` (persona ref, veto, artifact contracts, fail-closed
+  `validate_role_plan`).
+- `services/director/workforce/capability_gaps.py` - fleet-level aggregation of
+  per-mission `CapabilityGap` into a workspace-scoped report.
+- `services/entity_resolution.py` - deterministic workspace-partitioned entity
+  resolution; ambiguity reported, never merged.
+- `services/director/orchestration/attribution.py` - claim attribution with
+  injectable entailment; every branch fails closed; `publish_permitted` is
+  always False.
+
+CORRECTION recorded during implementation: `RoleManifest`, `synthesis.py` and
+`_validate_role` already existed, so role *composition* was partly built before
+this work. What was genuinely missing is the plan layer (persona, veto, artifact
+flow), fleet-level gap aggregation, entity resolution, and claim attribution.
+
+### Open items
+
+- Whether role composition may propose a role whose capability does not exist and
+  run it advisory-only (draft, clearly marked "no engine backs this"), or must
+  fail closed at composition with a gap report. Recommendation in the plan:
+  allow advisory-only, never in a wave that can publish.
+- **Full plan written:** `docs/DIRECTOR_ROLE_COMPOSITION.md` (diagnosis mapped to
+  phases, RoleSpec contract, persona packs, per-page context pack, blackboard +
+  in-wave dialogue, per-page learning loop, eval harness, invariants, risks,
+  open decisions). Not implemented, not committed.
+
+## Branch / PR state (2026-12-17)
+
+- `fix/director-uncertain-wave-reconciliation-handoff` -> PR #818 against
+  `staging`, 4 files, all 17 CI checks green, NOT merged.
+- This AGENTS.md is untracked and uncommitted; it is NOT part of PR #818.
+- Running pytest in this repo mutates tracked `*.pyc` files; restore with
+  `git checkout -- '*.pyc'` before committing.
