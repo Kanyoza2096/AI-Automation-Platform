@@ -13,7 +13,7 @@ request so the middleware can make one explicit, auditable exception.
 
 from __future__ import annotations
 
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -53,12 +53,15 @@ def is_inspection_request(request: Any) -> bool:
     return path.startswith(INSPECTION_PATH_PREFIX)
 
 
-def set_inspection_context(ctx: InspectionRequestContext) -> None:
-    _inspection_ctx.set(ctx)
+def set_inspection_context(ctx: InspectionRequestContext) -> Token:
+    return _inspection_ctx.set(ctx)
 
 
-def clear_inspection_context() -> None:
-    _inspection_ctx.set(None)
+def clear_inspection_context(token: Optional[Token] = None) -> None:
+    if token is not None:
+        _inspection_ctx.reset(token)
+    else:
+        _inspection_ctx.set(None)
 
 
 def get_inspection_context() -> Optional[InspectionRequestContext]:

@@ -8,6 +8,10 @@ from core.redis_client import UpstashRedisClient
 logger = logging.getLogger("kanyoza.core.rate_limiter")
 
 
+class SharedRateLimitUnavailable(RuntimeError):
+    """The shared Redis-backed limiter is not ready; callers must fail closed."""
+
+
 class RateLimiter:
     """Workspace-aware and general rate limiter using Redis with thread-safe in-memory fallback.
     
@@ -65,6 +69,41 @@ class RateLimiter:
                 self._local_counters[key].append(now)
                 return True
             return False
+
+    # ── Shared-only rate limiting ──────────────────────────────────────
+
+    def shared_backend_ready(self) -> bool:
+        """True only when a Redis transport is configured and reachable.
+
+        The ordinary ``is_allowed`` path intentionally falls back to a
+        process-local window. Callers that require a cross-instance quota must
+        check this method and use ``is_allowed_shared`` instead.
+        """
+        redis = self.redis
+        if redis is None:
+            return False
+        config = getattr(redis, "config", None)
+        if config is None or not getattr(config, "enabled", False):
+            return False
+        if getattr(redis, "mode", "fallback") == "fallback":
+            return False
+        return bool(getattr(redis, "is_available", False))
+
+    def is_allowed_shared(self, key: str, max_per_minute: int) -> bool:
+        """Check a shared quota against Redis only; never use local fallback.
+
+        Raises ``SharedRateLimitUnavailable`` when the Redis backend is absent,
+        unreachable, or fails mid-check. Callers must translate that into a
+        fail-closed response (for example HTTP 503), not a local allowance.
+        """
+        if not self.shared_backend_ready():
+            raise SharedRateLimitUnavailable("shared_redis_not_ready")
+        try:
+            current = self.redis.incr_with_expiry(f"ratelimit:{key}", 60)
+        except Exception as exc:
+            logger.warning("Shared Redis rate limit check failed: %s", exc)
+            raise SharedRateLimitUnavailable("shared_redis_error") from exc
+        return current <= max_per_minute
 
     # ── Config management ──────────────────────────────────────────────
 

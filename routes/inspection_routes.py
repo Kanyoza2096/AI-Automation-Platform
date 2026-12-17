@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from core.request_context import RequestContext
+from core.rate_limiter import SharedRateLimitUnavailable
 from core.security.deps import require_auth_context
 from services.workspace_inspection_read_model import (
     COLLECTIONS,
@@ -67,8 +68,10 @@ def _rate_limiter(request: Request):
 async def _enforce_rate_limit(request: Request, ctx: RequestContext, workspace_id: str) -> None:
     """Fail-closed per-principal/per-workspace read-tier limit.
 
-    Uses only the canonical ``core.rate_limiter.RateLimiter``. If the limiter
-    cannot be resolved or raises, the endpoint is disabled rather than allowed.
+    Uses only the canonical ``core.rate_limiter.RateLimiter`` and requires its
+    shared Redis backend to be active. The limiter's process-local fallback is
+    intentionally not accepted for this namespace: a multi-instance gateway
+    must not treat a per-process window as a shared quota.
     """
     limiter = _rate_limiter(request)
     if limiter is None:
@@ -76,10 +79,21 @@ async def _enforce_rate_limit(request: Request, ctx: RequestContext, workspace_i
             status_code=503,
             detail="inspection_unavailable:rate_limiter_unavailable",
         )
+    if not limiter.shared_backend_ready():
+        raise HTTPException(
+            status_code=503,
+            detail="inspection_unavailable:shared_rate_limiter_unavailable",
+        )
     key = f"inspection:read:{ctx.principal_id}:{workspace_id}"
     try:
         allowed = await asyncio.to_thread(
-            limiter.is_allowed, key, INSPECTION_READS_PER_MINUTE
+            limiter.is_allowed_shared, key, INSPECTION_READS_PER_MINUTE
+        )
+    except SharedRateLimitUnavailable as exc:
+        logger.warning("Inspection shared rate limiter unavailable: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="inspection_unavailable:shared_rate_limiter_unavailable",
         )
     except Exception:  # noqa: BLE001 - fail closed
         logger.warning("Inspection rate limiter failed", exc_info=True)

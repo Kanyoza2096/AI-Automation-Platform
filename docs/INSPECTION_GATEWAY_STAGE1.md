@@ -16,7 +16,9 @@ request path is unchanged:
 1. Authentication still runs (`middleware/request_context_middleware.py`,
    `RequestContextMiddleware._authenticate`).
 2. `RequestContext` is still bound from the authenticated identity
-   (`core/request_context.py`, `bind_from_auth_identity`).
+   (`core/request_context.py`, `bind_from_auth_identity_with_token`). ContextVars
+   are reset with the tokens returned by their setters, so a nested/outer context
+   is restored instead of being cleared to `None`.
 3. Workspace membership / species-selector validation still runs before the
    inspection exception is considered.
 4. Tenant isolation still applies. The inspection path workspace must equal the
@@ -72,31 +74,50 @@ Response headers:
 - `X-Correlation-ID` when available
 
 Bounds: `limit` 1–100 (default 25), `offset` 0–10,000. Record redaction bounds
-depth, string length, list length and key count. Structured credential keys
-(`secret`, `token`, `password`, `authorization`, `credential`, `api_key`,
-`private_key`, `cookie`, `session_id`, `bearer`, `signing_key`) and structured
-PII keys (`email`, `phone`, `address`, `ssn`, `passport`, `date_of_birth`,
-`full_name`, `first_name`, `last_name`, `recipient`, `contact_email`) are
-replaced with a redaction marker. Bearer tokens and email addresses in free
-text are masked.
+depth, string length, list length and key count.
+
+Stage 1 uses a **tight projection** rather than a general PII classifier. The
+following columns are not selected at all, so they cannot appear in a response:
+
+- free text: `reason`, `outcome`, `parameters`, `output`, `error`, `evidence`,
+  `objective`, `last_error`, `purpose`, `trigger`, `disposition`;
+- opaque JSON: `metadata`, `votes`, `declared_capabilities`, `event_json`,
+  `result_summary_json`;
+- external/provider identifiers: `provider_request_id`, `provider_object_id`,
+  `platform_post_id`;
+- client idempotency material: `idempotency_key`;
+- identity fingerprints: `identity_fingerprint`.
+
+The remaining columns are stable identifiers, labels, statuses, counters and
+timestamps. Structured credential/PII keys (`secret`, `token`, `password`,
+`authorization`, `credential`, `api_key`, `private_key`, `cookie`, `session_id`,
+`bearer`, `signing_key`, `email`, `phone`, `address`, `ssn`, `passport`,
+`date_of_birth`, `full_name`, `first_name`, `last_name`, `recipient`,
+`contact_email`) are still replaced with a redaction marker, and bearer tokens,
+email addresses and common phone formats in remaining strings are masked. This
+does **not** claim to classify arbitrary prose: arbitrary prose is excluded by
+projection, not sanitized by a DLP engine.
 
 ## 4. Rate limiting
 
 Inspection reads use only the canonical
-`core.rate_limiter.RateLimiter` resolved from the application container.
+`core.rate_limiter.RateLimiter` resolved from the application container, and
+require its **shared Redis backend** to be active.
 
 - Key: `inspection:read:{principal_id}:{workspace_id}`.
 - Limit: 60 requests/minute per principal/workspace.
-- Missing limiter or limiter error: HTTP 503
-  (`inspection_unavailable:rate_limiter_unavailable` /
-  `inspection_unavailable:rate_limiter_error`). The endpoint is disabled, not
-  opened.
+- The counter is incremented with an atomic Redis `INCR` + `EXPIRE` operation
+  (`UpstashRedisClient.incr_with_expiry`). The process-local fallback is never
+  used for this namespace.
+- Missing limiter: HTTP 503 (`inspection_unavailable:rate_limiter_unavailable`).
+- Redis transport absent, disabled, unavailable, or failing: HTTP 503
+  (`inspection_unavailable:shared_rate_limiter_unavailable`). The endpoint is
+  disabled, not opened.
 - Limit exceeded: HTTP 429 with `Retry-After: 60`.
 
-Limitation: the canonical limiter falls back to a thread-safe in-process
-window when Redis is unavailable. That still enforces a limit per process, but
-it is not a shared multi-instance quota. A durable shared read-tier quota
-remains a documented gap.
+This is intentionally stricter than routes that accept the limiter's
+in-process fallback. A multi-instance gateway cannot treat a per-process window
+as a shared quota, so inspection fails closed until Redis is ready.
 
 ## 5. Sources verified and sources rejected
 
@@ -122,8 +143,11 @@ Deliberately rejected:
 | `api/timeline_routes.py` | Composes in-memory decision/bus state and has weak correlation-scoped reads; not a durable tenant-scoped source. |
 | `services.intelligence_brain_read_model` preconfigured sources | The module's configured columns for `director_decisions` / `council_decisions` do not match the actual migrations (`decision`/`created_at` vs `payload`/`timestamp`, and `payload` vs topic/decision columns). Only its generic `SupabaseTableSource` adapter is reused, with columns verified per table. |
 | `recommendation_ledger` in `vnext_platform_control_plane_read_model` | No migration defines this table; the real durable recommendation tables are `business_intelligence_recommendations` / `..._events`. Not exposed in Stage 1. |
-| `agent_autonomous_runs.event_json`, `result_summary_json` | Opaque raw payloads; excluded to avoid returning unclassified content. |
-| `action_outbox.idempotency_key` | Client-supplied idempotency material; excluded from the projection. |
+| `decisions.reason`, `decisions.outcome`, `decisions.votes`, `decisions.metadata` | Unclassified free text / opaque JSON; excluded by projection. |
+| `external_execution_ledger.error`, `...evidence`, `...provider_request_id`, `...provider_object_id` | Provider payload/error material and external identifiers; excluded by projection. |
+| `action_outbox.parameters`, `...output`, `...error`, `...provider_object_id`, `...idempotency_key` | Action payloads, errors, provider IDs and client idempotency material; excluded by projection. |
+| `agent_identities.name`, `...purpose`, `...declared_capabilities`, `...metadata` | Free-text/opaque identity metadata; excluded by projection. |
+| `agent_autonomous_runs.objective`, `...trigger`, `...disposition`, `...last_error`, `...event_json`, `...result_summary_json` | Free text and opaque raw payloads; excluded by projection. |
 | Any `platform` scope | Stage 1 refuses platform-wide data. Species principals without an explicit validated tenant selector are rejected. |
 
 ## 6. Explicit gaps
@@ -132,11 +156,16 @@ Deliberately rejected:
   collections and a source descriptor.
 - No platform-wide aggregate is exposed.
 - No cross-workspace search or global listing exists.
-- No durable multi-instance rate-limit quota is provided; the canonical
-  limiter's in-process fallback is the only degraded path.
-- Free-text fields are bounded and mask bearer tokens and emails, but Stage 1
-  does not provide a full DLP classification engine for arbitrary personal data
-  embedded in free text.
+- Rate limiting requires a ready shared Redis backend. If Redis is absent or
+  unavailable, inspection endpoints return 503; there is no permissive local
+  fallback.
+- Stage 1 excludes unclassified free-text and opaque JSON columns rather than
+  claiming full DLP classification. It masks bearer tokens, emails and common
+  phone formats in the remaining label/ID strings, but it is not a general
+  personal-data classification engine.
+- Workspace isolation is enforced by the canonical authenticated context plus a
+  query-time `.eq("workspace_id", bound_workspace)` on every collection. Stage 1
+  does not add a second membership lookup beyond that canonical path.
 - Additional authoritative sources require a separate per-source verification
   of schema, workspace scope, RLS and read-only behavior before exposure.
 - No execution, admission, dispatch, agent-spawn, publishing or mutation route
@@ -148,10 +177,10 @@ Commands run in this workspace:
 
 ```text
 python -m pytest tests/test_inspection_gateway_stage1.py -q
-# 15 passed
+# 30 passed
 
 python -m pytest tests/tenancy tests/test_inspection_gateway_stage1.py -q
-# 34 passed
+# 49 passed
 
 python -m pytest tests/security -q
 # 119 passed, 2 skipped
@@ -163,6 +192,19 @@ python -m pytest tests/test_auth_dependency_direct_call.py \
 
 python -m pytest tests/test_route_hardening_contracts.py -q
 # 7 passed
+
+python -m pytest tests/test_distributed_lock.py -q
+# 16 passed
+
+python -m pytest tests/test_workspace_context_fail_closed.py \
+  tests/security/test_tenant_isolation_matrix.py \
+  tests/security/test_global_surface_authorization.py \
+  tests/security/test_control_plane_authorization.py \
+  tests/security/test_platform_authority.py \
+  tests/security/test_phase2_fail_closed.py \
+  tests/architecture/test_core_resource_boundaries.py \
+  tests/test_route_wiring_audit.py -q
+# 40 passed
 ```
 
 The focused suite proves:
@@ -175,7 +217,26 @@ The focused suite proves:
 6. Non-inspection authenticated requests still call `ensure_started`.
 7. Inspection routes are GET-only; a POST is rejected with 405 and does not
    take the inspection lifecycle exception.
-8. Responses are bounded, `no-store`, `Vary: Authorization, Cookie`, redacted
-   and provenance-bearing.
-9. A missing limiter fails closed with 503; exceeding the limit returns 429.
-10. The inspection route module contains no execution/mutation hooks.
+8. Every collection query includes a query-time `workspace_id` equality filter.
+9. Responses are bounded, `no-store`, `Vary: Authorization, Cookie`, and
+   provenance-bearing; unclassified free-text/opaque columns are not selected.
+10. A missing limiter or a non-shared/unavailable Redis backend fails closed with
+    503; exceeding the shared limit returns 429.
+11. The inspection route module contains no execution/mutation hooks.
+12. ContextVar setters return tokens and the middleware resets them in reverse
+    order, restoring any outer context.
+
+## 8. PR review follow-up (same branch)
+
+- Rate limiting now requires the shared Redis backend and returns 503 when it is
+  absent, disabled, unavailable or failing. The in-process fallback is not used
+  for inspection reads.
+- Collection projections were tightened. Unclassified free-text, opaque JSON,
+  provider identifiers, idempotency material and identity fingerprints are not
+  selected.
+- Remaining strings are defensively masked for bearer tokens, emails and common
+  phone formats. This is not a claim of general DLP coverage.
+- ContextVar setters now return tokens; the middleware resets them in reverse
+  order so a prior context is restored instead of cleared.
+- Tests now assert query-time `workspace_id` filtering for every collection and
+  prove forbidden columns never appear in responses.

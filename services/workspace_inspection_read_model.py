@@ -53,6 +53,9 @@ _TOKEN_METRIC_KEYS = frozenset(
 )
 _EMAIL_VALUE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _BEARER_VALUE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]+")
+_PHONE_VALUE = re.compile(
+    r"(?<!\d)(?:\+[1-9]\d{0,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)"
+)
 
 
 class DurableStoreUnavailable(RuntimeError):
@@ -74,14 +77,17 @@ class InspectionCollection:
 
 # Only tables confirmed durable and workspace-scoped in the migrations below.
 # ``external_execution_ledger.workspace_id`` is TEXT after migration 033.
+#
+# Stage 1 intentionally projects only stable identifiers, labels, statuses,
+# counters and timestamps. Unclassified free text and opaque JSON columns are
+# excluded entirely rather than passed through a best-effort PII mask.
 COLLECTIONS: dict[str, InspectionCollection] = {
     "decisions": InspectionCollection(
         name="decisions",
         table="decisions",
         columns=(
             "decision_id,source,action_name,approved,correlation_id,risk_level,"
-            "reason,votes,metadata,outcome,outcome_at,outcome_score,"
-            "outcome_source,platform_post_id,created_at"
+            "outcome_at,outcome_score,outcome_source,created_at"
         ),
         order_column="created_at",
         id_column="decision_id",
@@ -92,8 +98,7 @@ COLLECTIONS: dict[str, InspectionCollection] = {
         name="executions",
         table="external_execution_ledger",
         columns=(
-            "execution_id,action,status,attempt,provider,provider_request_id,"
-            "provider_object_id,error,evidence,created_at,updated_at"
+            "execution_id,action,status,attempt,provider,created_at,updated_at"
         ),
         order_column="created_at",
         id_column="execution_id",
@@ -107,9 +112,8 @@ COLLECTIONS: dict[str, InspectionCollection] = {
         name="action-intents",
         table="action_outbox",
         columns=(
-            "intent_id,action_type,parameters,risk_level,decision_id,"
-            "correlation_id,source,status,execution_id,provider_object_id,"
-            "output,error,attempts,created_at,updated_at"
+            "intent_id,action_type,risk_level,decision_id,correlation_id,"
+            "source,status,execution_id,attempts,created_at,updated_at"
         ),
         order_column="created_at",
         id_column="intent_id",
@@ -120,8 +124,7 @@ COLLECTIONS: dict[str, InspectionCollection] = {
         name="agents",
         table="agent_identities",
         columns=(
-            "agent_id,name,purpose,agent_class,version,status,"
-            "declared_capabilities,metadata,created_at,updated_at"
+            "agent_id,agent_class,version,status,created_at,updated_at"
         ),
         order_column="created_at",
         id_column="agent_id",
@@ -132,9 +135,8 @@ COLLECTIONS: dict[str, InspectionCollection] = {
         name="runs",
         table="agent_autonomous_runs",
         columns=(
-            "run_id,agent_id,plan_id,objective,workflow_id,trigger,status,"
-            "disposition,version,attempt,reconciliation_required,last_error,"
-            "created_at,updated_at"
+            "run_id,agent_id,plan_id,workflow_id,status,version,attempt,"
+            "reconciliation_required,created_at,updated_at"
         ),
         order_column="created_at",
         id_column="run_id",
@@ -173,15 +175,19 @@ def _redact_string(value: str) -> str:
         value = _BEARER_VALUE.sub("[redacted:bearer]", value)
     if _EMAIL_VALUE.search(value):
         value = _EMAIL_VALUE.sub("[redacted:email]", value)
+    if _PHONE_VALUE.search(value):
+        value = _PHONE_VALUE.sub("[redacted:phone]", value)
     return value
 
 
 def redact(value: Any, depth: int = 0) -> Any:
     """Bound and redact one record before it leaves the backend.
 
-    Redaction keeps the key so a consumer can distinguish "present but
-    withheld" from "absent". Structured credential/PII keys are redacted, and
-    obvious bearer tokens and email addresses in free text are masked.
+    Structured credential/PII keys are redacted, and obvious bearer tokens,
+    email addresses and common phone formats in the remaining label/ID strings
+    are masked. This is deliberately not a general PII classifier: Stage 1
+    excludes unclassified free-text and opaque JSON columns at projection time
+    instead of claiming that arbitrary prose has been classified.
     """
     if depth > _MAX_DEPTH:
         return "[depth limit]"

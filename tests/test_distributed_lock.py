@@ -233,3 +233,50 @@ def test_distributed_lock_fails_closed_when_heartbeat_loses_ownership():
     assert lock.is_lease_valid is False
     lock.release()
     assert redis.value == "new-owner-token"
+
+
+def test_incr_with_expiry_refuses_memory_fallback_when_redis_disabled():
+    import pytest
+    from core.redis_client import RedisConnectionError
+
+    client = UpstashRedisClient(RedisConfig(enabled=False))
+    with pytest.raises(RedisConnectionError, match="Redis unavailable"):
+        client.incr_with_expiry("ratelimit:inspection:read:u:ws", 60)
+
+
+def test_incr_with_expiry_uses_atomic_eval(monkeypatch):
+    client = UpstashRedisClient(RedisConfig(enabled=False))
+    client.config.enabled = True
+    client.mode = "upstash"
+    client._available = True
+    client._request_budget = 100
+    calls = []
+
+    def fake_cmd(*args):
+        calls.append(args)
+        return {"result": 2}
+
+    monkeypatch.setattr(client, "_cmd", fake_cmd)
+    assert client.incr_with_expiry("ratelimit:inspection:read:u:ws", 60) == 2
+    assert calls[0][0] == "EVAL"
+    assert calls[0][2] == "1"
+    assert calls[0][3] == "ratelimit:inspection:read:u:ws"
+    assert calls[0][4] == "60"
+
+
+def test_incr_with_expiry_fails_closed_on_transport_error(monkeypatch):
+    import pytest
+    from core.redis_client import RedisConnectionError
+
+    client = UpstashRedisClient(RedisConfig(enabled=False))
+    client.config.enabled = True
+    client.mode = "upstash"
+    client._available = True
+    client._request_budget = 100
+
+    def fake_cmd(*args):
+        raise RuntimeError("simulated transport failure")
+
+    monkeypatch.setattr(client, "_cmd", fake_cmd)
+    with pytest.raises(RedisConnectionError, match="Atomic INCR failed"):
+        client.incr_with_expiry("ratelimit:inspection:read:u:ws", 60)
