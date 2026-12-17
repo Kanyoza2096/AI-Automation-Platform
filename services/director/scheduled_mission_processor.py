@@ -660,8 +660,17 @@ class ScheduledMissionProposalProcessor:
                 or str(item.get("capability") or "").startswith("research."))
             for item in proposal_tasks
         )
-        publish_handoff = (str(proposal.get("trigger_source") or "").strip().lower() in {"manual", "scheduled"}
-            and has_kb_content_path and has_no_internet_research)
+        publish_handoff = (
+            (
+                str(proposal.get("trigger_source") or "").strip().lower() == "scheduled"
+                or (
+                    str(proposal.get("trigger_source") or "").strip().lower() == "manual"
+                    and proposal.get("publication_intent") is True
+                )
+            )
+            and has_kb_content_path
+            and has_no_internet_research
+        )
         try:
             from services.director_workload_identity_client import (
                 get_director_workload_session_manager,
