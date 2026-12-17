@@ -98,7 +98,10 @@ and records an access-denied audit event.
 ## Expected audit evidence
 
 Every decision writes one row to the canonical `audit_logs` table through
-`core.audit_service.AuditService`, and emits a structured log line.
+`core.audit_service.AuditService`, and emits a structured log line. When the
+Director app starts with a database-backed store and the canonical audit
+service has no client yet, the app attaches that Supabase client to the service
+so records persist instead of only logging.
 
 Allowed:
 
@@ -141,7 +144,9 @@ or any credential material.
   identities that need access.
 - Rate limiting is per workspace and actor. It uses the existing
   `RateLimiter`, which falls back to process-local counters if Redis is
-  unavailable.
+  unavailable. If the limiter cannot be constructed at all, the route fails
+  closed with HTTP 503 `rate_limit_unavailable` and does not call the preview
+  service.
 - Audit persistence through `audit_logs` is best-effort. A structured warning
   is logged if the write fails.
 - Disabling the flag requires an environment change and restart/redeploy of the

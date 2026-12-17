@@ -63,11 +63,13 @@ class _ForbiddenCallRecorder:
     def __init__(self, inner) -> None:
         self.inner = inner
         self.forbidden_invocations: list[str] = []
+        self.preview_calls = 0
 
     async def load_snapshot(self, **kwargs):
         return await self.inner.load_snapshot(**kwargs)
 
     async def preview_swarm(self, **kwargs):
+        self.preview_calls += 1
         return await self.inner.preview_swarm(**kwargs)
 
     def __getattr__(self, name):
@@ -447,6 +449,29 @@ def test_rate_limit_denies_and_audits(monkeypatch):
     assert entry["metadata"]["reason"] == "rate_limited"
 
 
+def test_missing_rate_limiter_fails_closed_before_preview(monkeypatch):
+    store = _target_store()
+    inner_runtime = _runtime(store)
+    runtime = _ForbiddenCallRecorder(inner_runtime)
+    app = _build_app(monkeypatch, runtime, context=_authorized_context())
+    app.state.director_workforce_preview_rate_limiter = None
+    version_before = store.row["version"]
+    snapshot_before = copy.deepcopy(store.row["state_snapshot"])
+
+    response = _post(app)
+
+    assert response.status_code == 503, response.text
+    entry = _denied_events(app.state.preview_access_audit)[0]
+    assert entry["metadata"]["reason"] == "rate_limit_unavailable"
+    assert entry["metadata"]["http_status"] == 503
+    assert _allowed_events(app.state.preview_access_audit) == []
+    assert runtime.preview_calls == 0
+    assert runtime.forbidden_invocations == []
+    assert store.events == []
+    assert store.row["version"] == version_before
+    assert store.row["state_snapshot"] == snapshot_before
+
+
 def test_oversized_request_is_denied(monkeypatch):
     runtime = _runtime(_target_store())
     app = _build_app(
@@ -586,3 +611,246 @@ def _signed_headers(secret: str, *, actor: str = "gateway-owner-1", role: str = 
         "x-kcpg-context-signature": signature,
         "X-Workspace-ID": TARGET_WORKSPACE,
     }
+
+
+class _FakeAuditDb:
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    def table(self, name: str):
+        assert name == "audit_logs"
+        rows = self.rows
+
+        class _Query:
+            def insert(self, entry):
+                self.entry = entry
+                return self
+
+            def execute(self):
+                rows.append(self.entry)
+                return SimpleNamespace(data=[self.entry])
+
+        return _Query()
+
+
+def test_canonical_audit_service_persists_allowed_and_denied(monkeypatch):
+    from core.audit_service import audit_service
+
+    db = _FakeAuditDb()
+    monkeypatch.setattr(audit_service, "_db", db, raising=False)
+
+    runtime = _runtime(_target_store())
+    app = _build_app(monkeypatch, runtime, context=_authorized_context())
+    app.state.director_workforce_preview_audit_sink = None
+
+    response = _post(
+        app,
+        headers={**USER_BEARER, "X-Correlation-ID": "corr-audit-1"},
+    )
+    assert response.status_code == 200, response.text
+    assert len(db.rows) == 1
+    allowed = db.rows[0]
+    assert allowed["action"] == preview_access.AUDIT_ALLOWED_EVENT
+    assert allowed["result"] == "success"
+    assert allowed["actor"] == "operator-1"
+    assert allowed["workspace_id"] == TARGET_WORKSPACE
+    assert allowed["resource_id"] == TARGET_MISSION
+    assert allowed["correlation_id"] == "corr-audit-1"
+    assert allowed["metadata"]["execution_authority_granted"] is False
+    assert allowed["metadata"]["publish_allowed"] is False
+
+    db.rows.clear()
+    denied_app = _build_app(
+        monkeypatch,
+        runtime,
+        context=_context(workspace=OTHER_WORKSPACE, role="owner", permissions=()),
+    )
+    denied_app.state.director_workforce_preview_audit_sink = None
+    denied_response = _post(denied_app)
+    assert denied_response.status_code == 403, denied_response.text
+    assert len(db.rows) == 1
+    denied = db.rows[0]
+    assert denied["action"] == preview_access.AUDIT_DENIED_EVENT
+    assert denied["result"] == "denied"
+    assert denied["metadata"]["reason"] == "workspace_not_permitted"
+    assert denied["workspace_id"] == OTHER_WORKSPACE
+
+
+class _FakeAuth:
+    def get_user(self, token):
+        return SimpleNamespace(
+            user=SimpleNamespace(email="admin@example.com", id="user-admin-1")
+        )
+
+
+class _FakeTable:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def select(self, *args, **kwargs):
+        return self
+
+    def eq(self, *args, **kwargs):
+        return self
+
+    def limit(self, *args, **kwargs):
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=list(self._rows))
+
+
+class _FakeSupabase:
+    def __init__(self) -> None:
+        self.auth = _FakeAuth()
+
+    def table(self, name):
+        if name == "workspaces":
+            return _FakeTable(
+                [
+                    {
+                        "id": TARGET_WORKSPACE,
+                        "status": "active",
+                        "owner_email": "workspace-owner@example.com",
+                    }
+                ]
+            )
+        if name == "workspace_members":
+            return _FakeTable(
+                [
+                    {
+                        "workspace_id": TARGET_WORKSPACE,
+                        "role": "admin",
+                        "accepted_at": "2026-01-01T00:00:00Z",
+                    }
+                ]
+            )
+        return _FakeTable([])
+
+
+def _build_mounted_app(monkeypatch, runtime, *, supabase_client):
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    monkeypatch.delenv("KDO_DIRECTOR_WORKFORCE_MODEL_INFERENCE_ENABLED", raising=False)
+    monkeypatch.setenv(preview_access.PREVIEW_ACCESS_ENABLED_ENV, "true")
+
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "master_api_token", "master-test-token", raising=False)
+    monkeypatch.setattr(
+        settings, "python_service_token", "service-test-token", raising=False
+    )
+
+    from core.organism import organism_registry
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(organism_registry, "ensure_started", _noop, raising=False)
+    # The middleware resolves its Supabase client from the module shim first,
+    # so expose the test client through the same boundary production uses.
+    monkeypatch.setattr(
+        "services.supabase._service_client", supabase_client, raising=False
+    )
+    monkeypatch.setattr(
+        "services.supabase._anon_client", supabase_client, raising=False
+    )
+
+    from fastapi import FastAPI
+    from middleware.request_context_middleware import RequestContextMiddleware
+    from services.director import Director, create_app as create_director_app
+
+    director_app = create_director_app(Director(supabase_client=None))
+    audit: list[dict] = []
+    director_app.state.director_mission_runtime = runtime
+    director_app.state.director_workforce_preview_audit_sink = audit.append
+    director_app.state.director_workforce_preview_rate_limiter = _AllowLimiter()
+
+    container = SimpleNamespace(
+        supabase_service=SimpleNamespace(client=supabase_client)
+    )
+    parent = FastAPI()
+    parent.state.container = container
+    director_app.state.container = container
+    parent.mount("/director", director_app)
+    parent.add_middleware(RequestContextMiddleware)
+    return parent, audit
+
+
+def test_real_middleware_binds_supabase_jwt_human_and_allows(monkeypatch):
+    runtime = _runtime(_target_store())
+    parent, audit = _build_mounted_app(
+        monkeypatch, runtime, supabase_client=_FakeSupabase()
+    )
+
+    response = TestClient(parent).post(
+        "/director" + _url(),
+        headers={"Authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.fake.signature"},
+        json=_body(),
+    )
+
+    assert response.status_code == 200, response.text
+    entry = _allowed_events(audit)[0]
+    assert entry["actor"] == "user-admin-1"
+    assert entry["workspace_id"] == TARGET_WORKSPACE
+    assert entry["metadata"]["role"] == "admin"
+    assert response.json()["preview_access"]["scope"] == "design_preview_only"
+    assert runtime.store.events == []
+
+
+def test_real_middleware_binds_kcpg_human_envelope_and_allows(monkeypatch):
+    secret = "test-kcpg-context-secret-that-is-long-enough"
+    monkeypatch.setenv("KCPG_CONTEXT_SIGNING_SECRET", secret)
+    runtime = _runtime(_target_store())
+    parent, audit = _build_mounted_app(
+        monkeypatch, runtime, supabase_client=_FakeSupabase()
+    )
+
+    response = TestClient(parent).post(
+        "/director" + _url(),
+        headers={"X-API-Key": "service-test-token", **_signed_headers(secret)},
+        json=_body(),
+    )
+
+    assert response.status_code == 200, response.text
+    entry = _allowed_events(audit)[0]
+    assert entry["actor"] == "gateway-owner-1"
+    assert entry["workspace_id"] == TARGET_WORKSPACE
+    assert entry["metadata"]["role"] == "owner"
+    assert runtime.store.events == []
+
+
+def test_real_middleware_rejects_unsigned_service_identity(monkeypatch):
+    runtime = _runtime(_target_store())
+    parent, audit = _build_mounted_app(
+        monkeypatch, runtime, supabase_client=_FakeSupabase()
+    )
+
+    response = TestClient(parent).post(
+        "/director" + _url(),
+        headers={
+            "X-API-Key": "service-test-token",
+            "X-Workspace-ID": TARGET_WORKSPACE,
+        },
+        json=_body(),
+    )
+
+    assert response.status_code == 403, response.text
+    entry = _denied_events(audit)[0]
+    assert entry["metadata"]["reason"] == "human_workspace_identity_required"
+    assert runtime.store.events == []
+
+
+def test_create_app_wires_canonical_audit_client_when_missing(monkeypatch):
+    from core.audit_service import audit_service
+    from services.director import Director, create_app
+
+    fake_client = object()
+    monkeypatch.setattr(audit_service, "_db", None, raising=False)
+    director = Director(supabase_client=None)
+    director.store = SimpleNamespace(supabase=fake_client)
+
+    create_app(director)
+
+    assert audit_service._db is fake_client

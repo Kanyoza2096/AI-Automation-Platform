@@ -592,7 +592,8 @@ def create_app(director: Director, *, redis_client=None):
         app.state.director_editorial_draft_store = None
 
     # Temporary workforce preview access: shared limiter and audit sink.
-    # The route itself is inert until the opt-in flag is enabled.
+    # The route is inert until the opt-in flag is enabled, and it fails closed
+    # with HTTP 503 if no limiter can be constructed.
     try:
         from core.rate_limiter import RateLimiter
 
@@ -604,6 +605,20 @@ def create_app(director: Director, *, redis_client=None):
         )
         app.state.director_workforce_preview_rate_limiter = None
     app.state.director_workforce_preview_audit_sink = None
+    try:
+        from core.audit_service import audit_service as canonical_audit_service
+
+        audit_client = getattr(getattr(director, "store", None), "supabase", None)
+        if (
+            audit_client is not None
+            and getattr(canonical_audit_service, "_db", None) is None
+        ):
+            canonical_audit_service.set_supabase_client(audit_client)
+    except Exception as exc:
+        log.warning(
+            "Director canonical audit service wiring unavailable: %s",
+            type(exc).__name__,
+        )
 
     workload_authenticator = None
     workload_replay_store = None
@@ -3871,35 +3886,45 @@ def create_app(director: Director, *, redis_client=None):
             )
 
         limiter = getattr(app.state, "director_workforce_preview_rate_limiter", None)
-        if limiter is not None:
-            try:
-                allowed = await asyncio.to_thread(
-                    limiter.is_allowed,
-                    access.rate_limit_key(principal),
-                    access.preview_access_rate_limit_per_minute(),
-                )
-            except Exception as exc:
-                log.warning(
-                    "Director workforce preview rate limiter failed: %s",
-                    type(exc).__name__,
-                )
-                await _deny(
-                    "rate_limit_unavailable",
-                    503,
-                    "Workforce preview rate limiting is unavailable",
-                    actor_id=principal.actor_id,
-                    workspace_id=principal.workspace_id,
-                    role=principal.role,
-                )
-            if not allowed:
-                await _deny(
-                    "rate_limited",
-                    429,
-                    "Too many workforce preview requests",
-                    actor_id=principal.actor_id,
-                    workspace_id=principal.workspace_id,
-                    role=principal.role,
-                )
+        if limiter is None:
+            # Fail closed: a missing limiter must never silently bypass the
+            # documented rate-limit contract.
+            await _deny(
+                "rate_limit_unavailable",
+                503,
+                "Workforce preview rate limiting is unavailable",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        try:
+            allowed = await asyncio.to_thread(
+                limiter.is_allowed,
+                access.rate_limit_key(principal),
+                access.preview_access_rate_limit_per_minute(),
+            )
+        except Exception as exc:
+            log.warning(
+                "Director workforce preview rate limiter failed: %s",
+                type(exc).__name__,
+            )
+            await _deny(
+                "rate_limit_unavailable",
+                503,
+                "Workforce preview rate limiting is unavailable",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        if not allowed:
+            await _deny(
+                "rate_limited",
+                429,
+                "Too many workforce preview requests",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
 
         try:
             payload = await access.read_bounded_json_body(
