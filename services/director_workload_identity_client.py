@@ -463,6 +463,7 @@ class DirectorWorkloadClient:
                         "Manual trigger receipt storage is unavailable": "manual_trigger_receipt_store_unavailable",
                         "Manual trigger receipt verification failed": "manual_trigger_receipt_verification_failed",
                         "Durable manual trigger receipt does not match this mission": "manual_trigger_receipt_mismatch",
+                        "Manual trigger request is proposal-only and does not request publication": "manual_publication_intent_not_requested",
                         "Only authenticated manual or due scheduled missions can publish": "trigger_source_not_publishable",
                         "A canonical mission task is missing": "canonical_mission_task_missing",
                         "Internet research tasks are not permitted in the autonomous publishing path": "internet_research_forbidden",
