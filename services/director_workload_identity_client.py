@@ -438,6 +438,7 @@ class DirectorWorkloadClient:
                     detail = body_data.get("detail")
                     safe_code = {
                         "No active registered workload grant": "no_active_registered_workload_grant",
+                        "Workload token no longer matches active registry grants": "no_active_registered_workload_grant",
                         "Workload token rejected": "workload_token_rejected",
                         "Workload token or DPoP proof rejected": "workload_token_or_dpop_proof_rejected",
                         "This Director route is not available to workload principals": "workload_route_not_allowed",
