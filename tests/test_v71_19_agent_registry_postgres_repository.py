@@ -860,10 +860,10 @@ def test_director_verification_authority_grant_is_atomic_and_audited():
     update_call = next(
         call for call in calls if "UPDATE public.agent_identities" in call[0]
     )
-    assert update_call[1][4] == workspace
-    assert update_call[1][5] == agent_id
-    assert update_call[1][6] == repository._json(sorted(previous))
-    assert update_call[1][7] == "previous-fingerprint"
+    assert update_call[1][3] == workspace
+    assert update_call[1][4] == agent_id
+    assert update_call[1][5] == repository._json(sorted(previous))
+    assert update_call[1][6] == "previous-fingerprint"
     permission_inserts = [
         call for call in calls
         if "INSERT INTO public.agent_capability_permissions" in call[0]
