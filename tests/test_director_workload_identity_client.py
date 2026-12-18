@@ -2266,3 +2266,52 @@ def test_verification_headers_reject_wrong_scope_workspace_or_target(method, url
         client.verification_headers(
             method=method, url=url, workspace_id=workspace, scope=scope
         )
+
+
+def test_verification_resource_nonce_expiry_renews_session_then_rebinds_proof():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    token_calls = []
+    nonce_calls = []
+    renewals = []
+    proof_calls = []
+
+    def token(scopes):
+        token_calls.append(tuple(scopes))
+        return "token-" + str(len(token_calls))
+
+    def nonce(token_value):
+        nonce_calls.append(token_value)
+        if len(nonce_calls) == 1:
+            raise DirectorWorkloadDispatchError(
+                "director_workload_http_rejected:/director/workload/resource-nonce:"
+                "403:no_active_registered_workload_grant"
+            )
+        return "fresh-resource-nonce"
+
+    client._access_token_for_scopes = token
+    client._resource_nonce = nonce
+    client._renew_session_for_fallback = lambda *, trigger: renewals.append(trigger)
+    client._proof = lambda **kwargs: proof_calls.append(kwargs) or "fresh-proof"
+
+    headers = client.verification_headers(
+        method="GET",
+        url="https://kdo.example/internal/verification/workspaces/workspace-a/missions/m-1/tasks/t-1/v-1",
+        workspace_id="workspace-a",
+        scope="verification:read",
+    )
+
+    assert token_calls == [("verification:read",), ("verification:read",)]
+    assert nonce_calls == ["token-1", "token-2"]
+    assert renewals == ["verification_resource_nonce_expired"]
+    assert proof_calls[0]["method"] == "GET"
+    assert proof_calls[0]["access_token"] == "token-2"
+    assert proof_calls[0]["nonce"] == "fresh-resource-nonce"
+    assert headers == {
+        "Authorization": "Bearer token-2",
+        "DPoP": "fresh-proof",
+    }
