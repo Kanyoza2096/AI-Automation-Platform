@@ -734,3 +734,27 @@ is absent. Do not infer readiness from a live Render deployment or
 `/health/live`; use the verifier's dependency-aware readiness check and a
 signed-record persistence/readback integration test.
 
+
+
+### Read-only Agent Registry boundary (2026-12-18)
+
+The standalone verifier resolves the Director's current workload grant through
+`PostgresVerificationRegistryReader`, not the registry writer repository.
+Its dedicated LOGIN must inherit only `kdo_agent_registry_reader`; the reader
+group is NOLOGIN, NOBYPASSRLS, and has SELECT-only grants on the four Agent
+Registry source tables plus the workspace-binding table.
+
+The registry LOGIN must have exactly one enabled row in
+`kdo_verification_workspace_bindings`. Registry RLS derives its permitted
+workspace from that row using `session_user`, rather than trusting the
+application-set `app.workspace_id`. The reader connection also executes
+`SET TRANSACTION READ ONLY` and rejects service_role, BYPASSRLS, privileged
+role attributes, extra role memberships, missing bindings, and ambiguous
+bindings. The verifier's write-capable evidence connection remains separate
+and is not reused for Agent Registry reads.
+
+Migration `233_verification_registry_readonly_role.sql` creates the NOLOGIN
+reader group and policies only. It does not create a LOGIN/password or insert
+a workspace binding; those remain separately provisioned with secure
+credential handling. No Director verification scopes are granted by this
+migration.
