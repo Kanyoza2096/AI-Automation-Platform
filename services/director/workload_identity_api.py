@@ -1660,7 +1660,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or identity.agent_class != "director"
                 or identity.identity_fingerprint != identity.fingerprint()
                 or set(identity.declared_capabilities) not in allowed_director_scope_sets
-                or len(identity.declared_capabilities) not in (2, 3, 4, 4, 5, 6)
+                or len(identity.declared_capabilities) not in (2, 3, 4, 5, 6)
             ):
                 raise HTTPException(409, "Existing Director identity is outside the approved workload contract")
 
