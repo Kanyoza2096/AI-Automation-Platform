@@ -257,6 +257,7 @@ def test_internal_verification_request_is_idempotent_for_persisted_verification_
         )
     )
     app.state.kdo_verification_record_store.record = record
+    app.state.kdo_verification_engine.calls.clear()
 
     response = client.post(
         "/internal/verification/workspaces/ws-1/missions/mission-1/tasks/task-1",
