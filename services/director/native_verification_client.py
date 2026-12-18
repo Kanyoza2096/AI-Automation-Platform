@@ -80,7 +80,7 @@ class DirectorNativeVerificationClient:
         try:
             headers = self.credentials.headers(
                 method=method, url=url, workspace_id=workspace_id,
-                scopes=tuple(sorted(VERIFICATION_SCOPES)),
+                scopes=(required_scope,),
             )
             if inspect.isawaitable(headers):
                 headers = await headers
