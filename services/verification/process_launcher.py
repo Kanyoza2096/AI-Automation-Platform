@@ -102,7 +102,12 @@ def _safe_validation_reason(exc: Exception) -> str:
             details.append("invalid_keys=" + ",".join(sorted(exc.invalid)))
         return "runtime_config_invalid " + " ".join(details)
     if isinstance(exc, json.JSONDecodeError):
-        return "json_invalid"
+        # Position metadata helps distinguish a BOM/encoding issue from a
+        # truncated or malformed mounted secret file. Never log source text.
+        return (
+            "json_invalid "
+            f"line={exc.lineno} column={exc.colno} position={exc.pos}"
+        )
     if isinstance(exc, OSError):
         return f"file_io_error errno={exc.errno}"
     if isinstance(exc, ValueError):
