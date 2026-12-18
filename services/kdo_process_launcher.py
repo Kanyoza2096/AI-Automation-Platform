@@ -1,0 +1,50 @@
+"""Drop privileges before exec'ing the existing KDO web and worker processes.
+
+Honcho runs as root solely so the verifier launcher can read its dedicated
+Render secret file. The ordinary application children must never run as root.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+APP_UID = 1000
+APP_GID = 1002
+
+COMMANDS = {
+    "web": [
+        "gunicorn", "main:app", "--worker-class",
+        "uvicorn.workers.UvicornWorker", "--workers", "1",
+        "--timeout", "120", "--bind",
+    ],
+    "worker": [sys.executable, "-m", "services.kdo_engineering_worker_process"],
+}
+
+
+def main() -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("kdo_process_launcher_requires_root_supervisor")
+    if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
+        raise SystemExit("kdo_process_launcher_invalid_target")
+
+    target = sys.argv[1]
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith("KDO_VERIFICATION_")
+    }
+    if target == "web":
+        port = str(env.get("PORT") or "10000").strip()
+        if not port.isdigit() or not 1 <= int(port) <= 65535:
+            raise SystemExit("kdo_web_port_invalid")
+        command = [*COMMANDS[target], f"0.0.0.0:{port}"]
+    else:
+        command = COMMANDS[target]
+
+    os.setgroups([])
+    os.setgid(APP_GID)
+    os.setuid(APP_UID)
+    os.execvpe(command[0], command, env)
+
+
+if __name__ == "__main__":
+    main()
