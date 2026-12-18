@@ -497,8 +497,11 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                     {"director:read", "director:dispatch"},
                     {"director:read", "director:dispatch", "director:swarm"},
                     {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                    {"director:read", "director:dispatch", "verification:request", "verification:read"},
+                    {"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"},
+                    {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"},
                 )
-                or len(identity.declared_capabilities) not in (2, 3, 4)
+                or len(identity.declared_capabilities) not in (2, 3, 4, 4, 5, 6)
             ):
                 raise ValueError("identity is outside the Director workload contract")
             jwk = body.public_jwk.model_dump()
@@ -811,6 +814,8 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             allowed_scope_sets = (
                 {"director:read", "director:dispatch", "director:swarm"},
                 {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                {"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"},
+                {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"},
             )
             if required_scopes not in allowed_scope_sets:
                 raise ValueError("Director identity scopes are outside the approved least-privilege contract")
@@ -1645,6 +1650,9 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 {"director:read", "director:dispatch"},
                 {"director:read", "director:dispatch", "director:swarm"},
                 {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                {"director:read", "director:dispatch", "verification:request", "verification:read"},
+                {"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"},
+                {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"},
             )
             if (
                 identity.workspace_id != workspace
@@ -1652,7 +1660,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or identity.agent_class != "director"
                 or identity.identity_fingerprint != identity.fingerprint()
                 or set(identity.declared_capabilities) not in allowed_director_scope_sets
-                or len(identity.declared_capabilities) not in (2, 3, 4)
+                or len(identity.declared_capabilities) not in (2, 3, 4, 4, 5, 6)
             ):
                 raise HTTPException(409, "Existing Director identity is outside the approved workload contract")
 
