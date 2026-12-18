@@ -126,17 +126,23 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _forward_signal)
     signal.signal(signal.SIGINT, _forward_signal)
 
+    disabled_reason: str | None = None
     while not _stop_requested:
         try:
             if not SECRET_FILE.is_file():
-                print("kdo_verification_disabled: dedicated secret file absent", flush=True)
-                time.sleep(5)
+                if disabled_reason != "absent":
+                    print("kdo_verification_disabled: dedicated secret file absent", flush=True)
+                disabled_reason = "absent"
+                time.sleep(30)
                 continue
             config = _load_config()
             child_env = _child_environment(config)
+            disabled_reason = None
         except (OSError, ValueError, json.JSONDecodeError, VerificationRuntimeConfigurationError):
-            print("kdo_verification_disabled: secret file invalid or unreadable", flush=True)
-            time.sleep(5)
+            if disabled_reason != "invalid":
+                print("kdo_verification_disabled: secret file invalid or unreadable", flush=True)
+            disabled_reason = "invalid"
+            time.sleep(30)
             continue
 
         pid = os.fork()
