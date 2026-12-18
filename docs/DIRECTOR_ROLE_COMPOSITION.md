@@ -580,6 +580,10 @@ no migrations, no runtime hot-path change, no authority change):
 | `services/director/workforce/capability_gaps.py` | Fleet-level aggregation of the existing per-mission `CapabilityGap` into a deterministic, workspace-scoped report with recommended action. Never infers a capability from free text. | `tests/test_capability_gap_discovery.py` (11) |
 | `services/entity_resolution.py` | Deterministic workspace-partitioned entity resolution: exact id, then alias, then normalised attribute; ambiguity reported, never merged; alias collisions raise. | `tests/test_entity_resolution.py` (11) |
 | `services/director/orchestration/attribution.py` | Claim-level attribution with an injectable entailment checker; unattributed, unknown, unsupported, absent-checker and checker-failure all fail closed; `publish_permitted` is always `False`. | `tests/test_claim_attribution.py` (11) |
+| `services/director/cognition/learning_signals.py` | Graded learning labels (`unusable`/`weak`/`usable`/`strong`) from cheap checks; never verification, never publish authority. | `tests/test_learning_signals.py` (13) |
+| `services/director/orchestration/blackboard.py` | Append-only, versioned, mission-scoped artifact log for multi-round collaboration. | `tests/test_blackboard.py` (13) |
+| `services/director/orchestration/deadlines.py` | Route-aware deadline plan; reports an insufficient budget instead of truncating a timeout. | `tests/test_route_deadlines.py` (11) |
+| `services/director/output_eval.py` | Deterministic output-quality scoring and run-to-run regression comparison. | `tests/test_director_output_eval.py` (18) |
 
 Deliberately not done in this increment: wiring into the runtime hot path,
 persona pack loading, context-pack assembly, blackboard/dialogue, learning loop,

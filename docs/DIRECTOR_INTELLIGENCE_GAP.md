@@ -1,7 +1,7 @@
 # Director intelligence gap
 
-Status: first three requirements implemented as pure, tested contracts. Three
-remain open. This document records the diagnosis, what now exists, and exactly
+Status: four of the six requirements implemented as pure, tested contracts. Two
+remain open, plus the wiring half of the blackboard. This document records the diagnosis, what now exists, and exactly
 what is still missing, so the gap cannot quietly close over.
 
 ## The diagnosis in one line
@@ -38,7 +38,7 @@ expensive canonical proof on the one that wants to ship.
 | 3 | Thinking budget separate from the safety timeout, route-aware | **Implemented (planning only)** | `services/director/orchestration/deadlines.py`, `tests/test_route_deadlines.py` |
 | 4 | Memory that informs prompts: retrieve similar past missions and outcomes | Open | - |
 | 5 | One decision path: single leader loop, one admission path, one state model | Open | - |
-| 6 | Scored eval set before further architectural bets | Open | - |
+| 6 | Scored eval set before further architectural bets | **Implemented (harness)** | `services/director/output_eval.py`, `tests/test_director_output_eval.py` |
 
 ## 1. Graded evidence ladder
 
@@ -88,25 +88,52 @@ against a 75s adapter budget reports `within_budget=False`, headroom -45s.
 Still missing: `worker_loop.py` does not consult a plan before dispatch, and the
 wave budget is still a single global constant rather than per-route.
 
-## 4-6. What is still open, in dependency order
+## 6. Scored output eval
 
-1. **Scored eval set (6)** - a fixture set of mission briefs with rubrics and
-   expected properties, scored deterministically. Without it, every remaining
-   change is unmeasurable.
-2. **Memory retrieval (4)** - rank past missions by deterministic features and
+`score_case(case, submission)` scores a produced artifact against a rubric of
+cheap deterministic checks: `non_empty`, `min_words`, `max_words`,
+`contains_all`, `contains_none`, `no_placeholders`, `min_citations`,
+`min_headings`.
+
+`score_suite` aggregates a suite, and `compare_reports(baseline, candidate)`
+answers the question the platform could not previously answer at all: did output
+quality regress between two runs. Regressions, improvements and mean delta are
+reported per case.
+
+Two fail-closed properties matter more than the checks themselves:
+
+- an empty submission fails every criterion - negative checks pass vacuously on
+  empty content, which would otherwise score an empty artifact at 0.67;
+- a missing `citation_count` fails `min_citations` rather than passing by
+  omission.
+
+`grants_publish_authority` is always `False`. A high eval score is evidence, not
+authorisation.
+
+The harness is deliberately separate from `cognition/evaluation.py`, which scores
+decision traces (regret, false suppression, calibration). One scores the decision,
+the other scores the artifact.
+
+## What is still open, in dependency order
+
+1. **Memory retrieval (4)** - rank past missions by deterministic features and
    inject the top three with their graded labels into agent context. Depends on
-   labels existing (done) and on the eval set to prove it helps.
-3. **One decision path (5)** - collapse the two Director drivers, two task
-   statuses and two admission paths. This is refactoring with real blast radius
-   and should follow the eval set, not precede it.
-4. **Blackboard wiring (2, remainder)** - publish artifacts from the worker
+   labels (done) and on the eval harness (done) to prove it helps.
+2. **One decision path (5)** - collapse the two Director drivers, two task
+   statuses and two admission paths. Refactoring with real blast radius; it
+   should follow a populated eval suite, not precede it.
+3. **Blackboard wiring (2, remainder)** - publish artifacts from the worker
    runtime, let a critic read them, and make an unresolved challenge block
    completion. Requires the decision on whether a veto blocks completion or only
    publish.
+4. **Populate the eval suite** - the harness ships with demonstrated cases in
+   tests, not with a production corpus. Choosing the cases is an operator
+   decision and should precede any tuning that claims improvement.
 
 ## Non-negotiables that survive all of the above
 
 - Publishing stays behind the Action Kernel and approval policy.
 - No producer self-attestation and no Director-owned verifier keys.
 - A learning label is never verification, and never a PASS.
+- An eval score is never publish authority.
 - Cheap grading may run fail-open; authority stays fail-closed.
