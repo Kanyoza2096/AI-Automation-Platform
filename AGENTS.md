@@ -239,9 +239,24 @@ Second increment adds the loop substrate that increment 1 lacked:
 - Rubric lesson recorded: `no_placeholders` must be critical. Non-critical, a
   single stub cost 20% and still passed at threshold.
 
-Test counts (verified by running each suite): 45 in increment 1, 37 in
-increment 2, 18 in increment 3, 16 in increment 4, 14 in increment 5, 5 in
-increment 6, 135 total.
+### Implemented (increment 7, same branch)
+
+Two authority questions are now decided and enforced.
+
+- Advisory participation (decided): a role without a backing capability may
+  analyse, review, challenge and recommend, but not execute. `capability_ref`
+  governs execution; `advisory_only` additionally forbids issuing a blocking
+  veto. Missing capability is recorded in `capability_limitations`, never
+  treated as permission.
+- Publication veto (decided): an unresolved veto blocks publishing only. It
+  never blocks dispatch, never crosses missions (`veto_mission_mismatch`,
+  `veto_workspace_mismatch`), and only a resolved veto clears it.
+- `services/director/orchestration/dispatch_gate.py` enforces this at the
+  dispatch boundary in `worker_loop`, before any durable claim, and records
+  advisory agents and capability limitations in the wave summary.
+
+Test counts: 45 + 37 + 18 + 16 + 14 + 5 + 17 + 18 = 170 for the new modules;
+1475 director tests pass in total.
 
 Still open, in dependency order: scored eval set, memory retrieval into prompts,
 single decision path, blackboard wiring into the worker runtime.

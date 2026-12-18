@@ -38,13 +38,47 @@ CONTEXT_SCHEMA = "kdo.director.mission-context.v1"
 
 PUBLISH_BLOCKER_AUTHORITY = "publish_requires_action_kernel_and_approval"
 PUBLISH_BLOCKER_VERIFICATION = "wp04_verification_evidence_unavailable"
-PENDING_DECISION_VETO_SCOPE = "reviewer_veto_scope_unresolved"
+PUBLISH_BLOCKER_VETO = "reviewer_veto_unresolved"
+
+VETO_SCOPE_PUBLISH = "publish"
+VETO_SCOPES = frozenset({VETO_SCOPE_PUBLISH})
 
 
 class ContextAssemblyError(ValueError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+@dataclass(frozen=True)
+class ReviewerVeto:
+    """A reviewer's blocking decision, scoped to one protected action.
+
+    A veto blocks publication of its own mission. It never blocks internal
+    analysis or preparation, and it never reaches another mission.
+    """
+
+    veto_id: str
+    mission_id: str
+    workspace_id: str
+    issued_by_role_id: str
+    scope: str = VETO_SCOPE_PUBLISH
+    resolved: bool = False
+    task_id: str = ""
+    rationale: str = ""
+
+    def __post_init__(self) -> None:
+        for name in ("veto_id", "mission_id", "workspace_id", "issued_by_role_id"):
+            if not str(getattr(self, name) or "").strip():
+                raise ContextAssemblyError(f"veto_{name}_required")
+        if self.scope not in VETO_SCOPES:
+            raise ContextAssemblyError("veto_scope_unknown")
+        if not isinstance(self.resolved, bool):
+            raise ContextAssemblyError("veto_resolved_flag_invalid")
+
+    @property
+    def blocks_publish(self) -> bool:
+        return self.scope == VETO_SCOPE_PUBLISH and not self.resolved
 
 
 @dataclass(frozen=True)
@@ -58,6 +92,7 @@ class MissionContextRequest:
     capabilities: tuple[str, ...] = ()
     role_plan: RolePlan | None = None
     verification_available: bool = False
+    vetoes: tuple[ReviewerVeto, ...] = ()
     precedent_limit: int = DEFAULT_LIMIT
     persona_resolver: Callable[[str], bool] | None = field(default=None, compare=False, repr=False)
 
@@ -82,6 +117,10 @@ class MissionContext:
     role_plan_validation: RolePlanValidation | None = None
     deadline_plan: DeadlinePlan | None = None
     precedents: PrecedentPack | None = None
+    unresolved_veto_ids: tuple[str, ...] = ()
+    resolved_veto_ids: tuple[str, ...] = ()
+    capability_limitations: tuple[tuple[str, str], ...] = ()
+    advisory_role_ids: tuple[str, ...] = ()
     schema_version: str = CONTEXT_SCHEMA
 
     @property
@@ -106,6 +145,13 @@ class MissionContext:
             ),
             "deadlines": self.deadline_plan.to_operator_view() if self.deadline_plan else None,
             "precedents": self.precedents.to_operator_view() if self.precedents else None,
+            "unresolved_veto_ids": list(self.unresolved_veto_ids),
+            "resolved_veto_ids": list(self.resolved_veto_ids),
+            "capability_limitations": [
+                {"role_id": role_id, "limitation": limitation}
+                for role_id, limitation in self.capability_limitations
+            ],
+            "advisory_role_ids": list(self.advisory_role_ids),
             "authority": "advisory_only",
         }
 
@@ -129,8 +175,7 @@ def assemble_mission_context(
         role_validation = validate_role_plan(request.role_plan, persona_resolver=request.persona_resolver)
         if not role_validation.allowed:
             dispatch_blockers.extend(role_validation.reason_codes)
-        if role_validation.veto_role_ids:
-            pending_decisions.append(PENDING_DECISION_VETO_SCOPE)
+
 
     deadline_plan = plan_deadlines(request.route_attempts, budget_seconds=request.wave_budget_seconds)
     if not deadline_plan.within_budget:
@@ -152,6 +197,23 @@ def assemble_mission_context(
     if not request.verification_available:
         publish_blockers.append(PUBLISH_BLOCKER_VERIFICATION)
 
+    unresolved_veto_ids: list[str] = []
+    resolved_veto_ids: list[str] = []
+    for veto in request.vetoes:
+        if veto.workspace_id != request.workspace_id:
+            raise ContextAssemblyError("veto_workspace_mismatch")
+        if veto.mission_id != request.mission_id:
+            raise ContextAssemblyError("veto_mission_mismatch")
+        if veto.blocks_publish:
+            unresolved_veto_ids.append(veto.veto_id)
+        else:
+            resolved_veto_ids.append(veto.veto_id)
+
+    if unresolved_veto_ids:
+        # Publication only. Internal analysis and preparation continue, and
+        # nothing here may remove this blocker: only a resolved veto clears it.
+        publish_blockers.append(PUBLISH_BLOCKER_VETO)
+
     return MissionContext(
         mission_id=request.mission_id,
         workspace_id=request.workspace_id,
@@ -161,4 +223,8 @@ def assemble_mission_context(
         role_plan_validation=role_validation,
         deadline_plan=deadline_plan,
         precedents=precedents,
+        unresolved_veto_ids=tuple(sorted(unresolved_veto_ids)),
+        resolved_veto_ids=tuple(sorted(resolved_veto_ids)),
+        capability_limitations=role_validation.capability_limitations if role_validation else (),
+        advisory_role_ids=role_validation.advisory_role_ids if role_validation else (),
     )

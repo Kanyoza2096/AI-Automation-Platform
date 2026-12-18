@@ -12,6 +12,7 @@ import math
 from typing import Any, Mapping, Sequence
 
 from .runtime import MissionOrchestrationRuntime, MissionTaskNotReady
+from .dispatch_gate import WaveAgent, evaluate_dispatch_gate
 from .state_machine import MissionTransitionRejected
 from .workspace_authorization import WorkspaceAuthorizationDenied
 
@@ -155,6 +156,23 @@ async def _run_wave_locked(
                 raise MissionTransitionRejected(
                     f"worker_wave_dependency_not_ready:{exc}"
                 ) from exc
+    gate = evaluate_dispatch_gate(
+        agents=tuple(
+            WaveAgent(
+                agent_id=reservation["agent_id"],
+                capability=reservation.get("capability") or "",
+            )
+            for reservation in reservations
+        ),
+        timeout_seconds=timeout,
+        max_run_seconds=MAX_RUN_SECONDS,
+    )
+    if existing_wave is None and not gate.permitted:
+        # Enforced at the boundary, before any durable claim exists: a refused
+        # wave leaves no partial state and no replayable receipt.
+        raise MissionTransitionRejected(
+            "worker_wave_dispatch_blocked:" + ",".join(gate.reason_codes)
+        )
     admission = await runtime.store.admit_worker_wave(
         workspace_id=workspace_id,
         mission_id=mission_id,
@@ -295,6 +313,11 @@ async def _run_wave_locked(
         "mission_version": final_snapshot.version,
         "authority": "advisory_only",
         "external_actions_permitted": False,
+        "advisory_agent_ids": list(gate.advisory_agent_ids),
+        "capability_limitations": [
+            {"agent_id": agent_id, "limitation": limitation}
+            for agent_id, limitation in gate.capability_limitations
+        ],
     }
     finalized = await runtime.store.finalize_worker_wave(
         workspace_id=workspace_id, mission_id=mission_id,
@@ -311,4 +334,9 @@ async def _run_wave_locked(
         "authority": "advisory_only",
         "external_actions_permitted": False,
         "task_approval_or_verification_performed": False,
+        "advisory_agent_ids": list(gate.advisory_agent_ids),
+        "capability_limitations": [
+            {"agent_id": agent_id, "limitation": limitation}
+            for agent_id, limitation in gate.capability_limitations
+        ],
     }

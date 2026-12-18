@@ -56,6 +56,7 @@ class RolePlanEntry:
 
     role_id: str
     persona_ref: str = ""
+    capability_ref: str = ""
     may_veto: bool = False
     consumes: tuple[str, ...] = ()
     produces: tuple[str, ...] = ()
@@ -66,6 +67,11 @@ class RolePlanEntry:
         object.__setattr__(
             self, "persona_ref", _text(self.persona_ref, name="role_plan_persona_ref", limit=200, allow_empty=True)
         )
+        object.__setattr__(
+            self,
+            "capability_ref",
+            _text(self.capability_ref, name="role_plan_capability_ref", limit=128, allow_empty=True),
+        )
         for flag in ("may_veto", "advisory_only"):
             if not isinstance(getattr(self, flag), bool):
                 raise RolePlanRejected(f"role_plan_{flag}_invalid")
@@ -75,14 +81,26 @@ class RolePlanEntry:
         if overlap:
             raise RolePlanRejected("role_plan_self_consuming_role", detail=",".join(sorted(overlap)))
 
+    @property
+    def execution_authority(self) -> bool:
+        """A role may act only with an explicit backing capability.
+
+        An explicit ``advisory_only`` flag or an absent ``capability_ref`` both
+        deny execution. Neither denies participation: the role may still
+        analyse, review, challenge and recommend.
+        """
+        return bool(self.capability_ref) and not self.advisory_only
+
     def to_operator_view(self) -> dict[str, Any]:
         return {
             "role_id": self.role_id,
             "persona_ref": self.persona_ref,
+            "capability_ref": self.capability_ref,
             "may_veto": self.may_veto,
             "consumes": list(self.consumes),
             "produces": list(self.produces),
             "advisory_only": self.advisory_only,
+            "execution_authority": self.execution_authority,
         }
 
 
@@ -118,6 +136,9 @@ class RolePlanValidation:
     reason_codes: tuple[str, ...] = ()
     checks: Mapping[str, bool] = field(default_factory=dict)
     veto_role_ids: tuple[str, ...] = ()
+    execution_role_ids: tuple[str, ...] = ()
+    advisory_role_ids: tuple[str, ...] = ()
+    capability_limitations: tuple[tuple[str, str], ...] = ()
 
     def to_operator_view(self) -> dict[str, Any]:
         return {
@@ -125,6 +146,12 @@ class RolePlanValidation:
             "reason_codes": list(self.reason_codes),
             "failed_checks": sorted(key for key, value in self.checks.items() if not value),
             "veto_role_ids": list(self.veto_role_ids),
+            "execution_role_ids": list(self.execution_role_ids),
+            "advisory_role_ids": list(self.advisory_role_ids),
+            "capability_limitations": [
+                {"role_id": role_id, "limitation": limitation}
+                for role_id, limitation in self.capability_limitations
+            ],
             "authority": "advisory_only",
             "execution_authority_granted": False,
         }
@@ -198,9 +225,19 @@ def validate_role_plan(
     else:
         check("personas_resolved", True, "")
 
+    # Advisory participation is permitted: a role without a backing capability
+    # may analyse, review, challenge and recommend, but never execute. The
+    # limitation is recorded rather than silently treated as permission.
+    limitations = tuple(
+        (entry.role_id, "no_backing_capability") for entry in entries if not entry.capability_ref
+    )
+
     return RolePlanValidation(
         allowed=not reasons,
         reason_codes=tuple(sorted(set(reasons))),
         checks=checks,
         veto_role_ids=tuple(entry.role_id for entry in veto_entries),
+        execution_role_ids=tuple(entry.role_id for entry in entries if entry.execution_authority),
+        advisory_role_ids=tuple(entry.role_id for entry in entries if not entry.execution_authority),
+        capability_limitations=limitations,
     )

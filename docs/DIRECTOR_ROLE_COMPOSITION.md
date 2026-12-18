@@ -587,6 +587,8 @@ no migrations, no runtime hot-path change, no authority change):
 | `services/director/orchestration/precedent.py` | Brief-similarity precedent retrieval with explicit trust labels and a bounded prompt block; never authorisation. | `tests/test_precedent_retrieval.py` (16) |
 | `services/director/orchestration/context_assembly.py` | The join: one pure function composing role plan, deadline plan, precedents and authority state into a decision record separating dispatch from publish. | `tests/test_mission_context_assembly.py` (14) |
 | `tests/fixtures/director_eval/` | Four reference cases, reference submissions and a recorded score baseline. | `tests/test_director_eval_gate.py` (5) |
+| `services/director/orchestration/dispatch_gate.py` | Enforcement at the dispatch boundary: advisory participation, capability limitations recorded, vetoes carried to publication only. | `tests/test_dispatch_gate.py` (18) |
+| `role_plan` advisory policy + `context_assembly` veto scope | Advisory roles participate without execution authority; unresolved vetoes block publication only, scoped to their own mission. | `tests/test_advisory_and_veto_policy.py` (17) |
 
 Deliberately not done in this increment: wiring into the runtime hot path,
 persona pack loading, context-pack assembly, blackboard/dialogue, learning loop,

@@ -1,8 +1,23 @@
 # Director intelligence gap
 
-Status: five of the six requirements implemented as pure, tested contracts, and
-all of them joined by a single assembly function. One requirement remains open,
-plus the live wiring of the blackboard. This document records the diagnosis, what now exists, and exactly
+Status: five of the six requirements implemented, all joined by a single
+assembly function, and the two authority questions are now decided and enforced.
+One requirement remains open, plus the live wiring of the blackboard.
+
+## Decisions recorded
+
+These were open questions; they are now policy, implemented and tested.
+
+**Advisory-only roles participate (not a hard stop).** A role without a backing
+capability may analyse, review, challenge and recommend. It cannot execute. The
+missing capability is recorded as a limitation in the evidence, never treated as
+permission.
+
+**A reviewer veto blocks publication, not internal work.** Analysis and
+preparation continue; the veto travels to the publication gate. A veto blocks
+only its own mission's protected action - never another mission, never dispatch.
+Only a resolved veto clears it, and resolution belongs to the reviewer or the
+governance process, not to the Director, the worker loop, or another agent. This document records the diagnosis, what now exists, and exactly
 what is still missing, so the gap cannot quietly close over.
 
 ## The diagnosis in one line
@@ -172,15 +187,36 @@ Still missing: `worker_loop` does not call this function. That call is the
 hot-path change, and it should land with an eval baseline so the effect is
 measurable rather than asserted.
 
+## 8. Dispatch gate and enforcement
+
+`evaluate_dispatch_gate` is the enforcement half of `context_assembly`. The
+worker loop calls it at the dispatch boundary, before any durable claim exists,
+so a refused wave leaves no partial state and no replayable receipt.
+
+What it enforces: at least one agent, a finite positive timeout within
+`MAX_RUN_SECONDS`, unique agent ids, and - the policy half - execution authority
+only where a backing capability exists. Agents without one still run, marked
+advisory, with the limitation written into the wave summary and the response.
+
+What it deliberately does not enforce: an unresolved veto. That travels in
+`publish_blockers`, because a veto must never stop internal work.
+
+Enforcement is honest about its reach. Every blocking condition is already
+prevented upstream (the timeout is clamped to `MAX_RUN_SECONDS` before the gate
+sees it), so the gate is defence in depth rather than the primary control. The
+route-chain budget check that the 2026-12-17 incident needs lives in
+`context_assembly`, and `worker_loop` cannot compute it because provider route
+timeouts are not visible at that boundary. Wiring that is the remaining gap.
+
 ## What is still open, in dependency order
 
 1. **One decision path (5)** - collapse the two Director drivers, two task
    statuses and two admission paths. Refactoring with real blast radius; it
    should follow a populated eval suite, not precede it.
 2. **Blackboard wiring (2, remainder)** - publish artifacts from the worker
-   runtime, let a critic read them, and make an unresolved challenge block
-   completion. Requires the decision on whether a veto blocks completion or only
-   publish.
+   runtime, let a critic read them, and record blocking decisions as blackboard
+   artifacts. The veto decision is now settled (publication only), so this is
+   unblocked.
 3. **Populate the eval suite** - the harness ships with demonstrated cases in
    tests, not with a production corpus. Choosing the cases is an operator
    decision and should precede any tuning that claims improvement.

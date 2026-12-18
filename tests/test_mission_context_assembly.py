@@ -4,7 +4,6 @@ from __future__ import annotations
 import pytest
 
 from services.director.orchestration.context_assembly import (
-    PENDING_DECISION_VETO_SCOPE,
     PUBLISH_BLOCKER_AUTHORITY,
     PUBLISH_BLOCKER_VERIFICATION,
     ContextAssemblyError,
@@ -116,19 +115,21 @@ def test_invalid_role_plan_blocks_dispatch_with_its_reasons():
     assert "role_plan_veto_role_without_producer" in context.dispatch_blockers
 
 
-def test_veto_role_records_the_open_decision_without_blocking_dispatch():
+def test_a_veto_role_alone_blocks_nothing():
     context = assemble_mission_context(_request())
 
-    assert PENDING_DECISION_VETO_SCOPE in context.pending_decisions
+    assert context.pending_decisions == ()
+    assert context.unresolved_veto_ids == ()
     assert context.dispatch_permitted is True
 
 
-def test_no_veto_role_records_no_decision():
+def test_no_veto_role_records_no_veto():
     plan = _plan(entries=(RolePlanEntry(role_id="writer", persona_ref="writer@1", produces=("draft",)),))
 
     context = assemble_mission_context(_request(role_plan=plan))
 
     assert context.pending_decisions == ()
+    assert context.unresolved_veto_ids == ()
 
 
 def test_verification_availability_only_changes_publish_blockers():
