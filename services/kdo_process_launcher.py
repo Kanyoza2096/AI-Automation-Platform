@@ -33,6 +33,7 @@ def main() -> None:
     env = {
         key: value for key, value in os.environ.items()
         if not key.startswith("KDO_VERIFICATION_")
+        and key not in {"PYTHONPATH", "PYTHONHOME"}
     }
     if target == "web":
         port = str(env.get("PORT") or "10000").strip()
