@@ -2503,3 +2503,83 @@ def test_director_renewal_router_repository_and_client_contract(monkeypatch, exp
     assert renewed["expires_at"] == _dt.fromtimestamp(client.session_expires_at, tz=_tz.utc)
     assert renewed["environment"] == "production"
     assert renewed["key_thumbprint"] == thumbprint
+
+
+def test_director_verification_authority_route_grants_only_two_verifier_scopes(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    identity = AgentIdentity(
+        agent_id="director-a",
+        workspace_id="workspace-a",
+        name="Director",
+        purpose="Workspace Director",
+        agent_class="director",
+        version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch"),
+        metadata={},
+    )
+    identity = AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+    captured = {}
+
+    class Repository:
+        def get_agent_identity(self, *, workspace_id, agent_id):
+            assert (workspace_id, agent_id) == ("workspace-a", "director-a")
+            return {
+                "workspace_id": identity.workspace_id,
+                "agent_id": identity.agent_id,
+                "name": identity.name,
+                "purpose": identity.purpose,
+                "agent_class": identity.agent_class,
+                "version": identity.version,
+                "status": identity.status.value,
+                "declared_capabilities": list(identity.declared_capabilities),
+                "metadata": {},
+                "identity_fingerprint": identity.identity_fingerprint,
+            }
+
+        def grant_director_verification_authority(self, **kwargs):
+            captured.update(kwargs)
+
+    async def verified_owner(_request):
+        return None
+
+    monkeypatch.setattr(module, "require_auth_context", verified_owner)
+    monkeypatch.setattr(
+        module, "_human_workspace_operator",
+        lambda _request: ("workspace-a", "human-owner"),
+    )
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: Repository())
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "production")
+
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).post(
+        "/workload/identities/director/verification-authority",
+        json={"reason": "Enable independent verifier request and read only"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["authority_added"] is True
+    assert payload["execution_authority"] is False
+    assert payload["publishing_authority"] is False
+    assert payload["mission_admission_authority"] is False
+    assert set(payload["new_scopes"]) == {
+        "verification:request", "verification:read"
+    }
+    assert set(captured["identity"].declared_capabilities) == {
+        "director:read", "director:dispatch",
+        "verification:request", "verification:read",
+    }
+    assert {item.capability for item in captured["permissions"]} == {
+        "verification:request", "verification:read"
+    }
+    assert captured["actor_id"] == "human-owner"
+    assert captured["reason"] == "Enable independent verifier request and read only"
+    assert captured["environment"] == "production"
