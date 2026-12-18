@@ -843,8 +843,8 @@ class DirectorWorkloadClient:
                 if attempt == 0 and retryable:
                     continue
                 logger.warning(
-                    "Director autonomous publish handoff held mission_id=%s reason=%s detail=%s",
-                    mission, reason, error_text[:300],
+                    "Director autonomous publish handoff held reason=%s detail=%s",
+                    reason, error_text[:300],
                 )
                 return {"status": "held", "reason": reason, "external_actions_permitted": False}
 
