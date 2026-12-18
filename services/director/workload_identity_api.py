@@ -9,6 +9,7 @@ remain unavailable to autonomous workloads.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
+from cryptography.hazmat.primitives import serialization
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 
@@ -960,6 +962,36 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "granted_scopes": result.get("granted_scopes") or ["director:read", "director:dispatch", "director:swarm"],
             "authority_added": False,
             "renewal_source": "director_workload_self_renewal",
+        }
+
+    @router.get("/workload/jwks")
+    async def workload_signing_jwks(request: Request):
+        """Publish only the active Vault-backed Director signing public key."""
+        runtime = _runtime_for_request(request)
+        try:
+            public_key = runtime["token_issuer"].key_provider.verification_key(
+                DIRECTOR_SIGNING_KEY_ID
+            )
+            public_raw = public_key.public_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PublicFormat.Raw,
+            )
+        except Exception as exc:
+            logger.warning(
+                "director_workload_public_key_unavailable error_type=%s",
+                type(exc).__name__,
+            )
+            raise HTTPException(503, "Director workload public key is unavailable") from exc
+
+        return {
+            "keys": [{
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "use": "sig",
+                "alg": "EdDSA",
+                "kid": DIRECTOR_SIGNING_KEY_ID,
+                "x": base64.urlsafe_b64encode(public_raw).rstrip(b"=").decode("ascii"),
+            }]
         }
 
     @router.post("/workload/nonce")
