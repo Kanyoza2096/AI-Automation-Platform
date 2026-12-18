@@ -833,6 +833,10 @@ def test_director_verification_authority_grant_is_atomic_and_audited():
         }))
 
     connection = FakeConnection()
+    connection.cursor_instance.fetchall = lambda: [
+        (capability, "allow", {"environment": "production"})
+        for capability in sorted(previous)
+    ]
     repository = PostgresAgentRegistryRepository(
         connection_factory=lambda: connection
     )
@@ -848,11 +852,18 @@ def test_director_verification_authority_grant_is_atomic_and_audited():
     calls = connection.cursor_instance.calls
     assert connection.committed is True
     assert connection.closed is True
-    assert "UPDATE public.agent_identities" in calls[2][0]
-    assert calls[2][1][4] == workspace
-    assert calls[2][1][5] == agent_id
-    assert calls[2][1][6] == repository._json(sorted(previous))
-    assert calls[2][1][7] == "previous-fingerprint"
+    permission_lock = next(
+        call for call in calls
+        if "SELECT capability, effect, scope_json" in call[0]
+    )
+    assert "FOR UPDATE" in permission_lock[0]
+    update_call = next(
+        call for call in calls if "UPDATE public.agent_identities" in call[0]
+    )
+    assert update_call[1][4] == workspace
+    assert update_call[1][5] == agent_id
+    assert update_call[1][6] == repository._json(sorted(previous))
+    assert update_call[1][7] == "previous-fingerprint"
     permission_inserts = [
         call for call in calls
         if "INSERT INTO public.agent_capability_permissions" in call[0]
