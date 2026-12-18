@@ -146,7 +146,7 @@ def _is_director_dpop_workload_request(request: Request) -> bool:
         return False
     path = str(getattr(getattr(request, "url", None), "path", "") or "")
     if not re.fullmatch(
-        r"/director/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize)",
+        r"/director/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize|publish/handoff)",
         path,
     ):
         return False
