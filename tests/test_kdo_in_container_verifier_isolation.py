@@ -54,6 +54,17 @@ def test_app_launcher_drops_verifier_environment_before_exec(monkeypatch):
     assert not any(key.startswith("KDO_VERIFICATION_") for key in captured["env"])
 
 
+def test_verifier_secret_file_accepts_strict_complete_configuration(monkeypatch, tmp_path: Path):
+    secret_file = tmp_path / "kdo-verification.json"
+    secret_file.write_text(json.dumps(_valid_verifier_config()), encoding="utf-8")
+    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
+
+    loaded = process_launcher._load_config()
+
+    assert set(loaded) == set(_valid_verifier_config())
+    assert loaded["KDO_VERIFICATION_PUBLIC_ORIGIN"] == "https://kdo.example.com"
+
+
 def test_verifier_secret_file_rejects_unknown_keys(monkeypatch, tmp_path: Path):
     config = _valid_verifier_config()
     config["SERVICE_ROLE_KEY"] = "must-not-be-accepted"
