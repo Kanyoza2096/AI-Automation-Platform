@@ -498,6 +498,11 @@ class DirectorWorkloadClient:
                         "Brand minimum publishing interval has not elapsed": "brand_minimum_interval_not_elapsed",
                         "Canonical publish handoff could not be queued": "canonical_publish_handoff_failed",
                         "Canonical publish outbox did not confirm a durable queue receipt": "publish_outbox_receipt_missing",
+                        "Workload token lacks the required Director scope": "workload_token_scope_missing",
+                        "Workload token has been revoked or narrowed by current registry policy": "workload_grant_narrowed",
+                        "DPoP proof is required": "dpop_proof_required",
+                        "Workload authorization failed closed": "workload_authorization_failed_closed",
+                        "Workload token lacks a supported resource scope": "workload_resource_scope_missing",
                         "Workload credential or possession proof was rejected": "workload_credential_or_proof_rejected",
                     }.get(detail, safe_code)
 
@@ -837,7 +842,10 @@ class DirectorWorkloadClient:
                 retryable = bool(re.search(r":(?:500|502|503|504):", error_text)) or "director_workload_endpoint_unavailable" in error_text
                 if attempt == 0 and retryable:
                     continue
-                logger.warning("Director autonomous publish handoff held mission_id=%s reason=%s", mission, reason)
+                logger.warning(
+                    "Director autonomous publish handoff held reason=%s detail=%s",
+                    reason, error_text[:300],
+                )
                 return {"status": "held", "reason": reason, "external_actions_permitted": False}
 
 

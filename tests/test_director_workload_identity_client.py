@@ -2140,3 +2140,71 @@ def test_lifespan_starts_supervisor_before_serving_and_stops_managers():
     assert lifespan.index("start_director_workload_session_supervisor(") < lifespan.index("yield")
     assert "stop_director_workload_session_managers, timeout=5.0" in lifespan
 
+
+
+@pytest.mark.parametrize(
+    ("detail", "safe_code"),
+    [
+        ("Workload token lacks the required Director scope", "workload_token_scope_missing"),
+        (
+            "Workload token has been revoked or narrowed by current registry policy",
+            "workload_grant_narrowed",
+        ),
+        ("DPoP proof is required", "dpop_proof_required"),
+        ("Workload authorization failed closed", "workload_authorization_failed_closed"),
+        ("Workload token lacks a supported resource scope", "workload_resource_scope_missing"),
+    ],
+)
+def test_director_workload_client_maps_additional_auth_rejections_to_safe_codes(
+    monkeypatch, detail, safe_code
+):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def reject(request, timeout):
+        body = json.dumps({"detail": detail}).encode("utf-8")
+        raise HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.urlopen", reject
+    )
+    with pytest.raises(DirectorWorkloadDispatchError) as caught:
+        client._post(
+            "/director/missions/mission-a/orchestration/publish/handoff", {}
+        )
+    assert str(caught.value).endswith(":" + safe_code)
+    assert detail not in str(caught.value)
+    assert "mission-a" not in str(caught.value)
+
+
+def test_director_publish_handoff_warning_includes_sanitized_rejection_detail(caplog):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def reject(path, body, *, requested_scopes):
+        raise DirectorWorkloadDispatchError(
+            "director_workload_http_rejected:"
+            "/director/missions/{mission_id}/orchestration/publish/handoff:"
+            "403:workload_token_scope_missing"
+        )
+
+    client._authorized_post = reject
+    with caplog.at_level(logging.WARNING):
+        result = client.handoff_publish(
+            mission_id="mission-a", correlation_id="correlation-a"
+        )
+
+    assert result["status"] == "held"
+    assert result["reason"] == "workload_token_scope_missing"
+    assert "detail=director_workload_http_rejected:/director/missions/{mission_id}/orchestration/publish/handoff:403:workload_token_scope_missing" in caplog.text
+    assert "mission-a" not in caplog.text
+    assert "abc123" not in caplog.text
+    assert "signed.jwt" not in caplog.text
