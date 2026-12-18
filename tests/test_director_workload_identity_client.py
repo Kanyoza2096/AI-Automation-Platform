@@ -2208,3 +2208,61 @@ def test_director_publish_handoff_warning_includes_sanitized_rejection_detail(ca
     assert "mission-a" not in caplog.text
     assert "abc123" not in caplog.text
     assert "signed.jwt" not in caplog.text
+
+
+def test_verification_headers_use_exact_scope_and_origin_bound_dpop():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    client._access_token_for_scopes = lambda scopes: calls.append(("token", tuple(scopes))) or "short.jwt"
+    client._resource_nonce = lambda token: calls.append(("nonce", token)) or "one-time-nonce"
+    client._proof = lambda **kwargs: calls.append(("proof", kwargs)) or "signed-proof"
+
+    headers = client.verification_headers(
+        method="POST",
+        url="https://kdo.example/internal/verification/workspaces/workspace-a/missions/m-1/tasks/t-1",
+        workspace_id="workspace-a",
+        scope="verification:request",
+    )
+
+    assert headers == {
+        "Authorization": "Bearer short.jwt",
+        "DPoP": "signed-proof",
+    }
+    assert calls[0] == ("token", ("verification:request",))
+    assert calls[1] == ("nonce", "short.jwt")
+    assert calls[2][1]["method"] == "POST"
+    assert calls[2][1]["uri"] == (
+        "https://kdo.example/internal/verification/workspaces/workspace-a/missions/m-1/tasks/t-1"
+    )
+    assert calls[2][1]["nonce"] == "one-time-nonce"
+    assert calls[2][1]["access_token"] == "short.jwt"
+
+
+@pytest.mark.parametrize(
+    "method,url,workspace,scope",
+    [
+        ("POST", "http://kdo.example/internal/verification/a", "workspace-a", "verification:request"),
+        ("POST", "https://attacker.example/internal/verification/a", "workspace-a", "verification:request"),
+        ("POST", "https://kdo.example/director/missions/a", "workspace-a", "verification:request"),
+        ("GET", "https://kdo.example/internal/verification/a?token=x", "workspace-a", "verification:read"),
+        ("POST", "https://kdo.example/internal/verification/a", "workspace-b", "verification:request"),
+        ("GET", "https://kdo.example/internal/verification/a", "workspace-a", "verification:request"),
+        ("POST", "https://kdo.example/internal/verification/a", "workspace-a", "director:publish_handoff"),
+    ],
+)
+def test_verification_headers_reject_wrong_scope_workspace_or_target(method, url, workspace, scope):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    with pytest.raises(DirectorWorkloadDispatchError):
+        client.verification_headers(
+            method=method, url=url, workspace_id=workspace, scope=scope
+        )
