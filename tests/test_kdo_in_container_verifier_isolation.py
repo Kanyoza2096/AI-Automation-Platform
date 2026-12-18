@@ -194,3 +194,29 @@ def test_verifier_secret_file_rejects_app_readable_or_untrusted_ownership(
 
     with pytest.raises(ValueError, match="permissions_invalid"):
         process_launcher._load_config()
+
+
+def test_engineering_worker_uses_its_own_uid_and_cannot_write_app_code(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "worker"])
+    monkeypatch.setattr(kdo_process_launcher.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(kdo_process_launcher.os, "setgroups", lambda groups: captured.setdefault("groups", groups))
+    monkeypatch.setattr(kdo_process_launcher.os, "setgid", lambda gid: captured.setdefault("gid", gid))
+    monkeypatch.setattr(kdo_process_launcher.os, "setuid", lambda uid: captured.setdefault("uid", uid))
+    monkeypatch.setattr(kdo_process_launcher.os, "chdir", lambda path: captured.setdefault("cwd", path))
+    monkeypatch.setattr(
+        kdo_process_launcher.os, "execvpe",
+        lambda executable, args, env: captured.update(executable=executable, args=args, env=env),
+    )
+    monkeypatch.setenv("KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64", "must-not-reach-worker")
+    monkeypatch.setenv("PYTHONPATH", "/app/attacker-controlled")
+
+    kdo_process_launcher.main()
+
+    assert captured["uid"] == 1003
+    assert captured["gid"] == 1002
+    assert captured["groups"] == []
+    assert captured["cwd"] == "/app"
+    assert captured["env"]["HOME"] == "/home/kdo-worker"
+    assert "PYTHONPATH" not in captured["env"]
+    assert not any(key.startswith("KDO_VERIFICATION_") for key in captured["env"])
