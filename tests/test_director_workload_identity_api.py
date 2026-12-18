@@ -802,6 +802,7 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
     from contextlib import contextmanager
     from datetime import datetime, timedelta, timezone
     from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+    from services.v71_1_agent_identity import AgentIdentity
     from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
     from core.director_workload_identity import public_jwk_thumbprint
 
@@ -2357,7 +2358,10 @@ class _StatefulDirectorCursor:
 
 
 @pytest.mark.parametrize("expired", [False, True])
-def test_director_renewal_router_repository_and_client_contract(monkeypatch, expired):
+@pytest.mark.parametrize("include_verification_scopes", [False, True])
+def test_director_renewal_router_repository_and_client_contract(
+    monkeypatch, expired, include_verification_scopes
+):
     import base64
     import io
     from contextlib import contextmanager
@@ -2376,6 +2380,19 @@ def test_director_renewal_router_repository_and_client_contract(monkeypatch, exp
     private, jwk = _new_director_key()
     thumbprint = public_jwk_thumbprint(jwk)
     identity = _director_identity()
+    if include_verification_scopes:
+        identity = AgentIdentity(**{
+            **identity.__dict__,
+            "declared_capabilities": tuple(sorted(
+                set(identity.declared_capabilities)
+                | {"verification:request", "verification:read"}
+            )),
+            "identity_fingerprint": "",
+        })
+        identity = AgentIdentity(**{
+            **identity.__dict__,
+            "identity_fingerprint": identity.fingerprint(),
+        })
     now = _dt.now(_tz.utc)
     live_expiry = now - _td(hours=1) if expired else now + _td(minutes=30)
     state = _DirectorRegistryState(
