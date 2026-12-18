@@ -1,15 +1,31 @@
 -- Dedicated read-only Agent Registry identity for the isolated verifier.
 -- RLS derives the allowed workspace from session_user's enabled binding.
+-- Create with restricted attributes up front: Supabase's migration executor
+-- cannot ALTER role security attributes after creation.
 DO $$
+DECLARE
+    reader_role pg_roles%ROWTYPE;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kdo_agent_registry_reader') THEN
-        CREATE ROLE kdo_agent_registry_reader NOLOGIN INHERIT NOBYPASSRLS;
+    SELECT * INTO reader_role
+      FROM pg_roles
+     WHERE rolname = 'kdo_agent_registry_reader';
+
+    IF NOT FOUND THEN
+        CREATE ROLE kdo_agent_registry_reader
+            NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
+            NOREPLICATION NOBYPASSRLS;
+    ELSIF reader_role.rolcanlogin
+       OR NOT reader_role.rolinherit
+       OR reader_role.rolsuper
+       OR reader_role.rolcreatedb
+       OR reader_role.rolcreaterole
+       OR reader_role.rolreplication
+       OR reader_role.rolbypassrls THEN
+        RAISE EXCEPTION
+            'Existing kdo_agent_registry_reader role has unsafe attributes; refusing to alter it';
     END IF;
 END
 $$;
-
-ALTER ROLE kdo_agent_registry_reader
-    NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
 REVOKE ALL ON TABLE
     public.agent_identities,
