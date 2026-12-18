@@ -162,10 +162,11 @@ def main() -> None:
             config = _load_config()
             child_env = _child_environment(config)
             disabled_reason = None
-        except (OSError, ValueError, json.JSONDecodeError, VerificationRuntimeConfigurationError):
-            if disabled_reason != "invalid":
-                print("kdo_verification_disabled: secret file invalid or unreadable", flush=True)
-            disabled_reason = "invalid"
+        except (OSError, ValueError, json.JSONDecodeError, VerificationRuntimeConfigurationError) as exc:
+            reason = _safe_validation_reason(exc)
+            if disabled_reason != reason:
+                print(f"kdo_verification_disabled: {reason}", flush=True)
+            disabled_reason = reason
             _stop_event.wait(30)
             continue
 
