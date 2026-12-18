@@ -99,3 +99,5 @@ These selectors deliberately do not use the `KDO_VERIFICATION_*` prefix, because
 ### Governed Agent Registry grant
 
 A separate human-owner/admin endpoint is implemented at `POST /director/workload/identities/director/verification-authority`. It atomically adds only `verification:request` and `verification:read` to the existing Director identity, creates exactly two environment-bound ALLOW permission rows, and writes `director_verification_authority_granted` to the workload identity audit log. It does not add swarm, publish, mission-admission, or execution authority. Migration `232_director_verification_authority_audit_event.sql` only extends the audit-event check constraint; it has not been applied to production. The endpoint has not been called and no production grant has been created.
+
+The existing Director session-expiry supervisor now bootstraps expiry using a `director:read`-only token. Session renewal validates and preserves the exact currently declared scopes, including the separately granted verifier pair; it does not add scopes during renewal.
