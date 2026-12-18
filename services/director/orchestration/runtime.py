@@ -2419,6 +2419,7 @@ class MissionOrchestrationRuntime:
             or task_result.get("agent_id")
             or ""
         ).strip()
+        native_record_requested = False
         if verification is None:
             if not evidence_refs:
                 raise MissionTransitionRejected("verification_evidence_insufficient")
@@ -2436,6 +2437,7 @@ class MissionOrchestrationRuntime:
                     task_id=task_id,
                     verification_id=verification_id,
                 )
+                native_record_requested = True
             except Exception as exc:
                 logger.warning(
                     "Director independent task verification unavailable outcome=%s",
@@ -2462,6 +2464,17 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected("verification_record_identity_mismatch")
         if not verification_allows_completion(record):
             raise MissionTransitionRejected("verification_result_blocks_completion")
+        if native_record_requested:
+            if self.verification_authority is None:
+                raise MissionTransitionRejected("verification_authority_unavailable")
+            try:
+                self.verification_authority.issue_signed(record)
+                if self.evidence_registry is not None:
+                    self.evidence_registry.add_verification(record)
+            except (VerificationContractError, EvidenceContractError) as exc:
+                raise MissionTransitionRejected(
+                    "verification_record_not_accepted_by_director_authority"
+                ) from exc
         if self.verification_authority is None:
             raise MissionTransitionRejected("verification_authority_unavailable")
         if not self.verification_authority.is_issued(record):
