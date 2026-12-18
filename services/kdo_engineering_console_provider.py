@@ -15,8 +15,19 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from services.kdo_engineering_postgres_repositories import PostgresEngineeringTaskRepository
+from services.kdo_engineering_task_messages import (
+    DELIVERY_DISPATCHED,
+    DELIVERY_DISPATCH_FAILED,
+    EngineeringFollowUpRejected,
+    PostgresEngineeringTaskMessageRepository,
+    normalize_follow_up,
+)
 from services.kdo_engineering_task_repository import EngineeringTaskConflict, EngineeringTaskNotFound
-from services.kdo_engineering_vertical_contracts import EngineeringTaskContract, EngineeringTaskStatus
+from services.kdo_engineering_vertical_contracts import (
+    TERMINAL_STATUSES,
+    EngineeringTaskContract,
+    EngineeringTaskStatus,
+)
 
 
 class EngineeringConsoleProviderError(RuntimeError):
@@ -124,11 +135,21 @@ class PostgresEngineeringConsoleProvider:
         github_repository_creation_enabled: bool = False,
         github_repository_creation_kernel: Any = None,
         workspace_recovery: Any = None,
+        follow_up_dispatcher: Any = None,
     ):
         if not callable(connection_factory):
             raise ValueError("postgres_connection_factory_required")
         self._connect = connection_factory
         self.tasks = PostgresEngineeringTaskRepository(connection_factory)
+        self.messages = PostgresEngineeringTaskMessageRepository(connection_factory)
+        # Optional real consumer for operator follow-ups. It must expose a
+        # ``dispatch`` callable; otherwise follow-ups stay durably recorded and
+        # are truthfully reported as awaiting a consumer.
+        self._follow_up_dispatcher = (
+            follow_up_dispatcher
+            if callable(getattr(follow_up_dispatcher, "dispatch", None))
+            else None
+        )
         self._plan_generator = plan_generator if callable(plan_generator) else None
         self._build_admission = build_admission
         self._build_admission_error = build_admission_error
@@ -695,6 +716,8 @@ class PostgresEngineeringConsoleProvider:
                 and self._github_repository_creation_kernel is not None
             ),
             "workspace_recovery": self._workspace_recovery is not None,
+            "follow_up_messages": True,
+            "follow_up_dispatch": self._follow_up_dispatcher is not None,
             "workspace_id": workspace_id,
             "limitations": [
                 *([] if self._plan_generator is not None else ["Dynamic agent planning is not connected to this provider."]),
@@ -711,6 +734,9 @@ class PostgresEngineeringConsoleProvider:
                 ]),
                 *([] if self._github_repository_creation_enabled else [
                     "GitHub repository creation is disabled until its explicit feature flag is enabled."
+                ]),
+                *([] if self._follow_up_dispatcher is not None else [
+                    "Follow-up messages are durably recorded and audited, but no task-agent or planner consumer is wired, so they are not delivered to an agent."
                 ]),
             ],
         }
@@ -790,6 +816,251 @@ class PostgresEngineeringConsoleProvider:
             return None
         jobs = self._load_build_jobs(tenant_id=workspace_id, workspace_id=workspace_id, task_ids=[task_id])
         return _task_payload(task, build_job=jobs.get(task_id))
+
+    def append_follow_up(
+        self,
+        *,
+        task_id: str,
+        workspace_id: str,
+        user_id: str,
+        message: Any,
+        idempotency_key: Any = None,
+    ) -> dict[str, Any]:
+        """Record one operator follow-up on an existing task and report delivery truthfully.
+
+        The task id and pinned repository revision are preserved: this method never
+        creates a task, never approves a plan, never queues or starts a build, and
+        never writes code. Delivery to an agent/planner happens only through an
+        explicitly injected dispatcher; otherwise the message is durably recorded
+        and audited as awaiting a consumer.
+        """
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            raise EngineeringConsoleProviderError("workspace_scope_required")
+        if (
+            not isinstance(user_id, str)
+            or not user_id.strip()
+            or user_id.strip() == "authenticated_user"
+        ):
+            raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+            raise EngineeringConsoleProviderError("invalid_engineering_task_id")
+        body, key = normalize_follow_up(message=message, idempotency_key=idempotency_key)
+
+        # Scope-aware read: a task owned by another tenant/workspace is a 404, never
+        # an existence oracle. This also yields the immutable revision pin.
+        task = self.tasks.get(task_id.strip(), tenant_id=workspace_id, workspace_id=workspace_id)
+        if task.status in TERMINAL_STATUSES:
+            raise EngineeringFollowUpRejected("engineering_task_terminal_state")
+
+        record, replayed = self.messages.create(
+            tenant_id=workspace_id,
+            workspace_id=workspace_id,
+            task_id=task.task_id,
+            actor_id=user_id,
+            body=body,
+            idempotency_key=key,
+        )
+
+        # Persist exactly one audit event per durable message. A retry after an
+        # event-persistence failure re-attempts the same append (event_sequence_no
+        # is still NULL) rather than duplicating the message or silently accepting.
+        if record.get("event_sequence_no") is None:
+            event = self._append_event(
+                task_id=task.task_id,
+                workspace_id=workspace_id,
+                event_type="follow_up_message_recorded",
+                actor_id=user_id,
+                payload={
+                    "message_id": record["message_id"],
+                    "correlation_id": record["correlation_id"],
+                    "idempotency_key": record["idempotency_key"],
+                    "message": record["body"],
+                    "message_digest": record["body_digest"],
+                    "message_length": len(record["body"]),
+                    "delivery_state": record["delivery_state"],
+                    "task_status": task.status.value,
+                    "task_revision": task.revision,
+                    "repository_ref": task.repository_ref,
+                    "base_revision": task.base_revision,
+                    "approval_triggered": False,
+                    "execution_started": False,
+                },
+            )
+            record = self.messages.mark_event_recorded(
+                record["message_id"],
+                tenant_id=workspace_id,
+                workspace_id=workspace_id,
+                task_id=task.task_id,
+                sequence_no=int(event["sequence_no"]),
+            )
+
+        delivery = self._deliver_follow_up(
+            task=task, record=record, workspace_id=workspace_id, actor_id=user_id,
+        )
+        record = delivery.pop("record")
+        return {
+            "task_id": task.task_id,
+            "workspace_id": workspace_id,
+            "status": "queued" if delivery["status"] == "queued" else "accepted",
+            "message_id": record["message_id"],
+            "correlation_id": record["correlation_id"],
+            "idempotency_key": record["idempotency_key"],
+            "sequence_no": record["event_sequence_no"],
+            "replayed": replayed,
+            "task_status": task.status.value,
+            "task_revision": task.revision,
+            "repository_ref": task.repository_ref,
+            "base_revision": task.base_revision,
+            "delivery": delivery,
+            "agent_dispatched": delivery.get("dispatched") is True,
+            "consumer_integration": (
+                "wired" if self._follow_up_dispatcher is not None else "not_wired"
+            ),
+            "approval_triggered": False,
+            "execution_started": False,
+            "recorded_at": record["created_at"],
+        }
+
+    def _deliver_follow_up(self, *, task: EngineeringTaskContract, record: dict[str, Any],
+                           workspace_id: str, actor_id: str) -> dict[str, Any]:
+        """Attempt one delivery attempt and return a truthful delivery projection."""
+        if record["delivery_state"] == DELIVERY_DISPATCHED:
+            return {
+                "status": "dispatched",
+                "consumer": record["delivery_consumer"],
+                "dispatched": True,
+                "retryable": False,
+                "record": record,
+            }
+        if self._follow_up_dispatcher is None:
+            return {
+                "status": "recorded_pending_consumer",
+                "consumer": None,
+                "dispatched": False,
+                "retryable": False,
+                "detail": (
+                    "No engineering follow-up consumer is wired. The message is durably "
+                    "recorded and auditable, but it has not reached a task agent or planner."
+                ),
+                "record": record,
+            }
+        try:
+            result = self._follow_up_dispatcher.dispatch(
+                task={
+                    "task_id": task.task_id,
+                    "workspace_id": task.workspace_id,
+                    "status": task.status.value,
+                    "revision": task.revision,
+                    "objective": task.objective,
+                    "repository_ref": task.repository_ref,
+                    "base_revision": task.base_revision,
+                },
+                message={
+                    "message_id": record["message_id"],
+                    "body": record["body"],
+                    "correlation_id": record["correlation_id"],
+                    "actor_id": actor_id,
+                },
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+            )
+        except Exception as exc:
+            return self._record_dispatch_failure(
+                task=task, record=record, workspace_id=workspace_id,
+                reason=f"follow_up_dispatch_failed:{type(exc).__name__}",
+            )
+        status = (
+            str(result.get("status") or "").strip().lower()
+            if isinstance(result, dict) else ""
+        )
+        if status not in {"queued", "delivered", "dispatched"}:
+            return self._record_dispatch_failure(
+                task=task, record=record, workspace_id=workspace_id,
+                reason="follow_up_dispatch_failed:invalid_consumer_result",
+            )
+        consumer = (
+            result.get("consumer")
+            if isinstance(result, dict) and isinstance(result.get("consumer"), str)
+            and result.get("consumer", "").strip()
+            else "engineering_task_agent"
+        )
+        updated = self.messages.record_dispatch_outcome(
+            record["message_id"],
+            tenant_id=workspace_id,
+            workspace_id=workspace_id,
+            task_id=task.task_id,
+            delivery_state=DELIVERY_DISPATCHED,
+            consumer=consumer,
+            error=None,
+        )
+        try:
+            self._append_event(
+                task_id=task.task_id,
+                workspace_id=workspace_id,
+                event_type="follow_up_message_dispatched",
+                actor_id=actor_id,
+                payload={
+                    "message_id": record["message_id"],
+                    "correlation_id": record["correlation_id"],
+                    "consumer": consumer,
+                    "attempt": updated["dispatch_attempts"],
+                    "approval_triggered": False,
+                    "execution_started": False,
+                },
+            )
+        except Exception:
+            # Delivery is already durable; a projection failure must not turn a
+            # successful dispatch into a retry that could double-deliver.
+            pass
+        return {
+            "status": "queued" if status == "queued" else "dispatched",
+            "consumer": consumer,
+            "dispatched": True,
+            "retryable": False,
+            "record": updated,
+        }
+
+    def _record_dispatch_failure(self, *, task: EngineeringTaskContract, record: dict[str, Any],
+                                 workspace_id: str, reason: str) -> dict[str, Any]:
+        sanitized = str(reason)[:160]
+        updated = self.messages.record_dispatch_outcome(
+            record["message_id"],
+            tenant_id=workspace_id,
+            workspace_id=workspace_id,
+            task_id=task.task_id,
+            delivery_state=DELIVERY_DISPATCH_FAILED,
+            consumer=None,
+            error=sanitized,
+        )
+        try:
+            self._append_event(
+                task_id=task.task_id,
+                workspace_id=workspace_id,
+                event_type="follow_up_message_dispatch_failed",
+                actor_id=record["actor_id"],
+                payload={
+                    "message_id": record["message_id"],
+                    "correlation_id": record["correlation_id"],
+                    "error": sanitized,
+                    "attempt": updated["dispatch_attempts"],
+                    "retryable": True,
+                    "approval_triggered": False,
+                    "execution_started": False,
+                },
+            )
+        except Exception:
+            pass
+        return {
+            "status": "dispatch_failed",
+            "consumer": None,
+            "dispatched": False,
+            "retryable": True,
+            "detail": (
+                "The message is durably recorded, but delivery to a task agent failed. "
+                "Retry with the same idempotency key."
+            ),
+            "record": updated,
+        }
 
     def list_events(self, *, task_id: str, workspace_id: str, after_sequence: int, limit: int) -> dict[str, Any]:
         conn = cur = None
