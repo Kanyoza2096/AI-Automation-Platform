@@ -94,3 +94,8 @@ The web process receives only these non-secret Director-side selectors:
 The Director workload agent must separately have active Agent Registry grants for `verification:request` and `verification:read` in the intended workspace. The client requests each scope separately and fails closed when either grant is absent. No Agent Registry grant or production environment value is provisioned by this code change.
 
 These selectors deliberately do not use the `KDO_VERIFICATION_*` prefix, because the isolated process launcher strips that entire namespace from the web and engineering-worker environments. The verifier-only secret file remains the source of verifier signing, database, registry, Redis, and public-origin configuration.
+
+
+### Governed Agent Registry grant
+
+A separate human-owner/admin endpoint is implemented at `POST /director/workload/identities/director/verification-authority`. It atomically adds only `verification:request` and `verification:read` to the existing Director identity, creates exactly two environment-bound ALLOW permission rows, and writes `director_verification_authority_granted` to the workload identity audit log. It does not add swarm, publish, mission-admission, or execution authority. Migration `232_director_verification_authority_audit_event.sql` only extends the audit-event check constraint; it has not been applied to production. The endpoint has not been called and no production grant has been created.
