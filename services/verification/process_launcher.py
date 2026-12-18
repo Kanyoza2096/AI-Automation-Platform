@@ -1,4 +1,4 @@
-"""Root supervisor for the isolated in-container verifier process.
+""""Root supervisor for the isolated in-container verifier process.
 
 The only code path that reads the verifier secret file is this supervisor.
 It passes a strict, minimal environment to a dedicated unprivileged UID.
@@ -7,6 +7,7 @@ The supervisor and verifier code are loaded from the immutable root-owned
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -58,6 +59,18 @@ def _load_config() -> dict[str, str]:
     if metadata.st_size > 65536:
         raise ValueError("verifier_secret_file_too_large")
 
+    # Read once so the fingerprint and parsed document always describe the
+    # same mounted bytes. The digest is diagnostic only; never log file data.
+    payload = SECRET_FILE.read_bytes()
+    fingerprint = hashlib.sha256(payload).hexdigest()
+    try:
+        document = payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            "verifier_secret_file_utf8_invalid "
+            f"bytes={len(payload)} sha256={fingerprint}"
+        ) from exc
+
     def reject_duplicate_members(pairs):
         result = {}
         for key, value in pairs:
@@ -66,10 +79,15 @@ def _load_config() -> dict[str, str]:
             result[key] = value
         return result
 
-    raw = json.loads(
-        SECRET_FILE.read_text(encoding="utf-8"),
-        object_pairs_hook=reject_duplicate_members,
-    )
+    try:
+        raw = json.loads(document, object_pairs_hook=reject_duplicate_members)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            "verifier_secret_file_json_invalid "
+            f"line={exc.lineno} column={exc.colno} position={exc.pos} "
+            f"bytes={len(payload)} sha256={fingerprint}"
+        ) from exc
+
     if not isinstance(raw, dict):
         raise ValueError("verifier_secret_file_must_be_object")
     allowed = set(REQUIRED_ENVIRONMENT) | {
