@@ -2,6 +2,8 @@
 
 The only code path that reads the verifier secret file is this supervisor.
 It passes a strict, minimal environment to a dedicated unprivileged UID.
+The supervisor and verifier code are loaded from the immutable root-owned
+/opt/kdo-supervisor source tree, never the botuser-writable /app tree.
 """
 from __future__ import annotations
 
@@ -87,7 +89,7 @@ def _child_environment(config: dict[str, str]) -> dict[str, str]:
     env["PYTHONUNBUFFERED"] = "1"
     env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
     env["HOME"] = "/home/kdo-verifier"
-    env["PYTHONPATH"] = "/app"
+    env["PYTHONPATH"] = "/opt/kdo-supervisor"
     return env
 
 
@@ -129,6 +131,7 @@ def main() -> None:
         pid = os.fork()
         if pid == 0:
             try:
+                os.chdir("/opt/kdo-supervisor")
                 os.setgroups([])
                 os.setgid(VERIFIER_GID)
                 os.setuid(VERIFIER_UID)
