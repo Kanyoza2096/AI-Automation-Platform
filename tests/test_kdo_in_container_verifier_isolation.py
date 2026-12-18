@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,22 @@ def _valid_verifier_config() -> dict[str, str]:
     }
 
 
+def _mock_root_owned_secret_stat(monkeypatch, secret_file: Path, *, mode=0o600, uid=0, gid=0):
+    real_stat = Path.stat
+
+    def fake_stat(path, *args, **kwargs):
+        if path == secret_file:
+            return SimpleNamespace(
+                st_size=len(secret_file.read_bytes()),
+                st_mode=mode,
+                st_uid=uid,
+                st_gid=gid,
+            )
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+
+
 def test_app_launcher_drops_verifier_environment_before_exec(monkeypatch):
     captured = {}
     monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
@@ -60,6 +77,7 @@ def test_verifier_secret_file_accepts_strict_complete_configuration(monkeypatch,
     secret_file = tmp_path / "kdo-verification.json"
     secret_file.write_text(json.dumps(_valid_verifier_config()), encoding="utf-8")
     monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
+    _mock_root_owned_secret_stat(monkeypatch, secret_file)
 
     loaded = process_launcher._load_config()
 
@@ -73,6 +91,7 @@ def test_verifier_secret_file_rejects_unknown_keys(monkeypatch, tmp_path: Path):
     secret_file = tmp_path / "kdo-verification.json"
     secret_file.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
+    _mock_root_owned_secret_stat(monkeypatch, secret_file)
 
     with pytest.raises(ValueError, match="unknown_keys"):
         process_launcher._load_config()
@@ -148,3 +167,26 @@ def test_verification_proxy_forwards_only_dpop_credentials(monkeypatch):
     assert "x-untrusted-header" not in captured["headers"]
     assert captured["client_options"]["follow_redirects"] is False
     assert captured["client_options"]["trust_env"] is False
+
+
+@pytest.mark.parametrize(
+    "mode,uid,gid",
+    [
+        (0o644, 0, 0),
+        (0o600, 1000, 0),
+        (0o600, 0, 1002),
+        (0o660, 0, 0),
+    ],
+)
+def test_verifier_secret_file_rejects_app_readable_or_untrusted_ownership(
+    monkeypatch, tmp_path: Path, mode, uid, gid
+):
+    secret_file = tmp_path / "kdo-verification.json"
+    secret_file.write_text(json.dumps(_valid_verifier_config()), encoding="utf-8")
+    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
+    _mock_root_owned_secret_stat(
+        monkeypatch, secret_file, mode=mode, uid=uid, gid=gid
+    )
+
+    with pytest.raises(ValueError, match="permissions_invalid"):
+        process_launcher._load_config()
