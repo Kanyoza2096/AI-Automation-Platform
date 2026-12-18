@@ -91,7 +91,14 @@ class DirectorVerificationWorkloadAuthenticator:
 
         # Build the DPoP target from a trusted configured origin and the ASGI
         # route path. Never trust Host/X-Forwarded-Host to choose the proof URI.
-        target_uri = self.expected_origin + request.url.path
+        raw_path = request.scope.get("raw_path")
+        try:
+            path = raw_path.decode("ascii") if isinstance(raw_path, bytes) else request.url.path
+        except UnicodeDecodeError as exc:
+            raise WorkloadIdentityError("verification_request_path_invalid") from exc
+        if not path.startswith("/internal/verification/"):
+            raise WorkloadIdentityError("verification_request_path_invalid")
+        target_uri = self.expected_origin + path
         self.dpop_verifier.verify(
             access_token=access_token,
             principal=principal,
