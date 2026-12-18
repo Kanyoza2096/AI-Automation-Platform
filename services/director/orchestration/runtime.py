@@ -2419,6 +2419,10 @@ class MissionOrchestrationRuntime:
             or task_result.get("agent_id")
             or ""
         ).strip()
+        if producer_id and actor_id == producer_id:
+            raise MissionTransitionRejected(
+                "verification_producer_cannot_verify_own_output"
+            )
         native_record_requested = False
         if verification is None:
             if not evidence_refs:
