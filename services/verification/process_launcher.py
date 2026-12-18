@@ -7,6 +7,7 @@ The supervisor and verifier code are loaded from the immutable root-owned
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -157,15 +158,29 @@ _stop_requested = False
 _stop_event = threading.Event()
 
 
+def _arm_parent_death_signal(expected_parent_pid: int) -> None:
+    """Make the unprivileged verifier terminate if its supervisor is killed.
+
+    The supervisor intentionally lacks CAP_KILL over the verifier UID, so it
+    must not try to signal the child directly. Linux delivers SIGTERM when the
+    parent exits. Check the parent PID after arming to close the fork/prctl race.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0:  # PR_SET_PDEATHSIG
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    if os.getppid() != expected_parent_pid:
+        os._exit(128 + signal.SIGTERM)
+
+
 def _forward_signal(signum: int, _frame: Any) -> None:
     global _stop_requested
     _stop_requested = True
     _stop_event.set()
     if _child_pid is not None:
-        try:
-            os.kill(_child_pid, signum)
-        except ProcessLookupError:
-            pass
+        # The child has PR_SET_PDEATHSIG armed. Exiting the supervisor lets
+        # the kernel deliver SIGTERM without requiring cross-UID CAP_KILL.
+        os._exit(128 + signum)
 
 
 def main() -> None:
@@ -196,6 +211,10 @@ def main() -> None:
             _stop_event.wait(30)
             continue
 
+        if _stop_requested:
+            break
+
+        supervisor_pid = os.getpid()
         pid = os.fork()
         if pid == 0:
             try:
@@ -203,6 +222,7 @@ def main() -> None:
                 os.setgroups([])
                 os.setgid(VERIFIER_GID)
                 os.setuid(VERIFIER_UID)
+                _arm_parent_death_signal(supervisor_pid)
                 os.execve(
                     sys.executable,
                     [sys.executable, "-m", "services.verification"],
@@ -212,6 +232,11 @@ def main() -> None:
                 os._exit(127)
 
         _child_pid = pid
+        # A signal can arrive between fork() returning and _child_pid being
+        # assigned. In that narrow window the handler records the request;
+        # exit now so the child's parent-death signal performs the shutdown.
+        if _stop_requested:
+            os._exit(128 + signal.SIGTERM)
         _, status = os.waitpid(pid, 0)
         _child_pid = None
         if _stop_requested:
