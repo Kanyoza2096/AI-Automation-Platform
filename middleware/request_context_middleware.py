@@ -83,8 +83,8 @@ PUBLIC_EXACT: Set[str] = {
     "/api/v1/status",
     "/director/health",
     # Agent workload exchanges use their own registered-key/DPoP trust chain.
-    # These four exact endpoints must reach the Director sub-app without a
-    # human API token; the workload API validates grants, proofs and scopes.
+    # These exact endpoints must reach the Director sub-app without a human
+    # API token; the workload API validates grants, proofs and scopes.
     "/director/workload/nonce",
     "/director/workload/token",
     "/director/workload/resource-nonce",
@@ -115,6 +115,20 @@ def _is_service_auth_only(path: str) -> bool:
     handlers retain their mandatory require_auth dependency.
     """
     return path in SERVICE_AUTH_ONLY_EXACT
+
+
+def _is_director_jwks_read(request: Request) -> bool:
+    """Allow only GET of the public signing-key document without human auth.
+
+    The response contains the public Ed25519 verification key only. Token
+    issuance, key enrollment, session renewal and all other workload routes
+    retain their existing authentication and DPoP controls.
+    """
+    return (
+        str(getattr(request, "method", "") or "").upper() == "GET"
+        and str(getattr(getattr(request, "url", None), "path", "") or "")
+        == "/director/workload/jwks"
+    )
 
 
 def _is_director_session_renewal_transport(request: Request) -> bool:
@@ -220,6 +234,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             request.method == "OPTIONS"
             or _is_public(path)
             or _is_service_auth_only(path)
+            or _is_director_jwks_read(request)
             or _is_director_session_renewal_transport(request)
             or _is_director_dpop_workload_request(request)
         ):
