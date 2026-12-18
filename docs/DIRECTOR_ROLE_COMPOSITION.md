@@ -576,8 +576,8 @@ no migrations, no runtime hot-path change, no authority change):
 
 | Module | Purpose | Tests |
 | --- | --- | --- |
-| `services/director/workforce/role_plan.py` | Plan-level composition over the existing `RoleManifest`: `RolePlanEntry` (persona, veto, artifact contracts), `RolePlan`, `validate_role_plan` with fail-closed checks (veto needs an upstream producer, advisory roles cannot veto, unresolved personas reject, budget enforced) | `tests/test_director_role_plan.py` (13) |
-| `services/director/workforce/capability_gaps.py` | Fleet-level aggregation of the existing per-mission `CapabilityGap` into a deterministic, workspace-scoped report with recommended action. Never infers a capability from free text. | `tests/test_capability_gap_discovery.py` (12) |
+| `services/director/workforce/role_plan.py` | Plan-level composition over the existing `RoleManifest`: `RolePlanEntry` (persona, veto, artifact contracts), `RolePlan`, `validate_role_plan` with fail-closed checks (veto needs an upstream producer, advisory roles cannot veto, unresolved personas reject, budget enforced) | `tests/test_director_role_plan.py` (12) |
+| `services/director/workforce/capability_gaps.py` | Fleet-level aggregation of the existing per-mission `CapabilityGap` into a deterministic, workspace-scoped report with recommended action. Never infers a capability from free text. | `tests/test_capability_gap_discovery.py` (11) |
 | `services/entity_resolution.py` | Deterministic workspace-partitioned entity resolution: exact id, then alias, then normalised attribute; ambiguity reported, never merged; alias collisions raise. | `tests/test_entity_resolution.py` (11) |
 | `services/director/orchestration/attribution.py` | Claim-level attribution with an injectable entailment checker; unattributed, unknown, unsupported, absent-checker and checker-failure all fail closed; `publish_permitted` is always `False`. | `tests/test_claim_attribution.py` (11) |
 

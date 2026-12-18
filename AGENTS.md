@@ -201,6 +201,9 @@ Second increment adds the loop substrate that increment 1 lacked:
 - `docs/DIRECTOR_INTELLIGENCE_GAP.md` - the six-requirement diagnosis and which
   three are now contracts, which three are still open.
 
+Test counts (verified by running each suite): 12 + 11 + 11 + 11 = 45 in
+increment 1, 13 + 13 + 11 = 37 in increment 2, 82 total.
+
 Still open, in dependency order: scored eval set, memory retrieval into prompts,
 single decision path, blackboard wiring into the worker runtime.
 
