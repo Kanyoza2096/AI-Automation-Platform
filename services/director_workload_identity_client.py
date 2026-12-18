@@ -766,7 +766,7 @@ class DirectorWorkloadClient:
         """Acquire a separately cached token for one exact least-privilege scope set."""
         requested = tuple(sorted(set(str(scope) for scope in requested_scopes)))
         allowed_exact_scope_sets = {
-            ("director:read", "director:dispatch", "director:publish_handoff", "director:swarm"),
+            ("director:dispatch", "director:publish_handoff", "director:read", "director:swarm"),
             ("verification:request",),
             ("verification:read",),
         }
