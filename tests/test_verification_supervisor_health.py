@@ -33,14 +33,19 @@ class FakeClient:
         return self.response
 
 
-def test_private_probe_reports_ready_and_only_sanitized_check_names():
+def test_private_probe_reports_ready_and_only_allowlisted_checks():
     calls = []
+
     def factory(**kwargs):
         assert kwargs == {"timeout": 3.0}
         return FakeClient(
             FakeResponse(200, {
                 "status": "ready",
-                "checks": {"database": "ok", "reviewer": "ok", "secret": "do-not-leak"},
+                "checks": {
+                    "database": "ok",
+                    "reviewer": "ok",
+                    "secret": "do-not-leak",
+                },
                 "connection": "postgresql://user:secret@db",
             }),
             calls=calls,
@@ -50,9 +55,10 @@ def test_private_probe_reports_ready_and_only_sanitized_check_names():
 
     assert result == {
         "status": "ready",
-        "checks": {"database": "ok", "reviewer": "unavailable"},
+        "checks": {"database": "ok", "reviewer": "ok"},
     }
     assert calls == ["http://127.0.0.1:10001/health/ready"]
+    assert "secret" not in str(result)
 
 
 def test_private_probe_preserves_not_ready_dependency_statuses():
@@ -86,10 +92,15 @@ def test_private_probe_fails_closed_without_leaking_exception_text():
 
 def test_private_probe_caches_successful_and_failed_observations():
     calls = []
+
     def factory(**kwargs):
-        return FakeClient(FakeResponse(200, {"status": "ready", "checks": {"database": "ok"}}), calls=calls)
+        return FakeClient(
+            FakeResponse(200, {"status": "ready", "checks": {"database": "ok"}}),
+            calls=calls,
+        )
 
     probe = VerificationReadinessProbe(client_factory=factory, cache_seconds=30)
+
     async def run():
         first = await probe.check()
         second = await probe.check()
