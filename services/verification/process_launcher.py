@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from services.verification.runtime import (
+    DPOP_REDIS_TOKEN_ENV,
     REQUIRED_ENVIRONMENT,
     VerificationRuntimeConfig,
     VerificationRuntimeConfigurationError,
@@ -73,6 +74,7 @@ def _load_config() -> dict[str, str]:
         "KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS",
         "KDO_VERIFICATION_REVIEWER_MAX_TOKENS",
         "KDO_VERIFICATION_MAX_CHAIN_RECORDS",
+        DPOP_REDIS_TOKEN_ENV,
     }
     unknown = set(raw) - allowed
     if unknown:

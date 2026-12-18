@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from services import kdo_process_launcher
 from services.verification import process_launcher
+from services.verification.runtime import DPOP_REDIS_TOKEN_ENV
 from services.verification import proxy as verification_proxy
 
 
@@ -30,7 +31,8 @@ def _valid_verifier_config() -> dict[str, str]:
         "KDO_VERIFICATION_DIRECTOR_WORKLOAD_PUBLIC_KEY_B64URL": public_key,
         "KDO_VERIFICATION_DIRECTOR_WORKLOAD_KEY_ID": "director-key-1",
         "KDO_VERIFICATION_REGISTRY_READ_DATABASE_URL": "postgresql://registry_reader:secret@db.example/kdo",
-        "KDO_VERIFICATION_DPOP_REDIS_URL": "rediss://redis.example/0",
+        "KDO_VERIFICATION_DPOP_REDIS_URL": "https://redis.example",
+        DPOP_REDIS_TOKEN_ENV: "upstash-test-token",
     }
 
 
@@ -87,6 +89,7 @@ def test_verifier_secret_file_accepts_strict_complete_configuration(monkeypatch,
 
     assert set(loaded) == set(_valid_verifier_config())
     assert loaded["KDO_VERIFICATION_PUBLIC_ORIGIN"] == "https://kdo.example.com"
+    assert loaded[DPOP_REDIS_TOKEN_ENV] == "upstash-test-token"
 
 
 def test_verifier_secret_file_rejects_unknown_keys(monkeypatch, tmp_path: Path):
