@@ -105,6 +105,7 @@ def test_runtime_config_accepts_upstash_rest_only_with_token():
     config = VerificationRuntimeConfig.from_environment(values)
     assert config.dpop_redis_url == "https://example.upstash.io"
     assert config.dpop_redis_token == "upstash-test-token"
+    assert "upstash-test-token" not in repr(config)
 
 
 def test_runtime_config_rejects_upstash_rest_without_token():
@@ -160,7 +161,7 @@ def test_upstash_rest_dpop_transport_uses_atomic_distributed_commands(monkeypatc
 
     set_call = next(call for call in calls if call[0] == "POST" and call[2][0] == "SET")
     eval_call = next(call for call in calls if call[0] == "POST" and call[2][0] == "EVAL")
-    assert set_call[2][-2:] == ["EX", 60] or set_call[2][-2:] == ["EX", 60]
+    assert set_call[2][-2:] == ["EX", 60]
     assert "NX" in set_call[2]
     assert eval_call[2][2] == "2"
     assert eval_call[2][1].count("redis.call") >= 4
