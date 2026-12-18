@@ -2609,3 +2609,47 @@ def test_director_verification_authority_route_grants_only_two_verifier_scopes(m
     assert captured["actor_id"] == "human-owner"
     assert captured["reason"] == "Enable independent verifier request and read only"
     assert captured["environment"] == "production"
+
+
+def test_workload_jwks_exposes_only_vault_backed_public_signing_key(monkeypatch):
+    import base64
+    from types import SimpleNamespace
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+
+    private_key = Ed25519PrivateKey.generate()
+    public_key = private_key.public_key()
+    provider = SimpleNamespace(verification_key=lambda kid: public_key)
+    runtime = {"token_issuer": SimpleNamespace(key_provider=provider)}
+    monkeypatch.setattr(module, "_runtime_for_request", lambda _request: runtime)
+
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).get("/workload/jwks")
+
+    expected_raw = public_key.public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload == {
+        "keys": [{
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "use": "sig",
+            "alg": "EdDSA",
+            "kid": module.DIRECTOR_SIGNING_KEY_ID,
+            "x": base64.urlsafe_b64encode(expected_raw).rstrip(b"=").decode("ascii"),
+        }]
+    }
+    assert "d" not in payload["keys"][0]
+    assert private_key.private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    ) not in response.content
+
