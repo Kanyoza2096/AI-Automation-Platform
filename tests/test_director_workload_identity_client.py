@@ -2337,3 +2337,23 @@ def test_scoped_token_guard_preserves_existing_publish_handoff_scope_set():
     assert calls == [
         ("director:dispatch", "director:publish_handoff", "director:read", "director:swarm")
     ]
+
+
+def test_session_expiry_bootstrap_uses_read_only_scope_without_swarm_authority():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def read_token(scopes):
+        calls.append(tuple(scopes))
+        client.session_expires_at = 1_900_000_000
+        return "read-only-token"
+
+    client._access_token_for_scopes = read_token
+
+    assert client.bootstrap_session_expiry() == 1_900_000_000
+    assert calls == [("director:read",)]
