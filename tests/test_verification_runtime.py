@@ -19,6 +19,7 @@ from services.verification.runtime import (
     DIRECTOR_PUBLIC_KEY_ID_ENV,
     DIRECTOR_SERVICE_ID_ENV,
     DPOP_REDIS_URL_ENV,
+    DPOP_REDIS_TOKEN_ENV,
     PUBLIC_ORIGIN_ENV,
     REGISTRY_READ_URL_ENV,
     REVIEWER_CALLER_ENV,
@@ -93,6 +94,96 @@ def test_runtime_config_is_read_from_explicit_environment_only():
     assert config.reviewer_allowed_providers == ()
     assert config.reviewer_max_tokens == 1800
     assert config.max_chain_records == 5000
+
+
+
+def test_runtime_config_accepts_upstash_rest_only_with_token():
+    values = environment(**{
+        DPOP_REDIS_URL_ENV: "https://example.upstash.io",
+        DPOP_REDIS_TOKEN_ENV: "upstash-test-token",
+    })
+    config = VerificationRuntimeConfig.from_environment(values)
+    assert config.dpop_redis_url == "https://example.upstash.io"
+    assert config.dpop_redis_token == "upstash-test-token"
+
+
+def test_runtime_config_rejects_upstash_rest_without_token():
+    values = environment(**{
+        DPOP_REDIS_URL_ENV: "https://example.upstash.io",
+    })
+    with pytest.raises(VerificationRuntimeConfigurationError) as excinfo:
+        VerificationRuntimeConfig.from_environment(values)
+    assert DPOP_REDIS_TOKEN_ENV in excinfo.value.invalid
+
+
+def test_upstash_rest_dpop_transport_uses_atomic_distributed_commands(monkeypatch):
+    calls = []
+
+    class Response:
+        status_code = 200
+        def __init__(self, payload):
+            self.payload = payload
+        def json(self):
+            return self.payload
+
+    class Session:
+        def __init__(self):
+            self.headers = {}
+        def get(self, url, timeout):
+            calls.append(("GET", url, timeout, dict(self.headers)))
+            return Response({"result": "PONG"})
+        def post(self, url, json, timeout):
+            calls.append(("POST", url, json, timeout, dict(self.headers)))
+            if json[0] == "SET":
+                return Response({"result": "OK"})
+            return Response({"result": 1})
+        def close(self):
+            calls.append(("CLOSE",))
+
+    monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(Session=Session))
+    client = runtime.UpstashRESTDPoPClient(
+        "https://example.upstash.io", "test-token"
+    )
+    assert client.ping() is True
+
+    from core.director_workload_identity import RedisDPoPReplayStore
+    store = RedisDPoPReplayStore(client)
+    assert store.issue_nonce(
+        key_thumbprint="thumb", session_id="session",
+        purpose="resource", nonce="nonce-1", ttl_seconds=60,
+    )
+    assert store.consume_nonce_and_claim_proof(
+        key_thumbprint="thumb", session_id="session",
+        purpose="resource", nonce="nonce-1", proof_jti="proof-1",
+        ttl_seconds=120,
+    )
+
+    set_call = next(call for call in calls if call[0] == "POST" and call[2][0] == "SET")
+    eval_call = next(call for call in calls if call[0] == "POST" and call[2][0] == "EVAL")
+    assert set_call[2][-2:] == ["EX", 60] or set_call[2][-2:] == ["EX", 60]
+    assert "NX" in set_call[2]
+    assert eval_call[2][2] == "2"
+    assert eval_call[2][1].count("redis.call") >= 4
+    assert set_call[4]["Authorization"] == "Bearer test-token"
+    client.close()
+
+
+def test_upstash_rest_dpop_transport_fails_closed_on_http_error(monkeypatch):
+    class Response:
+        status_code = 401
+        def json(self):
+            return {"error": "unauthorized"}
+    class Session:
+        def __init__(self):
+            self.headers = {}
+        def get(self, url, timeout):
+            return Response()
+    monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(Session=Session))
+    client = runtime.UpstashRESTDPoPClient(
+        "https://example.upstash.io", "bad-token"
+    )
+    with pytest.raises(RuntimeError, match="Upstash REST request failed"):
+        client.ping()
 
 
 def test_runtime_config_reports_missing_variables_without_values():
@@ -402,10 +493,10 @@ def test_redis_probe_requires_successful_ping(monkeypatch):
     class Redis:
         def ping(self): return True
         def close(self): pass
-    monkeypatch.setattr(runtime, "_redis_client", lambda url: Redis())
+    monkeypatch.setattr(runtime, "_redis_client", lambda url, token="": Redis())
     runtime._redis_probe("redis://redis.internal:6379/0")()
     class FailedRedis(Redis):
         def ping(self): return False
-    monkeypatch.setattr(runtime, "_redis_client", lambda url: FailedRedis())
+    monkeypatch.setattr(runtime, "_redis_client", lambda url, token="": FailedRedis())
     with pytest.raises(RuntimeError, match="dpop_redis_probe_failed"):
         runtime._redis_probe("redis://redis.internal:6379/0")()
