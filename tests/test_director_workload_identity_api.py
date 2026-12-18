@@ -2506,13 +2506,15 @@ def test_director_renewal_router_repository_and_client_contract(monkeypatch, exp
 
 
 def test_director_verification_authority_route_grants_only_two_verifier_scopes(monkeypatch):
+    import hashlib
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from services.director import workload_identity_api as module
     from services.v71_1_agent_identity import AgentIdentity, AgentStatus
 
+    agent_id = "director-" + hashlib.sha256(b"workspace-a").hexdigest()[:20]
     identity = AgentIdentity(
-        agent_id="director-a",
+        agent_id=agent_id,
         workspace_id="workspace-a",
         name="Director",
         purpose="Workspace Director",
@@ -2529,7 +2531,7 @@ def test_director_verification_authority_route_grants_only_two_verifier_scopes(m
 
     class Repository:
         def get_agent_identity(self, *, workspace_id, agent_id):
-            assert (workspace_id, agent_id) == ("workspace-a", "director-a")
+            assert (workspace_id, agent_id) == ("workspace-a", identity.agent_id)
             return {
                 "workspace_id": identity.workspace_id,
                 "agent_id": identity.agent_id,
