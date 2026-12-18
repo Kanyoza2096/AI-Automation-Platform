@@ -74,6 +74,21 @@ class MetricsCollector:
                 self._counters[f"{cat}.server_errors"] += 1
 
 
+    def record_response_bytes(self, method: str, route: str, response_bytes: int) -> None:
+        """Aggregate known response Content-Length by stable route template.
+
+        Streaming responses without Content-Length are deliberately not
+        buffered or measured here; this keeps instrumentation non-invasive.
+        """
+        if not isinstance(response_bytes, int) or response_bytes < 0:
+            return
+        safe_method = (method or "UNKNOWN").upper()
+        safe_route = (route or "unknown").strip() or "unknown"
+        cat = f"http.server.{safe_method}.{safe_route}"
+        with self._lock:
+            self._counters[f"{cat}.response_bytes"] += response_bytes
+            self._counters[f"{cat}.responses_with_known_size"] += 1
+
     def record_http(self, client_name: str, status: int, latency_ms: float) -> None:
         cat = f"http.{client_name}"
         with self._lock:
