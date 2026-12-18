@@ -1168,8 +1168,11 @@ class PostgresAgentRegistryRepository:
                 or set(identity.declared_capabilities) not in (
                     {"director:read", "director:dispatch", "director:swarm"},
                     {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                    {"director:read", "director:dispatch", "verification:request", "verification:read"},
+                    {"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"},
+                    {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"},
                 )
-                or len(identity.declared_capabilities) not in (3, 4)
+                or len(identity.declared_capabilities) not in (3, 4, 5, 6)
             ):
                 raise RegistryRecordConflict(
                     "Director identity is inactive or outside the swarm workload contract"
