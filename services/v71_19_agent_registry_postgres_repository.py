@@ -503,6 +503,36 @@ class PostgresAgentRegistryRepository:
             raise ValueError("Director verification grant is outside the narrow authority contract")
 
         with self._transaction(workspace) as cursor:
+            # Lock and validate the existing permission set before extending
+            # it. A malformed or partially granted Director identity must not
+            # be reported as successfully upgraded.
+            cursor.execute(
+                """SELECT capability, effect, scope_json
+                     FROM public.agent_capability_permissions
+                    WHERE workspace_id = %s AND agent_id = %s
+                    ORDER BY capability FOR UPDATE""",
+                (workspace, agent),
+            )
+            existing_rows = cursor.fetchall()
+            existing_grants = set()
+            for capability, effect, scope in existing_rows:
+                if isinstance(scope, str):
+                    scope = json.loads(scope)
+                existing_grants.add((
+                    capability, effect, json.dumps(scope, sort_keys=True),
+                ))
+            expected_existing_grants = {
+                (capability, "allow", json.dumps({"environment": env}, sort_keys=True))
+                for capability in previous
+            }
+            if (
+                len(existing_rows) != len(expected_existing_grants)
+                or existing_grants != expected_existing_grants
+            ):
+                raise RegistryRecordConflict(
+                    "Director existing permissions do not match the expected pre-verification grant set"
+                )
+
             cursor.execute(
                 "UPDATE public.agent_identities SET declared_capabilities = %s::jsonb, metadata = %s::jsonb, identity_fingerprint = %s, updated_at = now() WHERE workspace_id = %s AND agent_id = %s AND agent_class = 'director' AND status = 'active' AND declared_capabilities = %s::jsonb AND identity_fingerprint = %s",
                 (
