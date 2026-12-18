@@ -13,6 +13,7 @@ COPY . /opt/kdo-supervisor
 RUN chmod -R a-w /opt/kdo-supervisor
 RUN groupadd --gid 1002 kdoapp \
     && useradd --create-home --uid 1000 --gid 1002 botuser \
+    && useradd --create-home --uid 1003 --gid 1002 --shell /usr/sbin/nologin kdo-worker \
     && groupadd --gid 1001 kdo-verifier \
     && useradd --create-home --uid 1001 --gid 1001 --shell /usr/sbin/nologin kdo-verifier \
     && chown -R botuser:kdoapp /app
