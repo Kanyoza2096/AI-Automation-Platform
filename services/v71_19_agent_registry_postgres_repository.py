@@ -457,6 +457,108 @@ class PostgresAgentRegistryRepository:
                 })),
             )
 
+
+    def grant_director_verification_authority(self, *, identity: Any, expected_fingerprint: str,
+                                              permissions: Any, actor_id: str, reason: str,
+                                              environment: str) -> None:
+        """Atomically add only the two native-verifier scopes and audit the grant."""
+        from services.v71_1_agent_identity import AgentStatus
+        from services.v71_2_agent_capability_permissions import PermissionEffect
+
+        workspace = str(identity.workspace_id).strip()
+        agent = str(identity.agent_id).strip()
+        actor = str(actor_id or "").strip()
+        why = str(reason or "").strip()
+        env = str(environment or "").strip()
+        expected = str(expected_fingerprint or "").strip()
+        verification_scopes = {"verification:request", "verification:read"}
+        base = {"director:read", "director:dispatch"}
+        previous = set(identity.declared_capabilities) - verification_scopes
+        allowed_previous = {
+            frozenset(base),
+            frozenset(base | {"director:swarm"}),
+            frozenset(base | {"director:swarm", "director:publish_handoff"}),
+        }
+        items = tuple(permissions or ())
+        if not all((workspace, agent, actor, why, env, expected)):
+            raise ValueError("workspace, agent, actor, reason, environment and fingerprint are required")
+        if (
+            identity.agent_class != "director"
+            or identity.status != AgentStatus.ACTIVE
+            or frozenset(previous) not in allowed_previous
+            or set(identity.declared_capabilities) != previous | verification_scopes
+            or len(identity.declared_capabilities) != len(previous | verification_scopes)
+            or identity.identity_fingerprint != identity.fingerprint()
+            or len(items) != 2
+            or {item.capability for item in items} != verification_scopes
+            or any(
+                item.workspace_id != workspace
+                or item.agent_id != agent
+                or item.effect != PermissionEffect.ALLOW
+                or dict(item.scope) != {"environment": env}
+                or item.permission_fingerprint != item.fingerprint()
+                for item in items
+            )
+        ):
+            raise ValueError("Director verification grant is outside the narrow authority contract")
+
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                "UPDATE public.agent_identities SET declared_capabilities = %s::jsonb, metadata = %s::jsonb, identity_fingerprint = %s, updated_at = now() WHERE workspace_id = %s AND agent_id = %s AND agent_class = 'director' AND status = 'active' AND declared_capabilities = %s::jsonb AND identity_fingerprint = %s",
+                (
+                    self._json(list(identity.declared_capabilities)),
+                    self._json(dict(identity.metadata)),
+                    identity.identity_fingerprint,
+                    workspace,
+                    agent,
+                    self._json(sorted(previous)),
+                    expected,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Director identity changed or is not at the expected pre-verification revision")
+
+            for permission in items:
+                cursor.execute(
+                    "INSERT INTO public.agent_capability_permissions (permission_id, workspace_id, agent_id, capability, effect, scope_json, version, permission_fingerprint) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s) ON CONFLICT DO NOTHING",
+                    (
+                        permission.permission_id,
+                        workspace,
+                        agent,
+                        permission.capability,
+                        permission.effect.value,
+                        self._json(dict(permission.scope)),
+                        permission.version,
+                        permission.permission_fingerprint,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise RegistryRecordConflict("Director verification permission insert conflicted; transaction rolled back")
+
+            cursor.execute(
+                "INSERT INTO public.agent_workload_identity_audit (workspace_id, agent_id, actor_id, event_type, reason, details) VALUES (%s, %s, %s, 'director_verification_authority_granted', %s, %s::jsonb)",
+                (
+                    workspace,
+                    agent,
+                    actor,
+                    why,
+                    self._json({
+                        "environment": env,
+                        "previous_scopes": sorted(previous),
+                        "granted_scopes": sorted(previous | verification_scopes),
+                        "new_scopes": sorted(verification_scopes),
+                        "allowed_routes": [
+                            "POST /internal/verification/workspaces/{workspace_id}/missions/{mission_id}/tasks/{task_id}",
+                            "GET /internal/verification/workspaces/{workspace_id}/missions/{mission_id}/tasks/{task_id}/{verification_id}",
+                        ],
+                        "execution_authority": False,
+                        "publishing_authority": False,
+                        "mission_admission_authority": False,
+                    }),
+                ),
+            )
+
+
     def grant_director_publish_handoff_authority(self, *, identity: Any, expected_fingerprint: str,
                                                permission: Any, actor_id: str, reason: str,
                                                environment: str) -> None:
