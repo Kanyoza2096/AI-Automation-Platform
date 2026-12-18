@@ -2357,3 +2357,25 @@ def test_session_expiry_bootstrap_uses_read_only_scope_without_swarm_authority()
 
     assert client.bootstrap_session_expiry() == 1_900_000_000
     assert calls == [("director:read",)]
+
+
+def test_resource_nonce_expiry_detail_maps_to_the_bounded_session_renewal_code(monkeypatch):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def reject(request, timeout):
+        body = b'{"detail":"Workload token no longer matches active registry grants"}'
+        raise HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.urlopen", reject
+    )
+    with pytest.raises(
+        DirectorWorkloadDispatchError,
+        match="no_active_registered_workload_grant",
+    ):
+        client._resource_nonce("expired-token")
