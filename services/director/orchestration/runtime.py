@@ -83,6 +83,7 @@ class MissionOrchestrationRuntime:
         authorization_audit: Callable[[WorkspaceAuthorizationDecision], None] | None = None,
         verification_authority: VerificationAuthority | None = None,
         evidence_registry: EvidenceRegistry | None = None,
+        native_verification_client: Any = None,
         resource_controller: ResourceController | None = None,
         resource_cost_estimator: Callable[[str, str, int], float] | None = None,
     ) -> None:
@@ -110,6 +111,7 @@ class MissionOrchestrationRuntime:
         self.default_timeout_seconds = float(default_timeout_seconds)
         self.advisory_capability_resolver = advisory_capability_resolver
         self.evidence_registry = evidence_registry
+        self.native_verification_client = native_verification_client
         self.resource_controller = resource_controller
         self.resource_cost_estimator = resource_cost_estimator
         self.execution_authority = execution_authority
@@ -2420,10 +2422,28 @@ class MissionOrchestrationRuntime:
         if verification is None:
             if not evidence_refs:
                 raise MissionTransitionRejected("verification_evidence_insufficient")
-            # Operator self-attestation can never complete a task: it does not
-            # prove that a verifier independent of the producer checked the
-            # evidence. A trusted VerificationRecord is required.
-            raise MissionTransitionRejected("verification_requires_independent_verifier")
+            if self.native_verification_client is None:
+                raise MissionTransitionRejected("verification_requires_independent_verifier")
+            # Derive a stable verifier idempotency key from the exact task and
+            # Director command. Replays reuse the same persisted signed record.
+            verification_id = "kdo-verification-" + hashlib.sha256(
+                "|".join((workspace_id, mission_id, task_id, idempotency_key)).encode("utf-8")
+            ).hexdigest()
+            try:
+                verification = await self.native_verification_client.request_verification(
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    verification_id=verification_id,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Director independent task verification unavailable outcome=%s",
+                    type(exc).__name__,
+                )
+                raise MissionTransitionRejected(
+                    "independent_verification_unavailable"
+                ) from exc
         try:
             record = (
                 verification
