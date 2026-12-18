@@ -39,7 +39,7 @@ expensive canonical proof on the one that wants to ship.
 | 3 | Thinking budget separate from the safety timeout, route-aware | **Implemented (planning only)** | `services/director/orchestration/deadlines.py`, `tests/test_route_deadlines.py` |
 | 4 | Memory that informs prompts: retrieve similar past missions and outcomes | **Implemented (contract)** | `services/director/orchestration/precedent.py`, `tests/test_precedent_retrieval.py` |
 | 5 | One decision path: single leader loop, one admission path, one state model | Open | - |
-| 6 | Scored eval set before further architectural bets | **Implemented (harness)** | `services/director/output_eval.py`, `tests/test_director_output_eval.py` |
+| 6 | Scored eval set before further architectural bets | **Implemented (harness + CI gate)** | `services/director/output_eval.py`, `tests/fixtures/director_eval/`, `tests/test_director_eval_gate.py` |
 
 ## 1. Graded evidence ladder
 
@@ -135,6 +135,13 @@ Two fail-closed properties matter more than the checks themselves:
 
 `grants_publish_authority` is always `False`. A high eval score is evidence, not
 authorisation.
+
+The suite itself lives in `tests/fixtures/director_eval/`: four reference cases
+(faith devotional, inventory reconciliation, incident postmortem, product
+announcement) with reference submissions and a recorded `baseline.json`. CI
+scores the submissions and fails if any score, pass flag or failed criterion
+moves. Two tests prove the gate has teeth by degrading a submission and
+expecting a regression.
 
 The harness is deliberately separate from `cognition/evaluation.py`, which scores
 decision traces (regret, false suppression, calibration). One scores the decision,

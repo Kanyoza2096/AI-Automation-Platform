@@ -228,8 +228,20 @@ Second increment adds the loop substrate that increment 1 lacked:
   `publish_permitted` is always False. The 2026-12-17 mission is a regression
   test (75s adapter budget vs 90s+30s chain -> dispatch blocked).
 
+### Implemented (increment 6, same branch)
+
+- `tests/fixtures/director_eval/` + `tests/test_director_eval_gate.py` - the eval
+  harness now has a corpus and a CI gate. Four reference cases (faith devotional,
+  inventory reconciliation, incident postmortem, product announcement), reference
+  submissions, and a recorded `baseline.json`. Any rubric change that moves a
+  score, a pass flag or a failed criterion fails CI. Two tests degrade a
+  submission on purpose to prove the gate can fail.
+- Rubric lesson recorded: `no_placeholders` must be critical. Non-critical, a
+  single stub cost 20% and still passed at threshold.
+
 Test counts (verified by running each suite): 45 in increment 1, 37 in
-increment 2, 18 in increment 3, 16 in increment 4, 14 in increment 5, 130 total.
+increment 2, 18 in increment 3, 16 in increment 4, 14 in increment 5, 5 in
+increment 6, 135 total.
 
 Still open, in dependency order: scored eval set, memory retrieval into prompts,
 single decision path, blackboard wiring into the worker runtime.
