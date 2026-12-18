@@ -1634,6 +1634,9 @@ def create_app() -> FastAPI:
     _mount_routes(app)
     _mount_event_api(app)
     _mount_director_proxy(app)
+    # Native verifier stays a separate loopback process with a narrow HTTPS-origin proxy.
+    from services.verification.proxy import register_verification_proxy
+    register_verification_proxy(app)
 
     # Vendor-backed Daytona acceptance is opt-in and one-shot. It is only
     # exposed when a short-lived operator token is deliberately configured.

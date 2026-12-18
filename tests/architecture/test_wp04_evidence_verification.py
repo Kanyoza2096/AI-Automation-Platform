@@ -1143,3 +1143,83 @@ async def test_runtime_fails_closed_when_verification_authority_is_missing():
             correlation_id="corr-1",
             verification=record,
         )
+
+
+@pytest.mark.asyncio
+async def test_runtime_requests_native_verifier_and_commits_its_signed_record():
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    await _run_to_completed(store, runtime)
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    evidence_refs = tuple(task_result["evidence_refs"])
+    _attach_task_registry(runtime, store, evidence_refs)
+
+    class NativeVerifier:
+        def __init__(self):
+            self.calls = []
+
+        async def request_verification(
+            self, *, workspace_id, mission_id, task_id, verification_id
+        ):
+            self.calls.append((workspace_id, mission_id, task_id, verification_id))
+            record = _verification(
+                verification_id=verification_id,
+                verifier_id="reviewer",
+                producer_id="content_intelligence",
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                evidence_refs=evidence_refs,
+                checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+            )
+            return _issue(runtime, record)
+
+    native = NativeVerifier()
+    runtime.native_verification_client = native
+
+    snapshot = await runtime.verify_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        verification_ref="native-verification",
+        actor_id="operator-1",
+        idempotency_key="native-verification-command-1",
+        correlation_id="corr-native-verification",
+    )
+
+    assert len(native.calls) == 1
+    assert native.calls[0][:3] == (
+        store.workspace_id, store.mission_id, store.task_id
+    )
+    assert native.calls[0][3].startswith("kdo-verification-")
+    assert store.task["status"] == "verified"
+    persisted = store.row["state_snapshot"]["task_results"][store.task_id]
+    assert persisted["verification_provenance"] == "independent_verifier"
+    assert persisted["verification_verifier_id"] == "reviewer"
+    assert persisted["verification_producer_id"] == "content_intelligence"
+    assert persisted["verification_record"]["verification_id"] == native.calls[0][3]
+
+
+@pytest.mark.asyncio
+async def test_runtime_leaves_task_unverified_when_native_verifier_is_unavailable():
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    await _run_to_completed(store, runtime)
+    runtime.native_verification_client = None
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="verification_requires_independent_verifier",
+    ):
+        await runtime.verify_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            verification_ref="native-verifier-unavailable",
+            actor_id="operator-1",
+            idempotency_key="native-verifier-unavailable-1",
+            correlation_id="corr-native-verifier-unavailable",
+        )
+
+    assert store.task["status"] == "completed"
+    assert not any(event["event_type"] == "task.verified" for event in store.events)

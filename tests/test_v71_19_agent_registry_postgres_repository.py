@@ -790,3 +790,165 @@ def test_engineering_worker_session_renewal_preserves_key_and_build_only_grant(h
     else:
         assert "engineering_worker_workload_session_expired" not in sql
 
+
+
+def test_director_verification_authority_grant_is_atomic_and_audited():
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+    from services.v71_2_agent_capability_permissions import (
+        AgentCapabilityPermission, PermissionEffect,
+    )
+
+    workspace = "workspace-a"
+    agent_id = "director-agent-a"
+    previous = {"director:read", "director:dispatch", "director:swarm"}
+    target = previous | {"verification:request", "verification:read"}
+    current = AgentIdentity(
+        agent_id=agent_id,
+        workspace_id=workspace,
+        name="KDO Director",
+        purpose="Workspace Director",
+        agent_class="director",
+        version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=tuple(sorted(target)),
+        metadata={"verification_authority": "native_verifier_request_and_read_only"},
+    )
+    identity = AgentIdentity(**{
+        **current.__dict__, "identity_fingerprint": current.fingerprint()
+    })
+    permissions = []
+    for capability in ("verification:request", "verification:read"):
+        permission = AgentCapabilityPermission(
+            permission_id="perm-" + capability,
+            workspace_id=workspace,
+            agent_id=agent_id,
+            capability=capability,
+            effect=PermissionEffect.ALLOW,
+            scope={"environment": "production"},
+            version="1",
+        )
+        permissions.append(AgentCapabilityPermission(**{
+            **permission.__dict__,
+            "permission_fingerprint": permission.fingerprint(),
+        }))
+
+    connection = FakeConnection()
+    connection.cursor_instance.fetchall = lambda: [
+        (capability, "allow", {"environment": "production"})
+        for capability in sorted(previous)
+    ]
+    repository = PostgresAgentRegistryRepository(
+        connection_factory=lambda: connection
+    )
+    repository.grant_director_verification_authority(
+        identity=identity,
+        expected_fingerprint="previous-fingerprint",
+        permissions=tuple(permissions),
+        actor_id="operator-a",
+        reason="Enable independent task verification only",
+        environment="production",
+    )
+
+    calls = connection.cursor_instance.calls
+    assert connection.committed is True
+    assert connection.closed is True
+    permission_lock = next(
+        call for call in calls
+        if "SELECT capability, effect, scope_json" in call[0]
+    )
+    assert "FOR UPDATE" in permission_lock[0]
+    update_call = next(
+        call for call in calls if "UPDATE public.agent_identities" in call[0]
+    )
+    assert update_call[1][3] == workspace
+    assert update_call[1][4] == agent_id
+    assert update_call[1][5] == repository._json(sorted(previous))
+    assert update_call[1][6] == "previous-fingerprint"
+    permission_inserts = [
+        call for call in calls
+        if "INSERT INTO public.agent_capability_permissions" in call[0]
+    ]
+    assert len(permission_inserts) == 2
+    assert {call[1][3] for call in permission_inserts} == {
+        "verification:request", "verification:read"
+    }
+    audit_sql, audit_params = calls[-1]
+    assert "director_verification_authority_granted" in audit_sql
+    assert audit_params[2] == "operator-a"
+    assert audit_params[3] == "Enable independent task verification only"
+    assert "publishing_authority" in audit_params[4]
+    assert "execution_authority" in audit_params[4]
+
+
+def test_director_verification_authority_rejects_extra_or_missing_scopes():
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+    from services.v71_2_agent_capability_permissions import (
+        AgentCapabilityPermission, PermissionEffect,
+    )
+
+    permission_items = []
+    for capability in ("verification:request", "verification:read"):
+        item = AgentCapabilityPermission(
+            permission_id="perm-" + capability,
+            workspace_id="workspace-a",
+            agent_id="director-agent-a",
+            capability=capability,
+            effect=PermissionEffect.ALLOW,
+            scope={"environment": "production"},
+            version="1",
+        )
+        permission_items.append(AgentCapabilityPermission(**{
+            **item.__dict__, "permission_fingerprint": item.fingerprint()
+        }))
+    identity = AgentIdentity(
+        agent_id="director-agent-a",
+        workspace_id="workspace-a",
+        name="KDO Director",
+        purpose="Workspace Director",
+        agent_class="director",
+        version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=(
+            "director:read", "director:dispatch",
+            "verification:request", "verification:read",
+            "director:publish_handoff",
+        ),
+    )
+    identity = AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(
+        connection_factory=lambda: connection
+    )
+
+    with pytest.raises(ValueError, match="narrow authority contract"):
+        repository.grant_director_verification_authority(
+            identity=identity,
+            expected_fingerprint="previous-fingerprint",
+            permissions=tuple(permission_items),
+            actor_id="operator-a",
+            reason="Invalidly add unsupported publish scope",
+            environment="production",
+        )
+    assert connection.cursor_instance.calls == []
+    assert connection.committed is False
+
+
+def test_director_verification_authority_migration_preserves_existing_audit_events():
+    from pathlib import Path
+
+    migration = Path(
+        "migrations/232_director_verification_authority_audit_event.sql"
+    ).read_text()
+    assert "DROP CONSTRAINT IF EXISTS agent_workload_identity_audit_event_type_check" in migration
+    assert "ADD CONSTRAINT agent_workload_identity_audit_event_type_check" in migration
+    for event_type in (
+        "director_identity_provisioned",
+        "director_swarm_authority_granted",
+        "director_publish_handoff_authority_granted",
+        "director_verification_authority_granted",
+        "engineering_worker_identity_activated",
+        "engineering_worker_workload_session_renewed",
+    ):
+        assert f"'{event_type}'" in migration

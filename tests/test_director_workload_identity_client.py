@@ -2208,3 +2208,174 @@ def test_director_publish_handoff_warning_includes_sanitized_rejection_detail(ca
     assert "mission-a" not in caplog.text
     assert "abc123" not in caplog.text
     assert "signed.jwt" not in caplog.text
+
+
+def test_verification_headers_use_exact_scope_and_origin_bound_dpop():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    client._access_token_for_scopes = lambda scopes: calls.append(("token", tuple(scopes))) or "short.jwt"
+    client._resource_nonce = lambda token: calls.append(("nonce", token)) or "one-time-nonce"
+    client._proof = lambda **kwargs: calls.append(("proof", kwargs)) or "signed-proof"
+
+    headers = client.verification_headers(
+        method="POST",
+        url="https://kdo.example/internal/verification/workspaces/workspace-a/missions/m-1/tasks/t-1",
+        workspace_id="workspace-a",
+        scope="verification:request",
+    )
+
+    assert headers == {
+        "Authorization": "Bearer short.jwt",
+        "DPoP": "signed-proof",
+    }
+    assert calls[0] == ("token", ("verification:request",))
+    assert calls[1] == ("nonce", "short.jwt")
+    assert calls[2][1]["method"] == "POST"
+    assert calls[2][1]["uri"] == (
+        "https://kdo.example/internal/verification/workspaces/workspace-a/missions/m-1/tasks/t-1"
+    )
+    assert calls[2][1]["nonce"] == "one-time-nonce"
+    assert calls[2][1]["access_token"] == "short.jwt"
+
+
+@pytest.mark.parametrize(
+    "method,url,workspace,scope",
+    [
+        ("POST", "http://kdo.example/internal/verification/a", "workspace-a", "verification:request"),
+        ("POST", "https://attacker.example/internal/verification/a", "workspace-a", "verification:request"),
+        ("POST", "https://kdo.example/director/missions/a", "workspace-a", "verification:request"),
+        ("GET", "https://kdo.example/internal/verification/a?token=x", "workspace-a", "verification:read"),
+        ("POST", "https://kdo.example/internal/verification/a", "workspace-b", "verification:request"),
+        ("GET", "https://kdo.example/internal/verification/a", "workspace-a", "verification:request"),
+        ("POST", "https://kdo.example/internal/verification/a", "workspace-a", "director:publish_handoff"),
+    ],
+)
+def test_verification_headers_reject_wrong_scope_workspace_or_target(method, url, workspace, scope):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    with pytest.raises(DirectorWorkloadDispatchError):
+        client.verification_headers(
+            method=method, url=url, workspace_id=workspace, scope=scope
+        )
+
+
+def test_verification_resource_nonce_expiry_renews_session_then_rebinds_proof():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    token_calls = []
+    nonce_calls = []
+    renewals = []
+    proof_calls = []
+
+    def token(scopes):
+        token_calls.append(tuple(scopes))
+        return "token-" + str(len(token_calls))
+
+    def nonce(token_value):
+        nonce_calls.append(token_value)
+        if len(nonce_calls) == 1:
+            raise DirectorWorkloadDispatchError(
+                "director_workload_http_rejected:/director/workload/resource-nonce:"
+                "403:no_active_registered_workload_grant"
+            )
+        return "fresh-resource-nonce"
+
+    client._access_token_for_scopes = token
+    client._resource_nonce = nonce
+    client._renew_session_for_fallback = lambda *, trigger: renewals.append(trigger)
+    client._proof = lambda **kwargs: proof_calls.append(kwargs) or "fresh-proof"
+
+    headers = client.verification_headers(
+        method="GET",
+        url="https://kdo.example/internal/verification/workspaces/workspace-a/missions/m-1/tasks/t-1/v-1",
+        workspace_id="workspace-a",
+        scope="verification:read",
+    )
+
+    assert token_calls == [("verification:read",), ("verification:read",)]
+    assert nonce_calls == ["token-1", "token-2"]
+    assert renewals == ["verification_resource_nonce_expired"]
+    assert proof_calls[0]["method"] == "GET"
+    assert proof_calls[0]["access_token"] == "token-2"
+    assert proof_calls[0]["nonce"] == "fresh-resource-nonce"
+    assert headers == {
+        "Authorization": "Bearer token-2",
+        "DPoP": "fresh-proof",
+    }
+
+
+def test_scoped_token_guard_preserves_existing_publish_handoff_scope_set():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    client._issue_token = lambda identity, requested_scopes=None: (
+        calls.append(tuple(requested_scopes)) or "publish-scoped-token"
+    )
+
+    token = client._access_token_for_scopes(
+        ("director:read", "director:dispatch", "director:swarm", "director:publish_handoff")
+    )
+
+    assert token == "publish-scoped-token"
+    assert calls == [
+        ("director:dispatch", "director:publish_handoff", "director:read", "director:swarm")
+    ]
+
+
+def test_session_expiry_bootstrap_uses_read_only_scope_without_swarm_authority():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def read_token(scopes):
+        calls.append(tuple(scopes))
+        client.session_expires_at = 1_900_000_000
+        return "read-only-token"
+
+    client._access_token_for_scopes = read_token
+
+    assert client.bootstrap_session_expiry() == 1_900_000_000
+    assert calls == [("director:read",)]
+
+
+def test_resource_nonce_expiry_detail_maps_to_the_bounded_session_renewal_code(monkeypatch):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def reject(request, timeout):
+        body = b'{"detail":"Workload token no longer matches active registry grants"}'
+        raise HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.urlopen", reject
+    )
+    with pytest.raises(
+        DirectorWorkloadDispatchError,
+        match="no_active_registered_workload_grant",
+    ):
+        client._resource_nonce("expired-token")

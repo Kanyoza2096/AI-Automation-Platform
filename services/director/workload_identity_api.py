@@ -497,8 +497,11 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                     {"director:read", "director:dispatch"},
                     {"director:read", "director:dispatch", "director:swarm"},
                     {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                    {"director:read", "director:dispatch", "verification:request", "verification:read"},
+                    {"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"},
+                    {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"},
                 )
-                or len(identity.declared_capabilities) not in (2, 3, 4)
+                or len(identity.declared_capabilities) not in (2, 3, 4, 5, 6)
             ):
                 raise ValueError("identity is outside the Director workload contract")
             jwk = body.public_jwk.model_dump()
@@ -811,6 +814,9 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             allowed_scope_sets = (
                 {"director:read", "director:dispatch", "director:swarm"},
                 {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                {"director:read", "director:dispatch", "verification:request", "verification:read"},
+                {"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"},
+                {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"},
             )
             if required_scopes not in allowed_scope_sets:
                 raise ValueError("Director identity scopes are outside the approved least-privilege contract")
@@ -1302,6 +1308,126 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "authority_added": True, "worker_wave_execution": True, "advisory_swarm_assessment": True,
             "publishing_authority": False, "unrestricted_execution_authority": False, "created_by": actor}
 
+    @router.post("/workload/identities/director/verification-authority", status_code=200)
+    async def grant_director_verification_authority(
+        body: DirectorSwarmAuthorityUpgradeBody, request: Request,
+    ):
+        """Audited one-way grant of only the native verifier request/read scopes."""
+        await require_auth_context(request)
+        workspace, actor = _human_workspace_operator(request)
+        environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
+        if not environment:
+            raise HTTPException(503, "Director workload environment is not configured")
+        import hashlib
+        from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+        from services.v71_2_agent_capability_permissions import (
+            AgentCapabilityPermission, PermissionEffect,
+        )
+
+        agent_id = "director-" + hashlib.sha256(workspace.encode("utf-8")).hexdigest()[:20]
+        repository = _registry_for_request(request)
+        try:
+            row = repository.get_agent_identity(workspace_id=workspace, agent_id=agent_id)
+            if not isinstance(row, dict):
+                raise HTTPException(404, "Director identity not found in this workspace")
+            declared = row["declared_capabilities"]
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            metadata = row.get("metadata") or {}
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            current = AgentIdentity(
+                agent_id=str(row["agent_id"]),
+                workspace_id=str(row["workspace_id"]),
+                name=str(row["name"]),
+                purpose=str(row["purpose"]),
+                agent_class=str(row["agent_class"]),
+                version=str(row["version"]),
+                status=AgentStatus(str(row["status"])),
+                declared_capabilities=tuple(declared),
+                metadata=metadata,
+                identity_fingerprint=str(row["identity_fingerprint"]),
+            )
+            base = {"director:read", "director:dispatch"}
+            verification_scopes = {"verification:request", "verification:read"}
+            current_scopes = set(current.declared_capabilities)
+            allowed_previous = {
+                frozenset(base),
+                frozenset(base | {"director:swarm"}),
+                frozenset(base | {"director:swarm", "director:publish_handoff"}),
+            }
+            if (
+                current.workspace_id != workspace
+                or current.agent_class != "director"
+                or current.status != AgentStatus.ACTIVE
+                or current.identity_fingerprint != current.fingerprint()
+                or frozenset(current_scopes) not in allowed_previous
+            ):
+                raise HTTPException(409, "Director identity is not at an eligible least-privilege revision")
+
+            target = current_scopes | verification_scopes
+            updated_metadata = dict(current.metadata)
+            updated_metadata["verification_authority"] = "native_verifier_request_and_read_only"
+            updated = AgentIdentity(
+                agent_id=current.agent_id,
+                workspace_id=current.workspace_id,
+                name=current.name,
+                purpose=current.purpose,
+                agent_class=current.agent_class,
+                version=current.version,
+                status=current.status,
+                declared_capabilities=tuple(sorted(target)),
+                metadata=updated_metadata,
+            )
+            updated = AgentIdentity(**{
+                **updated.__dict__, "identity_fingerprint": updated.fingerprint()
+            })
+            permissions = []
+            for capability in sorted(verification_scopes):
+                permission = AgentCapabilityPermission(
+                    permission_id="perm_" + secrets.token_urlsafe(18),
+                    workspace_id=workspace,
+                    agent_id=agent_id,
+                    capability=capability,
+                    effect=PermissionEffect.ALLOW,
+                    scope={"environment": environment},
+                    version="1",
+                )
+                permissions.append(AgentCapabilityPermission(**{
+                    **permission.__dict__,
+                    "permission_fingerprint": permission.fingerprint(),
+                }))
+            repository.grant_director_verification_authority(
+                identity=updated,
+                expected_fingerprint=current.identity_fingerprint,
+                permissions=tuple(permissions),
+                actor_id=actor,
+                reason=body.reason,
+                environment=environment,
+            )
+        except HTTPException:
+            raise
+        except RegistryRecordConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Director verification authority registry is unavailable") from exc
+        except Exception as exc:
+            raise HTTPException(503, "Director verification authority grant failed closed") from exc
+
+        return {
+            "agent_id": agent_id,
+            "workspace_id": workspace,
+            "status": "active",
+            "granted_scopes": sorted(target),
+            "new_scopes": sorted(verification_scopes),
+            "authority_added": True,
+            "verification_request_read_only": True,
+            "execution_authority": False,
+            "publishing_authority": False,
+            "mission_admission_authority": False,
+            "created_by": actor,
+        }
+
     @router.post("/workload/identities/engineering-worker", status_code=201)
     async def provision_engineering_worker_identity(
         body: EngineeringWorkerIdentityProvisionBody, request: Request,
@@ -1525,6 +1651,9 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 {"director:read", "director:dispatch"},
                 {"director:read", "director:dispatch", "director:swarm"},
                 {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                {"director:read", "director:dispatch", "verification:request", "verification:read"},
+                {"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"},
+                {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"},
             )
             if (
                 identity.workspace_id != workspace
@@ -1532,7 +1661,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or identity.agent_class != "director"
                 or identity.identity_fingerprint != identity.fingerprint()
                 or set(identity.declared_capabilities) not in allowed_director_scope_sets
-                or len(identity.declared_capabilities) not in (2, 3, 4)
+                or len(identity.declared_capabilities) not in (2, 3, 4, 5, 6)
             ):
                 raise HTTPException(409, "Existing Director identity is outside the approved workload contract")
 

@@ -438,6 +438,7 @@ class DirectorWorkloadClient:
                     detail = body_data.get("detail")
                     safe_code = {
                         "No active registered workload grant": "no_active_registered_workload_grant",
+                        "Workload token no longer matches active registry grants": "no_active_registered_workload_grant",
                         "Workload token rejected": "workload_token_rejected",
                         "Workload token or DPoP proof rejected": "workload_token_or_dpop_proof_rejected",
                         "This Director route is not available to workload principals": "workload_route_not_allowed",
@@ -672,6 +673,9 @@ class DirectorWorkloadClient:
         expected_scope_sets = {
             frozenset({"director:read", "director:dispatch", "director:swarm"}),
             frozenset({"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"}),
+            frozenset({"director:read", "director:dispatch", "verification:request", "verification:read"}),
+            frozenset({"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"}),
+            frozenset({"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"}),
         }
         if (
             result.get("status") != "active"
@@ -720,7 +724,9 @@ class DirectorWorkloadClient:
         """
         if self.session_expires_at is not None:
             return self.session_expires_at
-        self._access_token()
+        # Session supervision needs no Swarm or dispatch capability. A single
+        # read-only token is sufficient to observe the registry session expiry.
+        self._access_token_for_scopes(("director:read",))
         return self.session_expires_at
 
     def _renew_session_for_fallback(self, *, trigger: str) -> None:
@@ -765,7 +771,13 @@ class DirectorWorkloadClient:
     def _access_token_for_scopes(self, requested_scopes: Sequence[str]) -> str:
         """Acquire a separately cached token for one exact least-privilege scope set."""
         requested = tuple(sorted(set(str(scope) for scope in requested_scopes)))
-        if not requested or "director:publish_handoff" not in requested:
+        allowed_exact_scope_sets = {
+            ("director:dispatch", "director:publish_handoff", "director:read", "director:swarm"),
+            ("director:read",),
+            ("verification:request",),
+            ("verification:read",),
+        }
+        if requested not in allowed_exact_scope_sets:
             raise DirectorWorkloadDispatchError("director_workload_scoped_token_request_invalid")
         with self._lock:
             cached = self._scoped_tokens.get(requested)
@@ -823,6 +835,52 @@ class DirectorWorkloadClient:
             authorization="DPoP " + token,
             proof=proof,
         )
+
+    def verification_headers(
+        self, *, method: str, url: str, workspace_id: str, scope: str,
+    ) -> dict[str, str]:
+        """Create a short-lived, narrowly scoped DPoP request for native verification."""
+        workspace = str(workspace_id or "").strip()
+        if workspace != self.workspace_id:
+            raise DirectorWorkloadDispatchError("director_workload_workspace_mismatch")
+        if scope not in {"verification:request", "verification:read"}:
+            raise DirectorWorkloadDispatchError("director_workload_verification_scope_invalid")
+        parsed = urlsplit(str(url or "").strip())
+        expected = urlsplit(self.origin)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != expected.netloc
+            or not parsed.path.startswith("/internal/verification/")
+            or parsed.query or parsed.fragment
+            or parsed.username is not None or parsed.password is not None
+            or method.upper() not in {"GET", "POST"}
+            or (method.upper() == "POST" and scope != "verification:request")
+            or (method.upper() == "GET" and scope != "verification:read")
+        ):
+            raise DirectorWorkloadDispatchError("director_workload_verification_target_invalid")
+
+        requested = (scope,)
+        token = self._access_token_for_scopes(requested)
+        try:
+            nonce = self._resource_nonce(token)
+        except DirectorWorkloadDispatchError as exc:
+            if not self._is_expired_session_error(exc):
+                raise
+            # A cached token can outlive its registry session. Renew the same
+            # registered workload session, then acquire a new scoped token.
+            with self._lock:
+                self._scoped_tokens.pop(tuple(sorted(requested)), None)
+                self._renew_session_for_fallback(trigger="verification_resource_nonce_expired")
+            token = self._access_token_for_scopes(requested)
+            nonce = self._resource_nonce(token)
+
+        proof = self._proof(
+            method=method,
+            uri=self.origin + parsed.path,
+            nonce=nonce,
+            access_token=token,
+        )
+        return {"Authorization": "Bearer " + token, "DPoP": proof}
 
     def handoff_publish(self, *, mission_id: str, correlation_id: str) -> dict[str, Any]:
         """Attempt the autonomous handoff only with the separately granted publish scope."""
