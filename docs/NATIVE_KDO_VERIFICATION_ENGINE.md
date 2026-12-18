@@ -698,3 +698,39 @@ credentials, and a signed record persisted then read back from the durable
 ledger under the same workspace scope. The KB evidence-review setting is
 unrelated and remains untouched.
 
+### Director verification-authority audit prerequisite
+
+The Director API and PostgreSQL repository already implement the owner-authorized
+`/workload/identities/director/verification-authority` operation. It adds only
+`verification:request` and `verification:read`, with no execution,
+mission-admission, or publishing authority. Its repository transaction records
+`director_verification_authority_granted` in
+`agent_workload_identity_audit`.
+
+The existing production audit-event CHECK constraint does not yet allow that
+event. Apply
+`migrations/20261218130000_director_verification_authority_audit_event.sql`
+before invoking the endpoint. This migration changes only the event-type
+allowlist; it does not grant either capability or modify any identity,
+permission, session, key, or workspace binding. The endpoint remains an
+explicit owner/operator action and must not be invoked automatically by
+startup, deployment, migration, or verifier health checks.
+
+The migration is a prerequisite for a future separately approved production
+grant. Passing its migration test is not evidence that the grant was made.
+After the migration is separately approved and applied, the owner-authorized
+endpoint must still be explicitly invoked with an audited reason. The resulting
+two permissions must be checked against the exact production Director identity
+and environment before configuring the verifier caller.
+
+### Same-container supervisor status
+
+The currently deployed KDO Autonomous System service starts the verifier
+supervisor in the existing container. This is process supervision only; it is
+not evidence that the verifier has activated. The supervisor must continue to
+refuse activation when its dedicated secret file, database identities,
+workspace binding, trusted Director workload identity, or DPoP replay store
+is absent. Do not infer readiness from a live Render deployment or
+`/health/live`; use the verifier's dependency-aware readiness check and a
+signed-record persistence/readback integration test.
+
