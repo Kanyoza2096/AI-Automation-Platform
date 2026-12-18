@@ -672,6 +672,9 @@ class DirectorWorkloadClient:
         expected_scope_sets = {
             frozenset({"director:read", "director:dispatch", "director:swarm"}),
             frozenset({"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"}),
+            frozenset({"director:read", "director:dispatch", "verification:request", "verification:read"}),
+            frozenset({"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"}),
+            frozenset({"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"}),
         }
         if (
             result.get("status") != "active"
