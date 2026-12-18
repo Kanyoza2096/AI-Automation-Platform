@@ -273,6 +273,27 @@ class RequestTracingMiddleware(BaseHTTPMiddleware):
                 response.headers["X-Trace-ID"] = parts[1]
         duration_ms = round((_time_module.monotonic() - start_time) * 1000, 2)
 
+        # Record route-level request and known response-size metrics locally.
+        # Route templates avoid tenant/resource ID cardinality; streaming
+        # responses without Content-Length are not buffered for measurement.
+        try:
+            from utils.metrics import metrics as metrics_collector
+
+            route = getattr(request.scope.get("route"), "path", request.url.path)
+            metrics_collector.record_request(
+                request.method, route, response.status_code, duration_ms
+            )
+            content_length = response.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    metrics_collector.record_response_bytes(
+                        request.method, route, int(content_length)
+                    )
+                except (TypeError, ValueError):
+                    pass
+        except Exception:
+            pass  # Observability must never change request behavior.
+
         # Fire-and-forget trace publication
         async def _publish():
             try:
