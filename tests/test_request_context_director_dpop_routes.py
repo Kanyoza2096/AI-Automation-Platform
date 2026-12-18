@@ -31,7 +31,7 @@ def test_exact_director_dpop_swarm_routes_bypass_outer_human_auth(path):
 
 
 @pytest.mark.parametrize(
-    "request",
+    "case",
     [
         _request(method="GET"),
         _request(path="/director/missions/mission-a/orchestration/tasks/task-a/execute"),
@@ -45,5 +45,5 @@ def test_exact_director_dpop_swarm_routes_bypass_outer_human_auth(path):
         _request(dpop=""),
     ],
 )
-def test_outer_human_auth_bypass_rejects_nonexact_or_incomplete_dpop_requests(request):
-    assert _is_director_dpop_workload_request(request) is False
+def test_outer_human_auth_bypass_rejects_nonexact_or_incomplete_dpop_requests(case):
+    assert _is_director_dpop_workload_request(case) is False
