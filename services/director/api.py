@@ -1159,6 +1159,34 @@ def create_app(director: Director, *, redis_client=None):
             evidence_registry = EvidenceRegistry(
                 verification_authority=verification_authority
             )
+            native_verification_client = None
+            verifier_id = str(os.getenv("KDO_VERIFICATION_VERIFIER_ID") or "").strip()
+            verifier_origin = str(os.getenv("KDO_VERIFICATION_PUBLIC_ORIGIN") or "").strip()
+            trusted_verifier_ids = set(
+                getattr(verification_authority, "trusted_verifier_ids", ()) or ()
+            )
+            if (
+                verifier_id
+                and verifier_origin
+                and verifier_id in trusted_verifier_ids
+                and verification_authority.has_trusted_verifiers
+            ):
+                from .native_verification_client import (
+                    DirectorNativeVerificationClient,
+                    DirectorWorkloadVerificationCredentialProvider,
+                )
+                native_verification_client = DirectorNativeVerificationClient(
+                    base_url=verifier_origin,
+                    credential_provider=DirectorWorkloadVerificationCredentialProvider(),
+                    authority=verification_authority,
+                    expected_verifier_id=verifier_id,
+                    timeout_seconds=30.0,
+                )
+            else:
+                log.info(
+                    "Director native verifier client disabled; trusted verifier identity/origin is not fully configured"
+                )
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
@@ -1168,6 +1196,7 @@ def create_app(director: Director, *, redis_client=None):
                 resource_cost_estimator=resource_cost_estimator,
                 verification_authority=verification_authority,
                 evidence_registry=evidence_registry,
+                native_verification_client=native_verification_client,
             )
             app.state.director_verification_authority = verification_authority
             app.state.director_evidence_registry = evidence_registry
