@@ -7,7 +7,9 @@ for the exact method and URL, bound to the Director workload session.
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
+import threading
 from typing import Any, Mapping, Protocol
 from urllib.parse import quote
 
@@ -29,6 +31,48 @@ class VerificationCredentialProvider(Protocol):
         self, *, method: str, url: str, workspace_id: str,
         scopes: tuple[str, ...],
     ) -> Mapping[str, str]: ...
+
+
+class DirectorWorkloadVerificationCredentialProvider:
+    """Reuse the Director's renewable workload session for verifier-only scopes."""
+
+    def __init__(self, *, client_factory: Any = None) -> None:
+        self._client_factory = client_factory
+        self._clients: dict[str, Any] = {}
+        self._lock = threading.Lock()
+
+    def _client_for_workspace(self, workspace_id: str):
+        workspace = str(workspace_id or "").strip()
+        if not workspace:
+            raise VerificationClientError("verification_workspace_required")
+        with self._lock:
+            client = self._clients.get(workspace)
+            if client is None:
+                factory = self._client_factory
+                if factory is None:
+                    from services.director_workload_identity_client import DirectorWorkloadClient
+                    factory = DirectorWorkloadClient.from_environment
+                client = factory(workspace_id=workspace)
+                self._clients[workspace] = client
+            return client
+
+    async def headers(
+        self, *, method: str, url: str, workspace_id: str,
+        scopes: tuple[str, ...],
+    ) -> Mapping[str, str]:
+        if len(scopes) != 1 or scopes[0] not in VERIFICATION_SCOPES:
+            raise VerificationClientError("verification_scope_invalid")
+        client = self._client_for_workspace(workspace_id)
+        try:
+            return await asyncio.to_thread(
+                client.verification_headers,
+                method=method,
+                url=url,
+                workspace_id=workspace_id,
+                scope=scopes[0],
+            )
+        except Exception as exc:
+            raise VerificationClientError("verification_credentials_unavailable") from exc
 
 
 class DirectorNativeVerificationClient:
@@ -195,6 +239,7 @@ class DirectorNativeVerificationClient:
 
 __all__ = [
     "DirectorNativeVerificationClient",
+    "DirectorWorkloadVerificationCredentialProvider",
     "VerificationClientError",
     "VerificationCredentialProvider",
     "VERIFICATION_SCOPES",
