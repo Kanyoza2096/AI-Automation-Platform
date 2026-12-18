@@ -2494,6 +2494,12 @@ def test_director_renewal_router_repository_and_client_contract(
     )
     client.renew_session()
 
+    if include_verification_scopes:
+        assert set(state.identity[7]) >= {
+            "verification:request", "verification:read"
+        }
+        assert client.last_renewal_receipt["renewal_source"] == "director_workload_self_renewal"
+
     assert client.session_expires_at is not None
     assert client.session_expires_at > now.timestamp()
     assert state.key["expires_at"] is None
