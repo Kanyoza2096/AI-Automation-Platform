@@ -61,6 +61,7 @@ DIRECTOR_PUBLIC_KEY_ENV = "KDO_VERIFICATION_DIRECTOR_WORKLOAD_PUBLIC_KEY_B64URL"
 DIRECTOR_PUBLIC_KEY_ID_ENV = "KDO_VERIFICATION_DIRECTOR_WORKLOAD_KEY_ID"
 REGISTRY_READ_URL_ENV = "KDO_VERIFICATION_REGISTRY_READ_DATABASE_URL"
 DPOP_REDIS_URL_ENV = "KDO_VERIFICATION_DPOP_REDIS_URL"
+DPOP_REDIS_TOKEN_ENV = "KDO_VERIFICATION_DPOP_REDIS_TOKEN"
 REVIEWER_CALLER_ENV = "KDO_VERIFICATION_REVIEWER_CALLER"
 REVIEWER_PROVIDERS_ENV = "KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS"
 REVIEWER_MAX_TOKENS_ENV = "KDO_VERIFICATION_REVIEWER_MAX_TOKENS"
@@ -152,6 +153,7 @@ class VerificationRuntimeConfig:
     director_public_key_id: str
     registry_read_database_url: str
     dpop_redis_url: str
+    dpop_redis_token: str = ""
     reviewer_caller: str = "verification_reviewer"
     reviewer_allowed_providers: tuple[str, ...] = ()
     reviewer_max_tokens: int = 1800
@@ -211,7 +213,23 @@ class VerificationRuntimeConfig:
         if not registry_url.startswith(("postgres://", "postgresql://")):
             invalid.append(REGISTRY_READ_URL_ENV)
         redis_url = values[DPOP_REDIS_URL_ENV]
-        if not redis_url.startswith(("redis://", "rediss://")):
+        redis_token = _text(source.get(DPOP_REDIS_TOKEN_ENV))
+        if redis_url.startswith(("redis://", "rediss://")):
+            pass
+        elif redis_url.startswith("https://"):
+            redis_parts = urlsplit(redis_url)
+            if (
+                not redis_parts.hostname
+                or redis_parts.username is not None
+                or redis_parts.password is not None
+                or redis_parts.path not in ("", "/")
+                or redis_parts.query
+                or redis_parts.fragment
+            ):
+                invalid.append(DPOP_REDIS_URL_ENV)
+            if not redis_token:
+                invalid.append(DPOP_REDIS_TOKEN_ENV)
+        else:
             invalid.append(DPOP_REDIS_URL_ENV)
 
         reviewer_caller = _text(source.get(REVIEWER_CALLER_ENV)) or "verification_reviewer"
@@ -253,6 +271,7 @@ class VerificationRuntimeConfig:
             director_public_key_id=values[DIRECTOR_PUBLIC_KEY_ID_ENV],
             registry_read_database_url=registry_url,
             dpop_redis_url=redis_url,
+            dpop_redis_token=redis_token,
             reviewer_caller=reviewer_caller,
             reviewer_allowed_providers=providers,
             reviewer_max_tokens=max_tokens,
@@ -303,7 +322,74 @@ def _psycopg_factory(database_url: str, *, application_name: str):
     return connect
 
 
-def _redis_client(url: str):
+class UpstashRESTDPoPClient:
+    """Strict Upstash REST transport for the shared atomic DPoP replay store.
+
+    This adapter intentionally exposes only PING, SET NX EX, and command
+    execution. It has no process-local fallback and never logs credentials.
+    """
+
+    mode = "upstash"
+
+    def __init__(self, url: str, token: str, *, timeout: float = 5.0):
+        if not url.startswith("https://") or not token:
+            raise ValueError("Upstash REST URL and token are required")
+        parts = urlsplit(url)
+        if (
+            not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.path not in ("", "/")
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError("invalid Upstash REST endpoint")
+        import requests
+
+        self.url = url.rstrip("/")
+        self.timeout = float(timeout)
+        self.session = requests.Session()
+        self.session.headers.update({
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        })
+
+    def _response_json(self, response: Any) -> dict[str, Any]:
+        if response.status_code != 200:
+            raise RuntimeError("Upstash REST request failed")
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("error"):
+            raise RuntimeError("Upstash REST command failed")
+        return payload
+
+    def ping(self) -> bool:
+        response = self.session.get(f"{self.url}/ping", timeout=self.timeout)
+        return self._response_json(response).get("result") == "PONG"
+
+    def set_distributed(
+        self, key: str, value: str, ex: int | None = None, *, nx: bool = False
+    ) -> bool:
+        command: list[Any] = ["SET", key, str(value)]
+        if nx:
+            command.append("NX")
+        if ex is not None:
+            command.extend(("EX", int(ex)))
+        result = self._cmd(*command).get("result")
+        return result == "OK"
+
+    def _cmd(self, *args: Any) -> dict[str, Any]:
+        response = self.session.post(
+            self.url, json=list(args), timeout=self.timeout
+        )
+        return self._response_json(response)
+
+    def close(self) -> None:
+        self.session.close()
+
+
+def _redis_client(url: str, token: str = ""):
+    if url.startswith("https://"):
+        return UpstashRESTDPoPClient(url, token)
     import redis
     return redis.from_url(url, decode_responses=True)
 
@@ -405,9 +491,9 @@ def _registry_probe(database_url: str) -> Any:
     return probe
 
 
-def _redis_probe(redis_url: str) -> Any:
+def _redis_probe(redis_url: str, redis_token: str = "") -> Any:
     def probe() -> None:
-        client = _redis_client(redis_url)
+        client = _redis_client(redis_url, redis_token)
         try:
             if client.ping() is not True:
                 raise RuntimeError("verification_dpop_redis_probe_failed")
@@ -475,7 +561,7 @@ def create_app_from_environment(
         )
     )
     dpop_verifier = DPoPVerifier(
-        RedisDPoPReplayStore(_redis_client(settings.dpop_redis_url)),
+        RedisDPoPReplayStore(_redis_client(settings.dpop_redis_url, settings.dpop_redis_token)),
         token_verifier=token_verifier,
     )
     authenticator = DirectorVerificationWorkloadAuthenticator(
@@ -488,7 +574,7 @@ def create_app_from_environment(
 
     probes = dict(_database_probes(settings.database_url))
     probes["registry"] = _registry_probe(settings.registry_read_database_url)
-    probes["dpop_redis"] = _redis_probe(settings.dpop_redis_url)
+    probes["dpop_redis"] = _redis_probe(settings.dpop_redis_url, settings.dpop_redis_token)
     probes["reviewer"] = _reviewer_probe(gateway, settings.reviewer_caller)
 
     return create_verification_app(
@@ -527,6 +613,7 @@ __all__ = [
     "DIRECTOR_PUBLIC_KEY_ID_ENV",
     "DIRECTOR_SERVICE_ID_ENV",
     "DPOP_REDIS_URL_ENV",
+    "DPOP_REDIS_TOKEN_ENV",
     "MAX_CHAIN_RECORDS_ENV",
     "PUBLIC_ORIGIN_ENV",
     "READABLE_TABLES",
@@ -541,6 +628,7 @@ __all__ = [
     "VERIFIER_ID_ENV",
     "VerificationRuntimeConfig",
     "VerificationRuntimeConfigurationError",
+    "UpstashRESTDPoPClient",
     "create_app_from_environment",
     "main",
 ]
