@@ -43,12 +43,15 @@ REVIEWER_ENV_ALLOWLIST = frozenset({
 def _load_config() -> dict[str, str]:
     metadata = SECRET_FILE.stat()
     mode = metadata.st_mode & 0o777
-    # Render secret files must be root-owned and unreadable to "other".
-    # The workload launchers clear supplementary groups before dropping UID,
-    # so a root:root group-readable file remains inaccessible to both app UIDs.
+    # Render Docker secret files can be group-owned by GID 1000 so the
+    # service user can access them. This root supervisor reads the file before
+    # launching the verifier, then clears supplementary groups and drops to
+    # UID/GID 1001; the verifier never receives filesystem access to the file.
+    # Accept only root ownership, the documented Render group, and restrictive
+    # modes with no permissions for "other".
     if (
         metadata.st_uid != 0
-        or metadata.st_gid != 0
+        or metadata.st_gid not in {0, 1000}
         or mode not in {0o400, 0o440, 0o600, 0o640}
     ):
         raise ValueError("verifier_secret_file_permissions_invalid")
