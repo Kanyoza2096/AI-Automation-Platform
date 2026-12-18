@@ -498,12 +498,12 @@ class DirectorWorkloadClient:
                         "Brand minimum publishing interval has not elapsed": "brand_minimum_interval_not_elapsed",
                         "Canonical publish handoff could not be queued": "canonical_publish_handoff_failed",
                         "Canonical publish outbox did not confirm a durable queue receipt": "publish_outbox_receipt_missing",
-                                                "Workload token lacks the required Director scope": "workload_token_scope_missing",
+                        "Workload token lacks the required Director scope": "workload_token_scope_missing",
                         "Workload token has been revoked or narrowed by current registry policy": "workload_grant_narrowed",
                         "DPoP proof is required": "dpop_proof_required",
                         "Workload authorization failed closed": "workload_authorization_failed_closed",
                         "Workload token lacks a supported resource scope": "workload_resource_scope_missing",
-"Workload credential or possession proof was rejected": "workload_credential_or_proof_rejected",
+                        "Workload credential or possession proof was rejected": "workload_credential_or_proof_rejected",
                     }.get(detail, safe_code)
 
                     # Some platform/middleware 503 responses use top-level
