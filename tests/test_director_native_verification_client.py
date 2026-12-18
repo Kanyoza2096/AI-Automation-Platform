@@ -174,3 +174,58 @@ def test_client_rejects_non_https_origin_and_unsafe_timeout():
         DirectorNativeVerificationClient(
             base_url="https://verifier.internal", timeout_seconds=60, **kwargs
         )
+
+
+@pytest.mark.asyncio
+async def test_workload_credential_provider_reuses_workspace_client_and_exact_scope():
+    from services.director.native_verification_client import (
+        DirectorWorkloadVerificationCredentialProvider,
+    )
+
+    created = []
+    class WorkloadClient:
+        def __init__(self, workspace):
+            self.workspace = workspace
+        def verification_headers(self, **kwargs):
+            assert kwargs["workspace_id"] == self.workspace
+            return {"Authorization": "Bearer token", "DPoP": "proof"}
+
+    def factory(*, workspace_id):
+        created.append(workspace_id)
+        return WorkloadClient(workspace_id)
+
+    provider = DirectorWorkloadVerificationCredentialProvider(client_factory=factory)
+    headers = await provider.headers(
+        method="POST",
+        url="https://kdo.example/internal/verification/workspaces/ws-1/missions/m-1/tasks/t-1",
+        workspace_id="ws-1",
+        scopes=("verification:request",),
+    )
+    again = await provider.headers(
+        method="GET",
+        url="https://kdo.example/internal/verification/workspaces/ws-1/missions/m-1/tasks/t-1/v-1",
+        workspace_id="ws-1",
+        scopes=("verification:read",),
+    )
+
+    assert headers["Authorization"] == "Bearer token"
+    assert again["DPoP"] == "proof"
+    assert created == ["ws-1"]
+
+
+@pytest.mark.asyncio
+async def test_workload_credential_provider_rejects_combined_or_unrelated_scopes():
+    from services.director.native_verification_client import (
+        DirectorWorkloadVerificationCredentialProvider,
+    )
+
+    provider = DirectorWorkloadVerificationCredentialProvider(
+        client_factory=lambda **kwargs: pytest.fail("client must not be created")
+    )
+    with pytest.raises(VerificationClientError, match="verification_scope_invalid"):
+        await provider.headers(
+            method="POST",
+            url="https://kdo.example/internal/verification/workspaces/ws-1/missions/m-1/tasks/t-1",
+            workspace_id="ws-1",
+            scopes=("verification:request", "director:publish_handoff"),
+        )
