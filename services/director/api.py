@@ -1160,8 +1160,11 @@ def create_app(director: Director, *, redis_client=None):
                 verification_authority=verification_authority
             )
             native_verification_client = None
-            verifier_id = str(os.getenv("KDO_VERIFICATION_VERIFIER_ID") or "").strip()
-            verifier_origin = str(os.getenv("KDO_VERIFICATION_PUBLIC_ORIGIN") or "").strip()
+            # These are non-secret Director-side routing/trust selectors. The
+            # KDO_VERIFICATION_* namespace is intentionally stripped from web
+            # and worker processes by the isolated process launcher.
+            verifier_id = str(os.getenv("KDO_DIRECTOR_NATIVE_VERIFIER_ID") or "").strip()
+            verifier_origin = str(os.getenv("KDO_DIRECTOR_NATIVE_VERIFIER_ORIGIN") or "").strip()
             trusted_verifier_ids = set(
                 getattr(verification_authority, "trusted_verifier_ids", ()) or ()
             )
