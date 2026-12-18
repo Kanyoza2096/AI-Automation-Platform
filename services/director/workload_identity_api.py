@@ -501,7 +501,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                     {"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"},
                     {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"},
                 )
-                or len(identity.declared_capabilities) not in (2, 3, 4, 4, 5, 6)
+                or len(identity.declared_capabilities) not in (2, 3, 4, 5, 6)
             ):
                 raise ValueError("identity is outside the Director workload contract")
             jwk = body.public_jwk.model_dump()
