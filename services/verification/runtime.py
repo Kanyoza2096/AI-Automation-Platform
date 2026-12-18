@@ -464,13 +464,11 @@ def create_app_from_environment(
             public_key_b64url=settings.director_public_key_b64url,
         ),
     )
-    from services.v71_19_agent_registry_postgres_repository import (
-        PostgresAgentRegistryRepository,
-    )
+    from .registry_reader import PostgresVerificationRegistryReader
 
     grant_resolver = PostgresDirectorWorkloadGrantResolver(
-        PostgresAgentRegistryRepository(
-            connection_factory=_psycopg_factory(
+        PostgresVerificationRegistryReader(
+            _psycopg_factory(
                 settings.registry_read_database_url,
                 application_name="kdo-verification-registry-read",
             )
