@@ -89,6 +89,26 @@ def _load_config() -> dict[str, str]:
     return raw
 
 
+def _safe_validation_reason(exc: Exception) -> str:
+    """Return diagnostic categories only; never include secret-file values."""
+    if isinstance(exc, VerificationRuntimeConfigurationError):
+        details = []
+        if exc.missing:
+            details.append("missing_keys=" + ",".join(sorted(exc.missing)))
+        if exc.invalid:
+            details.append("invalid_keys=" + ",".join(sorted(exc.invalid)))
+        return "runtime_config_invalid " + " ".join(details)
+    if isinstance(exc, json.JSONDecodeError):
+        return "json_invalid"
+    if isinstance(exc, OSError):
+        return f"file_io_error errno={exc.errno}"
+    if isinstance(exc, ValueError):
+        code = str(exc)
+        if code.startswith("verifier_secret_file_"):
+            return code
+    return "configuration_invalid"
+
+
 def _child_environment(config: dict[str, str]) -> dict[str, str]:
     env = {
         key: value for key, value in os.environ.items()
@@ -142,10 +162,11 @@ def main() -> None:
             config = _load_config()
             child_env = _child_environment(config)
             disabled_reason = None
-        except (OSError, ValueError, json.JSONDecodeError, VerificationRuntimeConfigurationError):
-            if disabled_reason != "invalid":
-                print("kdo_verification_disabled: secret file invalid or unreadable", flush=True)
-            disabled_reason = "invalid"
+        except (OSError, ValueError, json.JSONDecodeError, VerificationRuntimeConfigurationError) as exc:
+            reason = _safe_validation_reason(exc)
+            if disabled_reason != reason:
+                print(f"kdo_verification_disabled: {reason}", flush=True)
+            disabled_reason = reason
             _stop_event.wait(30)
             continue
 

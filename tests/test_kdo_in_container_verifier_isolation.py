@@ -223,3 +223,17 @@ def test_engineering_worker_uses_its_own_uid_and_cannot_write_app_code(monkeypat
     assert captured["env"]["HOME"] == "/home/kdo-worker"
     assert "PYTHONPATH" not in captured["env"]
     assert not any(key.startswith("KDO_VERIFICATION_") for key in captured["env"])
+
+
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        (ValueError("verifier_secret_file_permissions_invalid"), "verifier_secret_file_permissions_invalid"),
+        (json.JSONDecodeError("bad json", "{}", 1), "json_invalid"),
+        (OSError(13, "permission denied"), "file_io_error errno=13"),
+    ],
+)
+def test_verifier_diagnostics_report_safe_validation_categories(error, expected):
+    reason = process_launcher._safe_validation_reason(error)
+    assert reason == expected
+    assert "postgresql://" not in reason
