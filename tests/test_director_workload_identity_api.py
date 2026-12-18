@@ -2375,6 +2375,7 @@ def test_director_renewal_router_repository_and_client_contract(
     from core.director_workload_identity import public_jwk_thumbprint
     from services.director import workload_identity_api as module
     from services.director_workload_identity_client import DirectorWorkloadClient
+    from services.v71_1_agent_identity import AgentIdentity
     from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
 
     private, jwk = _new_director_key()
