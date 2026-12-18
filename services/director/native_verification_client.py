@@ -87,6 +87,8 @@ class DirectorNativeVerificationClient:
             if not isinstance(headers, Mapping):
                 raise VerificationClientError("verification_credentials_unavailable")
             safe_headers = {str(k): str(v) for k, v in headers.items()}
+            if idempotency_key:
+                safe_headers["Idempotency-Key"] = idempotency_key
             if not safe_headers.get("Authorization", safe_headers.get("authorization", "")).lower().startswith("bearer "):
                 raise VerificationClientError("verification_credentials_unavailable")
             if not safe_headers.get("DPoP", safe_headers.get("dpop", "")):
@@ -141,7 +143,7 @@ class DirectorNativeVerificationClient:
             ):
                 raise VerificationClientError("verification_record_untrusted")
             return record
-        except (VerificationContractError, KeyError, TypeError, ValueError) as exc:
+        except Exception as exc:
             raise VerificationClientError("verification_record_untrusted") from exc
 
     async def request_verification(
