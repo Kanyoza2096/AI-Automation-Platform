@@ -386,6 +386,36 @@ def _database_probes(database_url: str) -> dict[str, Any]:
     return {"database": probe}
 
 
+def _registry_probe(database_url: str) -> Any:
+    def probe() -> None:
+        import psycopg
+        connection = psycopg.connect(
+            database_url, connect_timeout=5,
+            application_name="kdo-verification-registry-readiness",
+        )
+        try:
+            with connection:
+                with connection.cursor() as cursor:
+                    assert_read_only_transaction(cursor)
+                    cursor.execute("SELECT 1")
+                    if cursor.fetchone() != (1,):
+                        raise RuntimeError("verification_registry_probe_failed")
+        finally:
+            connection.close()
+    return probe
+
+
+def _redis_probe(redis_url: str) -> Any:
+    def probe() -> None:
+        client = _redis_client(redis_url)
+        try:
+            if client.ping() is not True:
+                raise RuntimeError("verification_dpop_redis_probe_failed")
+        finally:
+            client.close()
+    return probe
+
+
 def _reviewer_probe(gateway: Any, caller: str) -> Any:
     def probe() -> None:
         health = gateway.health()
@@ -459,6 +489,8 @@ def create_app_from_environment(
     )
 
     probes = dict(_database_probes(settings.database_url))
+    probes["registry"] = _registry_probe(settings.registry_read_database_url)
+    probes["dpop_redis"] = _redis_probe(settings.dpop_redis_url)
     probes["reviewer"] = _reviewer_probe(gateway, settings.reviewer_caller)
 
     return create_verification_app(
