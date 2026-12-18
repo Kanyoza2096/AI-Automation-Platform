@@ -585,3 +585,36 @@ new source of truth.
 Until all gates pass, the supported state is the current fail-closed one:
 verification components and deterministic tests exist on this branch, while
 the Director System Testing adapter remains absent from production runtime.
+
+
+### Director API client (2026-12-18)
+
+The Director now has a dedicated DirectorNativeVerificationClient adapter for
+the standalone verifier API. It supports only the verifier request and read
+operations, supplies a deterministic idempotency key derived from the
+verification ID, applies a bounded HTTP timeout, disables redirect following,
+and sanitizes transport and server errors. Every returned record is parsed
+against the versioned verification contract and checked for exact
+workspace/mission/task/verification identity, expected verifier and signer key
+IDs, producer/verifier independence, and a valid Ed25519 signature before it
+can be returned to Director code.
+
+The client does not contain or load a signing key. Its injected credential
+provider must create short-lived workload credentials and a DPoP proof bound
+to the exact HTTP method, canonical URL, and registered Director workload
+session. It is asked only for the exact allowlisted capability set
+verification:request and verification:read; no dispatch, execution, or
+publishing scopes are accepted by this client. The same verification ID is
+sent as both the request body key and Idempotency-Key, so callers must reuse
+the ID when safely retrying a timed-out request.
+
+This is an explicit integration seam, not production activation. The current
+Director startup still lacks a provisioned, dedicated verification caller
+identity and a credential provider composed from the live Agent Registry grant,
+DPoP nonce/replay store, and dedicated workload signing key. The verifier's
+independent public key must also be distributed to Director through an approved
+trust configuration. Consequently the client is not mounted into the active
+mission runtime, and no task status is changed by this PR. Do not reuse
+KDO_DIRECTOR_AGENT_PROOF_KEY_B64 or the verifier's private signing seed for
+this caller. Production activation requires those separate credentials and
+public-key trust to be provisioned and verified in staging first.

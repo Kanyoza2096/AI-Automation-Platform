@@ -233,3 +233,37 @@ def test_internal_verification_read_rejects_tampered_persisted_record():
     )
 
     assert response.status_code == 422
+
+
+def test_internal_verification_request_is_idempotent_for_persisted_verification_id():
+    caller = VerificationCaller(
+        service_id="kdo-director-service",
+        workspace_id="ws-1",
+        scopes=("verification:request",),
+    )
+    client, app = make_client(caller)
+    engine = app.state.kdo_verification_engine
+    from services.verification.engine import VerificationTask
+    record = __import__("asyncio").run(
+        engine.verify_task(
+            task=VerificationTask(
+                workspace_id="ws-1",
+                mission_id="mission-1",
+                task_id="task-1",
+                producer_id="content-drafter",
+                objective="Check task evidence.",
+            ),
+            verification_id="verify-1",
+        )
+    )
+    app.state.kdo_verification_record_store.record = record
+    app.state.kdo_verification_engine.calls.clear()
+
+    response = client.post(
+        "/internal/verification/workspaces/ws-1/missions/mission-1/tasks/task-1",
+        json={"verification_id": "verify-1"},
+    )
+
+    assert response.status_code == 201
+    assert response.json() == record.to_dict()
+    assert app.state.kdo_verification_engine.calls == []
