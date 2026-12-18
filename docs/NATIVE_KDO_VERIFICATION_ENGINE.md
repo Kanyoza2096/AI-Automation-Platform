@@ -618,3 +618,83 @@ mission runtime, and no task status is changed by this PR. Do not reuse
 KDO_DIRECTOR_AGENT_PROOF_KEY_B64 or the verifier's private signing seed for
 this caller. Production activation requires those separate credentials and
 public-key trust to be provisioned and verified in staging first.
+
+## Isolated service packaging and deployment readiness
+
+The repository has a standalone executable entrypoint at
+`python -m services.verification` (`services/verification/__main__.py`),
+which calls `services.verification.runtime:main` and binds Uvicorn to
+`0.0.0.0:$PORT` (default 8000). The runtime is intentionally not imported by
+the Director app. At this revision the repository has **no Render Blueprint
+manifest** (`render.yaml` is absent), so this change does not invent a
+project-wide Blueprint convention or silently add an auto-deploying service.
+Create a separate **Private Service** from this repository/branch only after
+reviewing the deployment settings: build with the repository's Python
+requirements, start with `python -m services.verification`, expose no public
+route, and use an internal service identity/origin consistent with the
+Director workload token's audience and DPoP origin policy. Do not attach the
+Director's production secret group.
+
+### Environment contract
+
+Required, verifier-service-only values (never copy private material into the
+Director service):
+
+- `KDO_VERIFICATION_VERIFIER_ID`, `KDO_VERIFICATION_SIGNING_KEY_ID`: stable
+  verifier and Ed25519 key identifiers; current implementation requires them
+  to match.
+- `KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64`: base64-encoded 32-byte Ed25519
+  seed, held only in a dedicated verifier secret store/KMS boundary. Rotate by
+  key ID with an explicit overlap plan; publish only the corresponding public
+  key to Director. Never reuse `KDO_DIRECTOR_AGENT_PROOF_KEY_B64`.
+- `KDO_VERIFICATION_DATABASE_URL`: dedicated per-workspace verifier LOGIN
+  DSN. The login inherits only `kdo_verification_writer`, has no BYPASSRLS,
+  superuser, role/database creation or replication privilege, and is bound to
+  exactly one workspace in `kdo_verification_workspace_bindings`.
+- `KDO_VERIFICATION_REGISTRY_READ_DATABASE_URL`: separate read-only registry
+  identity, not a service-role or Director DSN.
+- `KDO_VERIFICATION_DPOP_REDIS_URL`: dedicated/shared durable Redis endpoint
+  supporting the atomic replay-store operations; no process-local fallback.
+- `KDO_VERIFICATION_DIRECTOR_SERVICE_ID`,
+  `KDO_VERIFICATION_PUBLIC_ORIGIN`,
+  `KDO_VERIFICATION_DIRECTOR_WORKLOAD_ISSUER`,
+  `KDO_VERIFICATION_DIRECTOR_WORKLOAD_AUDIENCE`,
+  `KDO_VERIFICATION_DIRECTOR_WORKLOAD_PUBLIC_KEY_B64URL`, and
+  `KDO_VERIFICATION_DIRECTOR_WORKLOAD_KEY_ID`: pin the expected Director
+  workload identity, exact origin, issuer/audience and public key only.
+
+Optional bounded reviewer/runtime controls:
+`KDO_VERIFICATION_REVIEWER_CALLER` (default
+`verification_reviewer`),
+`KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS` (comma-separated provider
+allowlist; empty means use the existing gateway caller policy),
+`KDO_VERIFICATION_REVIEWER_MAX_TOKENS` (128–4096, default 1800), and
+`KDO_VERIFICATION_MAX_CHAIN_RECORDS` (1–100000, default 5000).
+The existing KDO model gateway must be configured with the approved reviewer
+provider credentials in the verifier's own secret boundary and must report the
+reviewer caller as allowed. Do not embed provider credentials in code or the
+Director service.
+
+### Readiness contract
+
+`/health/live` is process liveness only. `/health/ready` must return 200 only
+when the workspace-fenced verification DB and RLS policies pass, the registry
+read connection is available read-only, DPoP Redis answers its ping, and the
+reviewer gateway has configured providers and permits its caller. It returns
+503 with sanitized per-dependency states on any failure. A successful readiness
+probe does not prove a production workspace binding, key custody, Director
+client integration, or durable signed-record readback; those require isolated
+staging integration tests. Never treat liveness as readiness.
+
+### Explicit activation blockers
+
+No live migration was applied, no production role/binding or secret was
+provisioned, and no isolated service was deployed in this work. Before claiming
+operational readiness, verify all of: isolated service startup, restricted
+per-workspace DB login and forced RLS, independent Ed25519 private-key custody
+with Director holding public key only, the separately implemented Director
+client, Redis-backed DPoP replay across process restart, reviewer provider
+credentials, and a signed record persisted then read back from the durable
+ledger under the same workspace scope. The KB evidence-review setting is
+unrelated and remains untouched.
+
