@@ -96,11 +96,38 @@ def create_verification_router() -> APIRouter:
         body: VerificationRequestBody,
         request: Request,
     ) -> Mapping[str, Any]:
-        _, task_source, engine, _, authority, _ = _dependencies(request)
+        _, task_source, engine, store, authority, _ = _dependencies(request)
         await _verified_caller(
             request, workspace_id=workspace_id, required_scope="verification:request"
         )
         try:
+            # The verification ID is the durable idempotency key. Return the
+            # already-persisted signed record on retry instead of invoking the
+            # independent reviewer a second time.
+            existing_result = store.get(
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                verification_id=body.verification_id,
+            )
+            if inspect.isawaitable(existing_result):
+                existing_result = await existing_result
+            if existing_result is not None:
+                if (
+                    not isinstance(existing_result, VerificationRecord)
+                    or existing_result.workspace_id != workspace_id
+                    or existing_result.mission_id != mission_id
+                    or existing_result.task_id != task_id
+                    or existing_result.verification_id != body.verification_id
+                    or existing_result.signer_key_id != existing_result.verifier_id
+                    or not existing_result.independent
+                    or not existing_result.producer_id
+                    or existing_result.producer_id == existing_result.verifier_id
+                    or not authority.verify_signature(existing_result)
+                ):
+                    raise ValueError("persisted_verification_record_untrusted")
+                return existing_result.to_dict()
+
             task = task_source.load_task(
                 workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
             )
