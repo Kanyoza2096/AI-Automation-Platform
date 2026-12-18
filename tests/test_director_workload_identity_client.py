@@ -2315,3 +2315,25 @@ def test_verification_resource_nonce_expiry_renews_session_then_rebinds_proof():
         "Authorization": "Bearer token-2",
         "DPoP": "fresh-proof",
     }
+
+
+def test_scoped_token_guard_preserves_existing_publish_handoff_scope_set():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    client._issue_token = lambda identity, requested_scopes=None: (
+        calls.append(tuple(requested_scopes)) or "publish-scoped-token"
+    )
+
+    token = client._access_token_for_scopes(
+        ("director:read", "director:dispatch", "director:swarm", "director:publish_handoff")
+    )
+
+    assert token == "publish-scoped-token"
+    assert calls == [
+        ("director:dispatch", "director:publish_handoff", "director:read", "director:swarm")
+    ]
