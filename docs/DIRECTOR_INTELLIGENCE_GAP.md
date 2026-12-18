@@ -1,0 +1,112 @@
+# Director intelligence gap
+
+Status: first three requirements implemented as pure, tested contracts. Three
+remain open. This document records the diagnosis, what now exists, and exactly
+what is still missing, so the gap cannot quietly close over.
+
+## The diagnosis in one line
+
+KDO applies fail-closed to *thinking* as well as to *publishing*. Failing closed
+on a Facebook post is correct. Failing closed on cognition means no cheap
+evidence, so no labels, so no calibration, so no selection improvement, so no
+eval - a system that is reliably unremarkable rather than occasionally brilliant.
+
+The distinction the platform needs is: **fail-closed authority, fail-open
+thinking.** Never publish without canonical evidence. But generate several
+candidates, grade them cheaply, learn from the ranking, and only then spend the
+expensive canonical proof on the one that wants to ship.
+
+## What was actually broken
+
+1. Every agent is a stateless function call (`api.py:3960-3977`). Four agents run
+   under `asyncio.gather` (`worker_loop.py:291`) and never see each other's work.
+   Fan-out, not swarm.
+2. `engine.challenge.raised` exists (`runtime.py:2721`) but is only displayed
+   (`mission_control_projection.py:213`, `collaboration_summary.py:93`). It never
+   blocks completion.
+3. `cognition/calibration.py` only accepts VERIFIED/INEFFECTIVE outcomes, and
+   canonical verification is structurally blocked, so `sample_count` stays zero.
+4. There is no Director-level benchmark, so no claim about output quality is
+   falsifiable.
+
+## The six requirements and their status
+
+| # | Requirement | Status | Evidence |
+| --- | --- | --- | --- |
+| 1 | Graded evidence ladder: cheap automatic signals that produce learning labels without granting publish authority | **Implemented (contract)** | `services/director/cognition/learning_signals.py`, `tests/test_learning_signals.py` |
+| 2 | Shared blackboard with multi-round visibility for high-stakes tasks | **Implemented (contract only)** | `services/director/orchestration/blackboard.py`, `tests/test_blackboard.py` |
+| 3 | Thinking budget separate from the safety timeout, route-aware | **Implemented (planning only)** | `services/director/orchestration/deadlines.py`, `tests/test_route_deadlines.py` |
+| 4 | Memory that informs prompts: retrieve similar past missions and outcomes | Open | - |
+| 5 | One decision path: single leader loop, one admission path, one state model | Open | - |
+| 6 | Scored eval set before further architectural bets | Open | - |
+
+## 1. Graded evidence ladder
+
+`grade_learning_signal(mission_id, task_id, signals)` turns cheap deterministic
+checks into a conservative label:
+
+- `unusable` - no executed signals, or a failed critical signal;
+- `weak` - fewer than two executed signals, or a score below 0.66;
+- `usable` - at least two executed signals and a score of 0.66 or more;
+- `strong` - at least three executed signals and a score of 0.9 or more.
+
+Hard invariants: `verification_status` is always `not_verified`,
+`grants_publish_authority` is always `False`, and an unavailable check
+(`passed is None`) is never counted as a pass. This label may feed calibration
+and selection. It may never produce a task PASS.
+
+Why it matters: this is the tier that unblocks calibration, selection and eval
+at once, without weakening WP-04. It is the single highest-leverage addition
+listed here.
+
+## 2. Blackboard
+
+`Blackboard` is append-only, idempotent by artifact id, versioned per
+`(kind, author_role, task_id)`, mission- and workspace-scoped, with resolvable
+supersede links. Six artifact kinds: `draft`, `critique`, `finding`, `revision`,
+`verdict`, `source`.
+
+It is a contract, not a store: no persistence, no model calls, no authority.
+What it enables is the second round - a critic reads the draft, publishes a
+`critique`, and completion can require the critique to be addressed.
+
+Still missing: the loop itself. Nothing in the worker runtime publishes to the
+board yet, and `engine.challenge.raised` still does not block completion. Wiring
+that is the next step and it changes live behaviour, so it needs the sequencing
+in `DIRECTOR_ROLE_COMPOSITION.md` section 12.
+
+## 3. Route-aware deadlines
+
+`plan_deadlines(attempts, budget_seconds, safety_margin_seconds)` returns
+cumulative deadlines, total requirement, headroom, and `within_budget`.
+
+It never truncates a timeout silently. When the chain does not fit, it reports
+`route_chain_exceeds_budget` and the caller must extend the budget or refuse the
+wave. The 2026-12-17 incident is the regression test: 90s NIM plus 30s Cloudflare
+against a 75s adapter budget reports `within_budget=False`, headroom -45s.
+
+Still missing: `worker_loop.py` does not consult a plan before dispatch, and the
+wave budget is still a single global constant rather than per-route.
+
+## 4-6. What is still open, in dependency order
+
+1. **Scored eval set (6)** - a fixture set of mission briefs with rubrics and
+   expected properties, scored deterministically. Without it, every remaining
+   change is unmeasurable.
+2. **Memory retrieval (4)** - rank past missions by deterministic features and
+   inject the top three with their graded labels into agent context. Depends on
+   labels existing (done) and on the eval set to prove it helps.
+3. **One decision path (5)** - collapse the two Director drivers, two task
+   statuses and two admission paths. This is refactoring with real blast radius
+   and should follow the eval set, not precede it.
+4. **Blackboard wiring (2, remainder)** - publish artifacts from the worker
+   runtime, let a critic read them, and make an unresolved challenge block
+   completion. Requires the decision on whether a veto blocks completion or only
+   publish.
+
+## Non-negotiables that survive all of the above
+
+- Publishing stays behind the Action Kernel and approval policy.
+- No producer self-attestation and no Director-owned verifier keys.
+- A learning label is never verification, and never a PASS.
+- Cheap grading may run fail-open; authority stays fail-closed.

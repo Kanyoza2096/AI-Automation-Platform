@@ -183,6 +183,27 @@ CORRECTION recorded during implementation: `RoleManifest`, `synthesis.py` and
 this work. What was genuinely missing is the plan layer (persona, veto, artifact
 flow), fleet-level gap aggregation, entity resolution, and claim attribution.
 
+### Implemented (increment 2, same branch)
+
+Second increment adds the loop substrate that increment 1 lacked:
+
+- `services/director/cognition/learning_signals.py` - graded learning ladder
+  (unusable/weak/usable/strong) from cheap deterministic checks. Never
+  verification: `verification_status` is always `not_verified`,
+  `grants_publish_authority` always False. Unblocks calibration without
+  weakening WP-04.
+- `services/director/orchestration/blackboard.py` - append-only, versioned,
+  mission-scoped artifact log (draft/critique/finding/revision/verdict/source).
+  Contract only; nothing publishes to it yet.
+- `services/director/orchestration/deadlines.py` - route-aware deadline plan.
+  Reports `route_chain_exceeds_budget` instead of silently truncating; the
+  2026-12-17 arithmetic (90s+30s vs 75s) is a regression test.
+- `docs/DIRECTOR_INTELLIGENCE_GAP.md` - the six-requirement diagnosis and which
+  three are now contracts, which three are still open.
+
+Still open, in dependency order: scored eval set, memory retrieval into prompts,
+single decision path, blackboard wiring into the worker runtime.
+
 ### Open items
 
 - Whether role composition may propose a role whose capability does not exist and
