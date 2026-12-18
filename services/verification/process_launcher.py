@@ -1,4 +1,4 @@
-""""Root supervisor for the isolated in-container verifier process.
+"""Root supervisor for the isolated in-container verifier process.
 
 The only code path that reads the verifier secret file is this supervisor.
 It passes a strict, minimal environment to a dedicated unprivileged UID.
