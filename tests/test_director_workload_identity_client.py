@@ -2204,7 +2204,7 @@ def test_director_publish_handoff_warning_includes_sanitized_rejection_detail(ca
 
     assert result["status"] == "held"
     assert result["reason"] == "workload_token_scope_missing"
-    assert "detail=/director/missions/{mission_id}/orchestration/publish/handoff:403:workload_token_scope_missing" in caplog.text
+    assert "detail=director_workload_http_rejected:/director/missions/{mission_id}/orchestration/publish/handoff:403:workload_token_scope_missing" in caplog.text
     assert "mission-a" not in caplog.text
     assert "abc123" not in caplog.text
     assert "signed.jwt" not in caplog.text
