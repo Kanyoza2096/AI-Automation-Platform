@@ -814,6 +814,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             allowed_scope_sets = (
                 {"director:read", "director:dispatch", "director:swarm"},
                 {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+                {"director:read", "director:dispatch", "verification:request", "verification:read"},
                 {"director:read", "director:dispatch", "director:swarm", "verification:request", "verification:read"},
                 {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff", "verification:request", "verification:read"},
             )
