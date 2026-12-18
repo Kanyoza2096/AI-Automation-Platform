@@ -11,7 +11,7 @@ import json
 import os
 import signal
 import sys
-import time
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -106,11 +106,13 @@ def _child_environment(config: dict[str, str]) -> dict[str, str]:
 
 _child_pid: int | None = None
 _stop_requested = False
+_stop_event = threading.Event()
 
 
 def _forward_signal(signum: int, _frame: Any) -> None:
     global _stop_requested
     _stop_requested = True
+    _stop_event.set()
     if _child_pid is not None:
         try:
             os.kill(_child_pid, signum)
@@ -133,7 +135,7 @@ def main() -> None:
                 if disabled_reason != "absent":
                     print("kdo_verification_disabled: dedicated secret file absent", flush=True)
                 disabled_reason = "absent"
-                time.sleep(30)
+                _stop_event.wait(30)
                 continue
             config = _load_config()
             child_env = _child_environment(config)
@@ -142,7 +144,7 @@ def main() -> None:
             if disabled_reason != "invalid":
                 print("kdo_verification_disabled: secret file invalid or unreadable", flush=True)
             disabled_reason = "invalid"
-            time.sleep(30)
+            _stop_event.wait(30)
             continue
 
         pid = os.fork()
@@ -172,7 +174,7 @@ def main() -> None:
         else:
             code = 1
         print(f"kdo_verification_process_exited: code={code}; restarting after backoff", flush=True)
-        time.sleep(5)
+        _stop_event.wait(5)
 
 
 if __name__ == "__main__":
