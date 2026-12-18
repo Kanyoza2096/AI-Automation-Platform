@@ -1,10 +1,13 @@
 """
 Cloudflare Workers AI — free-tier image generation.
 
-Primary models (Workers AI free):
-  - @cf/black-forest-labs/flux-1-schnell   (fast, high quality)
-  - @cf/stabilityai/stable-diffusion-xl-base-1.0
-  - @cf/bytedance/stable-diffusion-xl-lightning
+Cloudflare Workers AI model routing:
+  - balanced: FLUX.2 Klein 9B -> FLUX.1 Schnell fallback
+  - premium:  FLUX.2 Dev -> Klein 9B -> Schnell
+  - poster:   Leonardo Phoenix 1.0 -> Klein 9B -> Schnell
+  - legacy SDXL models remain final compatibility fallbacks
+
+FLUX.2 Dev and Klein 9B require multipart/form-data.
 
 Auth:
   CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN
@@ -31,17 +34,47 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger("kanyoza.services.cloudflare_image")
 
 MODELS = {
+    "flux_2_klein_9b": "@cf/black-forest-labs/flux-2-klein-9b",
+    "flux_2_dev": "@cf/black-forest-labs/flux-2-dev",
+    "phoenix": "@cf/leonardo/phoenix-1.0",
     "flux_schnell": "@cf/black-forest-labs/flux-1-schnell",
-    "sdxl_base": "@cf/stabilityai/stable-diffusion-xl-base-1.0",
     "sdxl_lightning": "@cf/bytedance/stable-diffusion-xl-lightning",
+    "sdxl_base": "@cf/stabilityai/stable-diffusion-xl-base-1.0",
 }
 
-# Prefer quality then speed for social posts
-_MODEL_ORDER = (
-    MODELS["flux_schnell"],
-    MODELS["sdxl_lightning"],
-    MODELS["sdxl_base"],
-)
+# The default profile uses Klein 9B for quality, with inexpensive Schnell
+# as the first fallback. Premium and poster profiles are explicit opt-ins.
+MODEL_PROFILES = {
+    "balanced": (
+        MODELS["flux_2_klein_9b"],
+        MODELS["flux_schnell"],
+        MODELS["sdxl_lightning"],
+        MODELS["sdxl_base"],
+    ),
+    "premium": (
+        MODELS["flux_2_dev"],
+        MODELS["flux_2_klein_9b"],
+        MODELS["flux_schnell"],
+    ),
+    "poster": (
+        MODELS["phoenix"],
+        MODELS["flux_2_klein_9b"],
+        MODELS["flux_schnell"],
+    ),
+}
+
+DEFAULT_PROFILE = "balanced"
+
+
+def resolve_model_order(model: Optional[str] = None, profile: Optional[str] = None) -> list[str]:
+    """Resolve a named profile or explicit Cloudflare model ID to a safe fallback chain."""
+    if model:
+        return [MODELS.get(model, model)]
+    selected = (profile or os.environ.get("CLOUDFLARE_IMAGE_PROFILE") or DEFAULT_PROFILE).strip().lower()
+    if selected not in MODEL_PROFILES:
+        logger.warning("Unknown Cloudflare image profile %r; using %s", selected, DEFAULT_PROFILE)
+        selected = DEFAULT_PROFILE
+    return list(MODEL_PROFILES[selected])
 
 _API = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
 
@@ -102,6 +135,7 @@ def generate_image_bytes(
     height: int = 1024,
     steps: Optional[int] = None,
     timeout: float = 60.0,
+    profile: Optional[str] = None,
 ) -> Optional[bytes]:
     """
     Call Cloudflare Workers AI and return raw image bytes (PNG/JPEG).
@@ -112,7 +146,10 @@ def generate_image_bytes(
         logger.warning("Cloudflare Workers AI not configured (missing account id or token)")
         return None
 
-    models = [model] if model else list(_MODEL_ORDER)
+    # Explicit per-request model wins; otherwise an environment-selected
+    # profile controls the route without requiring a production code change.
+    configured_model = model or os.environ.get("CLOUDFLARE_IMAGE_MODEL")
+    models = resolve_model_order(configured_model, profile)
     headers = {
         "Authorization": f"Bearer {api_token}",
         "Content-Type": "application/json",
@@ -130,50 +167,66 @@ def generate_image_bytes(
             continue
         url = _API.format(account_id=account_id, model=mid)
 
-        # ═══════════════════════════════════════════════════════════════════
-        # ✅ V1.6.1 — Per-model payload schema.
-        #
-        # FLUX-1-schnell:   { prompt, steps (1-8), seed? }
-        # SDXL family:      { prompt, width, height, num_steps (20-50) }
-        # SDXL-Lightning:   { prompt, width, height, num_steps (1-8) }
-        # ═══════════════════════════════════════════════════════════════════
+        # Model-specific schemas. FLUX.2 Dev and Klein 9B require
+        # multipart/form-data (not JSON); Klein 9B is fixed at 4 steps.
+        is_flux2 = mid in (MODELS["flux_2_klein_9b"], MODELS["flux_2_dev"])
         payload: Dict[str, Any] = {"prompt": prompt}
-
-        if "flux" in mid:
-            # FLUX uses `steps`, NOT `num_steps`. This was the 400 cause.
+        if mid == MODELS["flux_2_klein_9b"]:
+            payload.update({"width": width, "height": height})
+        elif mid == MODELS["flux_2_dev"]:
+            payload.update({
+                "width": width,
+                "height": height,
+                "steps": max(1, min(int(steps or 25), 50)),
+            })
+        elif mid == MODELS["phoenix"]:
+            payload.update({
+                "width": width,
+                "height": height,
+                "num_steps": max(1, min(int(steps or 25), 50)),
+                "guidance": 2,
+                "negative_prompt": "blurry, low quality, watermark, distorted text",
+            })
+        elif "flux" in mid:
             payload["steps"] = max(1, min(int(steps or 4), 8))
         elif "lightning" in mid:
-            payload["width"] = width
-            payload["height"] = height
-            payload["num_steps"] = max(1, min(int(steps or 4), 8))
+            payload.update({
+                "width": width,
+                "height": height,
+                "num_steps": max(1, min(int(steps or 4), 8)),
+            })
         elif "stable-diffusion" in mid:
-            payload["width"] = width
-            payload["height"] = height
-            payload["num_steps"] = max(20, min(int(steps or 20), 50))
+            payload.update({
+                "width": width,
+                "height": height,
+                "num_steps": max(20, min(int(steps or 20), 50)),
+            })
         else:
-            # Unknown model — send conservative defaults
             payload["num_steps"] = steps or 4
 
         try:
-            if http is not None and hasattr(http, "post"):
+            if is_flux2:
+                # requests' files= form encodes the required multipart body.
+                import requests
+                multipart = {
+                    key: (None, str(value))
+                    for key, value in payload.items()
+                }
+                resp = requests.post(url, headers={"Authorization": headers["Authorization"]},
+                                     files=multipart, timeout=timeout)
+            elif http is not None and hasattr(http, "post"):
                 resp = http.post(url, headers=headers, json=payload, timeout=timeout)
-                status = getattr(resp, "status_code", None)
-                body = resp.content if hasattr(resp, "content") else b""
-                data = None
-                try:
-                    data = resp.json() if hasattr(resp, "json") else None
-                except Exception:
-                    data = None
             else:
                 import requests
                 resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
-                status = resp.status_code
-                body = resp.content
+
+            status = getattr(resp, "status_code", None)
+            body = resp.content if hasattr(resp, "content") else b""
+            data = None
+            try:
+                data = resp.json() if hasattr(resp, "json") else None
+            except Exception:
                 data = None
-                try:
-                    data = resp.json()
-                except Exception:
-                    data = None
 
             if status != 200:
                 logger.warning("Cloudflare model %s HTTP %s", mid, status)
@@ -221,7 +274,7 @@ def generate_image_bytes(
     return None
 
 
-def generate_trend_image(trend: Dict[str, Any], supabase_client=None) -> Optional[str]:
+def generate_trend_image(trend: Dict[str, Any], supabase_client=None, profile: Optional[str] = None) -> Optional[str]:
     """
     Generate an image for a trend/post payload and optionally upload to storage.
 
@@ -234,7 +287,7 @@ def generate_trend_image(trend: Dict[str, Any], supabase_client=None) -> Optiona
     platform = str(trend.get("platform") or "facebook")
 
     prompt = _build_prompt(topic, content, author, platform)
-    image_bytes = generate_image_bytes(prompt)
+    image_bytes = generate_image_bytes(prompt, profile=profile)
     if not image_bytes:
         return None
 
@@ -261,14 +314,21 @@ def generate_trend_image(trend: Dict[str, Any], supabase_client=None) -> Optiona
     return f"data:image/png;base64,{b64}"
 
 
-def generate_for_post(topic: str, caption: str = "", brand_name: str = "") -> Optional[bytes]:
-    """Convenience for content_engine / image_engine."""
+def generate_for_post(
+    topic: str,
+    caption: str = "",
+    brand_name: str = "",
+    profile: Optional[str] = None,
+) -> Optional[bytes]:
+    """Convenience for content_engine / image_engine; profile can be balanced/premium/poster."""
     prompt = _build_prompt(topic, caption, author=brand_name)
-    return generate_image_bytes(prompt)
+    return generate_image_bytes(prompt, profile=profile)
 
 
 __all__ = [
     "MODELS",
+    "MODEL_PROFILES",
+    "resolve_model_order",
     "is_configured",
     "generate_image_bytes",
     "generate_trend_image",
