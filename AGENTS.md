@@ -219,9 +219,17 @@ Second increment adds the loop substrate that increment 1 lacked:
   authorisation. Distinct from `cognition/memory.py`, which is keyed on
   capability/sector and skips unverified outcomes.
 
-Test counts (verified by running each suite): 12 + 11 + 11 + 11 = 45 in
-increment 1, 13 + 13 + 11 = 37 in increment 2, 18 in increment 3, 16 in
-increment 4, 116 total.
+### Implemented (increment 5, same branch)
+
+- `services/director/orchestration/context_assembly.py` - the join.
+  `assemble_mission_context` composes role plan validation, deadline planning,
+  precedent retrieval and authority state into a pure decision record with
+  separate `dispatch_blockers`, `publish_blockers` and `pending_decisions`.
+  `publish_permitted` is always False. The 2026-12-17 mission is a regression
+  test (75s adapter budget vs 90s+30s chain -> dispatch blocked).
+
+Test counts (verified by running each suite): 45 in increment 1, 37 in
+increment 2, 18 in increment 3, 16 in increment 4, 14 in increment 5, 130 total.
 
 Still open, in dependency order: scored eval set, memory retrieval into prompts,
 single decision path, blackboard wiring into the worker runtime.

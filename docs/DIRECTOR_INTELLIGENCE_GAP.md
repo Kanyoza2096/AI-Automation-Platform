@@ -1,7 +1,8 @@
 # Director intelligence gap
 
-Status: five of the six requirements implemented as pure, tested contracts. One
-remains open, plus the wiring half of the blackboard. This document records the diagnosis, what now exists, and exactly
+Status: five of the six requirements implemented as pure, tested contracts, and
+all of them joined by a single assembly function. One requirement remains open,
+plus the live wiring of the blackboard. This document records the diagnosis, what now exists, and exactly
 what is still missing, so the gap cannot quietly close over.
 
 ## The diagnosis in one line
@@ -138,6 +139,31 @@ authorisation.
 The harness is deliberately separate from `cognition/evaluation.py`, which scores
 decision traces (regret, false suppression, calibration). One scores the decision,
 the other scores the artifact.
+
+## 7. The join: mission context assembly
+
+`assemble_mission_context(request, memory=...)` composes the plan, the budget,
+the precedents and the authority state into one decision record. It is a pure
+function: no spawn, no provider call, no store write, no publish.
+
+Its return type encodes the separation the platform must keep:
+
+| Field | Meaning |
+| --- | --- |
+| `dispatch_blockers` | reasons the wave cannot safely start (insufficient route budget, invalid role plan) |
+| `publish_blockers` | reasons publishing is impossible - always, because it belongs to the Action Kernel plus approval, and verification is unavailable |
+| `pending_decisions` | questions the platform has not answered, recorded instead of guessed (`reviewer_veto_scope_unresolved`) |
+| `dispatch_permitted` | `not dispatch_blockers` |
+| `publish_permitted` | always `False` |
+
+The 2026-12-17 mission is a regression test: two tasks, a 75s adapter budget,
+and a 90s + 30s fallback chain now produce `route_chain_exceeds_budget` and
+`dispatch_permitted=False` before anything is dispatched, instead of an
+`outcome_unknown` agent after the fact.
+
+Still missing: `worker_loop` does not call this function. That call is the
+hot-path change, and it should land with an eval baseline so the effect is
+measurable rather than asserted.
 
 ## What is still open, in dependency order
 
