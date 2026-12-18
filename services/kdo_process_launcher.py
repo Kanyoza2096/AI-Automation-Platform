@@ -1,7 +1,9 @@
 """Drop privileges before exec'ing the existing KDO web and worker processes.
 
 Honcho runs as root solely so the verifier launcher can read its dedicated
-Render secret file. The ordinary application children must never run as root.
+Render secret file. Root-launched code is loaded from the immutable
+/opt/kdo-supervisor tree; ordinary app workloads return to /app only after
+privileges have been dropped.
 """
 from __future__ import annotations
 
@@ -43,6 +45,7 @@ def main() -> None:
     os.setgroups([])
     os.setgid(APP_GID)
     os.setuid(APP_UID)
+    os.chdir("/app")
     os.execvpe(command[0], command, env)
 
 
