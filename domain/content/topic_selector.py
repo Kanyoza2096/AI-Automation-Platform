@@ -347,14 +347,16 @@ def _build_categories_from_knowledge_base(
             if topic not in kb_categories[cat_display]:
                 kb_categories[cat_display].append(topic)
 
-        # "X vs Y" comparison topics within a category
-        for cat_name, topics in list(kb_categories.items()):
-            if len(topics) >= 2:
-                for i in range(len(topics) - 1):
-                    for j in range(i + 1, min(i + 4, len(topics))):
-                        vs_topic = f"{topics[i]} vs {topics[j]}"
-                        if vs_topic not in kb_categories[cat_name]:
-                            kb_categories[cat_name].append(vs_topic)
+        # Comparison topics can combine unrelated subjects. Director's exact
+        # brand-theme mode must select one KB title per post instead.
+        if allowed_themes is None:
+            for cat_name, topics in list(kb_categories.items()):
+                if len(topics) >= 2:
+                    for i in range(len(topics) - 1):
+                        for j in range(i + 1, min(i + 4, len(topics))):
+                            vs_topic = f"{topics[i]} vs {topics[j]}"
+                            if vs_topic not in kb_categories[cat_name]:
+                                kb_categories[cat_name].append(vs_topic)
 
         if kb_categories:
             total = sum(len(v) for v in kb_categories.values())

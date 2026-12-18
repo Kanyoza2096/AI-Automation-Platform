@@ -11,11 +11,26 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
-from domain.content.topic_selector import TopicSelector, UNCONFIGURED_CATEGORY
+from domain.content.topic_selector import (
+    TopicSelector,
+    UNCONFIGURED_CATEGORY,
+    _knowledge_themes_for_brand,
+)
 from repositories.knowledge_repository import KnowledgeRepository
 from services.knowledge_base import KnowledgeBase
 
 from .contracts import EngineContribution, MissionTaskContext
+
+
+def _entry_matches_allowed_themes(entry: Any, allowed_themes: set[str] | None) -> bool:
+    """Keep semantic retrieval inside the same editorial themes as topic selection."""
+    if allowed_themes is None:
+        return True
+    metadata = getattr(entry, "metadata", None)
+    if not isinstance(metadata, dict):
+        return False
+    theme = str(metadata.get("theme") or "").strip().casefold()
+    return bool(theme and theme in allowed_themes)
 
 
 def _is_new_nature_brand(brand: Any) -> bool:
@@ -84,6 +99,7 @@ class BrandKnowledgeBaseMissionAdapter:
             knowledge_base_only=True,
         )
         topic, category = selector.pick()
+        allowed_themes = _knowledge_themes_for_brand(brand)
         if category == UNCONFIGURED_CATEGORY:
             return EngineContribution(
                 engine_id=self.engine_id,
@@ -165,6 +181,7 @@ class BrandKnowledgeBaseMissionAdapter:
                     if str(getattr(entry, "brand_id", "") or "") == brand_id
                     and str(getattr(entry, "workspace_id", "") or "") == workspace_id
                     and str(getattr(entry, "content", "") or "").strip()
+                    and _entry_matches_allowed_themes(entry, allowed_themes)
                 ]
         except Exception:
             return EngineContribution(
@@ -203,6 +220,7 @@ class BrandKnowledgeBaseMissionAdapter:
                     str(getattr(entry, "brand_id", "") or "") != brand_id
                     or str(getattr(entry, "workspace_id", "") or "") != workspace_id
                     or metadata.get("retrieval_excluded") is True
+                    or not _entry_matches_allowed_themes(entry, allowed_themes)
                 ):
                     continue
                 title = str(
