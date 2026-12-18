@@ -10,7 +10,8 @@ from __future__ import annotations
 import os
 import sys
 
-APP_UID = 1000
+WEB_UID = 1000
+WORKER_UID = 1003
 APP_GID = 1002
 
 COMMANDS = {
@@ -45,7 +46,8 @@ def main() -> None:
 
     os.setgroups([])
     os.setgid(APP_GID)
-    os.setuid(APP_UID)
+    os.setuid(WEB_UID if target == "web" else WORKER_UID)
+    env["HOME"] = "/home/botuser" if target == "web" else "/home/kdo-worker"
     os.chdir("/app")
     os.execvpe(command[0], command, env)
 
