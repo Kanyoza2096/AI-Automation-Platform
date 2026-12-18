@@ -40,7 +40,18 @@ REVIEWER_ENV_ALLOWLIST = frozenset({
 
 
 def _load_config() -> dict[str, str]:
-    if SECRET_FILE.stat().st_size > 65536:
+    metadata = SECRET_FILE.stat()
+    mode = metadata.st_mode & 0o777
+    # Render secret files must be root-owned and unreadable to "other".
+    # The workload launchers clear supplementary groups before dropping UID,
+    # so a root:root group-readable file remains inaccessible to both app UIDs.
+    if (
+        metadata.st_uid != 0
+        or metadata.st_gid != 0
+        or mode not in {0o400, 0o440, 0o600, 0o640}
+    ):
+        raise ValueError("verifier_secret_file_permissions_invalid")
+    if metadata.st_size > 65536:
         raise ValueError("verifier_secret_file_too_large")
 
     def reject_duplicate_members(pairs):
