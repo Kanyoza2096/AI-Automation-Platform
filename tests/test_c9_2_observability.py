@@ -18,3 +18,21 @@ def test_slo_request_projection_is_safe_when_no_requests_exist():
     result = _request_slos()
     assert "five_xx_rate" in result
     assert result["five_xx_rate"] is None or 0 <= result["five_xx_rate"] <= 1
+
+
+def test_response_byte_metrics_aggregate_known_sizes_by_route_template():
+    m = MetricsCollector()
+    route = "/api/v1/events/recent"
+    m.record_response_bytes("GET", route, 2048)
+    m.record_response_bytes("GET", route, 1024)
+    snap = m.get_snapshot()
+    key = f"http.server.GET.{route}"
+    assert snap["counters"][f"{key}.response_bytes"] == 3072
+    assert snap["counters"][f"{key}.responses_with_known_size"] == 2
+
+
+def test_response_byte_metrics_ignore_invalid_sizes():
+    m = MetricsCollector()
+    m.record_response_bytes("GET", "/api/v1/events/stream", -1)
+    m.record_response_bytes("GET", "/api/v1/events/stream", "unknown")
+    assert m.get_snapshot()["counters"] == {}
