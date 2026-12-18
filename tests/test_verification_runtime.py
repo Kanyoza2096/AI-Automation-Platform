@@ -370,3 +370,42 @@ def test_verifier_migration_provisions_workspace_fenced_source_access():
     assert "database_role_name = session_user::text" in migration
     assert "workspace_id = current_setting('app.workspace_id', true)" in migration
     assert "service_role_must_bypass_rls_for_existing_backend_access" in migration
+
+
+
+def test_registry_probe_is_read_only_and_checks_connectivity(monkeypatch):
+    calls = []
+    class Cursor:
+        def execute(self, query, params=None):
+            calls.append(query)
+        def fetchone(self): return (1,)
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+    class Connection:
+        def __init__(self): self.c = Cursor(); self.closed = False
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def cursor(self): return self.c
+        def close(self): self.closed = True
+    connection = Connection()
+    class Psycopg:
+        @staticmethod
+        def connect(*args, **kwargs): return connection
+    monkeypatch.setitem(sys.modules, "psycopg", Psycopg)
+    runtime._registry_probe("postgresql://registry_reader@db/registry")()
+    assert any("SET TRANSACTION READ ONLY" in q.upper() for q in calls)
+    assert calls[-1] == "SELECT 1"
+    assert connection.closed
+
+
+def test_redis_probe_requires_successful_ping(monkeypatch):
+    class Redis:
+        def ping(self): return True
+        def close(self): pass
+    monkeypatch.setattr(runtime, "_redis_client", lambda url: Redis())
+    runtime._redis_probe("redis://redis.internal:6379/0")()
+    class FailedRedis(Redis):
+        def ping(self): return False
+    monkeypatch.setattr(runtime, "_redis_client", lambda url: FailedRedis())
+    with pytest.raises(RuntimeError, match="dpop_redis_probe_failed"):
+        runtime._redis_probe("redis://redis.internal:6379/0")()
