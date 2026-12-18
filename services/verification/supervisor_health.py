@@ -9,12 +9,15 @@ from typing import Any, Callable
 import httpx
 
 
+_ALLOWED_CHECK_NAMES = frozenset({"database", "registry", "dpop_redis", "reviewer"})
+
+
 class VerificationReadinessProbe:
     """Poll the loopback-only verifier readiness endpoint with a short cache.
 
-    The verifier remains bound to 127.0.0.1. Only sanitized status/check names
-    are returned to the platform health response; response bodies and exception
-    text are never forwarded.
+    The verifier remains bound to 127.0.0.1. Only allow-listed check names and
+    normalized statuses are returned to the platform health response; arbitrary
+    response fields, unknown check names, and exception text are never forwarded.
     """
 
     def __init__(
@@ -43,17 +46,17 @@ class VerificationReadinessProbe:
             if self._cached_result is not None and now - self._cached_at < self._cache_seconds:
                 return dict(self._cached_result)
 
-            result: dict[str, Any]
             try:
                 async with self._client_factory(timeout=self._timeout_seconds) as client:
                     response = await client.get(self._url)
                 payload = response.json()
                 raw_checks = payload.get("checks", {}) if isinstance(payload, dict) else {}
                 checks = {
-                    str(name): ("ok" if value == "ok" else "unavailable")
+                    name: ("ok" if value == "ok" else "unavailable")
                     for name, value in raw_checks.items()
-                    if isinstance(name, str) and isinstance(value, str)
+                    if name in _ALLOWED_CHECK_NAMES and isinstance(value, str)
                 } if isinstance(raw_checks, dict) else {}
+
                 if response.status_code == 200 and isinstance(payload, dict) and payload.get("status") == "ready":
                     status = "ready"
                 elif response.status_code == 503 or (
@@ -64,7 +67,11 @@ class VerificationReadinessProbe:
                     status = "unavailable"
                 result = {"status": status, "checks": checks}
             except Exception:
-                result = {"status": "unavailable", "checks": {}, "reason": "private_probe_unreachable"}
+                result = {
+                    "status": "unavailable",
+                    "checks": {},
+                    "reason": "private_probe_unreachable",
+                }
 
             self._cached_result = result
             self._cached_at = time.monotonic()
