@@ -6,6 +6,8 @@
 **Branch baseline:** `staging` (verify current default/target branch before each task)  
 **Rule:** An empty register does not prove there are no open PRs or unrecorded changes. Reconcile GitHub before claiming work.
 
+**Phase status authority:** `docs/architecture/UDO_KDO_UNIFIED_PROGRAMME_REGISTER.md` is the single source of truth for work-package status and gate verdicts across Phase 0 (the foundation) and the nine programme phases 1–9. This file remains the ledger for live task ownership and assignment; where it records a phase status, the unified register wins.
+
 ## 1. Status definitions
 
 - **NOT STARTED:** registered but not begun.
