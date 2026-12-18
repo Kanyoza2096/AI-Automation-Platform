@@ -23,6 +23,7 @@ def _request(*, method="POST", path="/director/missions/mission-a/orchestration/
         "/director/missions/mission-a/orchestration/worker-wave",
         "/director/missions/mission_123456789/orchestration/swarm/assess",
         "/director/missions/mission-a/orchestration/advisory/finalize",
+        "/director/missions/mission-a/orchestration/publish/handoff",
     ],
 )
 def test_exact_director_dpop_swarm_routes_bypass_outer_human_auth(path):
