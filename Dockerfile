@@ -8,7 +8,7 @@ COPY . .
 RUN groupadd --gid 1002 kdoapp \
     && useradd --create-home --uid 1000 --gid 1002 botuser \
     && groupadd --gid 1001 kdo-verifier \
-    && useradd --no-create-home --uid 1001 --gid 1001 --shell /usr/sbin/nologin kdo-verifier \
+    && useradd --create-home --uid 1001 --gid 1001 --shell /usr/sbin/nologin kdo-verifier \
     && chown -R botuser:kdoapp /app
 # Honcho is a minimal trusted supervisor. It holds no verifier key in its
 # environment; only the verifier launcher reads the dedicated secret file.
