@@ -653,8 +653,12 @@ Director service):
   exactly one workspace in `kdo_verification_workspace_bindings`.
 - `KDO_VERIFICATION_REGISTRY_READ_DATABASE_URL`: separate read-only registry
   identity, not a service-role or Director DSN.
-- `KDO_VERIFICATION_DPOP_REDIS_URL`: dedicated/shared durable Redis endpoint
-  supporting the atomic replay-store operations; no process-local fallback.
+- `KDO_VERIFICATION_DPOP_REDIS_URL`: the exact same Redis deployment and logical
+  database used by the Director workload identity API. Supports either
+  `rediss://` Redis or an Upstash HTTPS REST endpoint. For Upstash REST, also
+  provide `KDO_VERIFICATION_DPOP_REDIS_TOKEN` in the verifier Secret File.
+  Replay writes use strict distributed SET-NX-EX and atomic EVAL operations;
+  there is no process-local fallback.
 - `KDO_VERIFICATION_DIRECTOR_SERVICE_ID`,
   `KDO_VERIFICATION_PUBLIC_ORIGIN`,
   `KDO_VERIFICATION_DIRECTOR_WORKLOAD_ISSUER`,
