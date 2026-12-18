@@ -72,3 +72,25 @@ The verifier must retain its HTTPS-only DPoP target validation.
 ## Operational note
 
 This is a design decision, not proof that the verifier is running. The production verifier remains disabled until the process isolation, proxy, secret-file, database, registry, Redis, and reviewer checks are implemented and verified.
+
+
+## Director request integration
+
+The Director's native mission runtime now has a fail-closed integration path to the isolated verifier:
+
+- `DirectorWorkloadVerificationCredentialProvider` reuses the existing `DirectorWorkloadClient`; it does not create another signing key or token issuer.
+- The client requests one exact scope per operation: `verification:request` for POST and `verification:read` for GET. These scopes do not include `director:dispatch`, `director:swarm`, or `director:publish_handoff`.
+- Requests obtain the existing short-lived workload token, a one-time resource nonce, and a DPoP proof bound to the exact HTTPS method and verifier URL.
+- If the resource nonce endpoint reports the registered session has expired, the existing proof-of-possession session-renewal flow is used once before retrying with a new scoped token.
+- The Director accepts a returned record only when its workspace/mission/task/verification IDs match, the verifier ID matches the configured trusted verifier, the signer is independent of the producer, and the Ed25519 signature validates.
+- A PASS record is registered with the Director's existing verification authority and evidence registry before the task transition is committed. UNCERTAIN, FAIL, insufficient evidence, invalid signatures, missing grants, and unavailable verifier dependencies do not verify the task.
+- The task-verification request remains a human-operator lifecycle transition. The verifier does not approve tasks, dispatch work, complete missions by itself, or grant execution/publishing authority.
+
+The web process receives only these non-secret Director-side selectors:
+
+- `KDO_DIRECTOR_NATIVE_VERIFIER_ID`: exact verifier ID already present in `KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS`.
+- `KDO_DIRECTOR_NATIVE_VERIFIER_ORIGIN`: public HTTPS origin used by the verifier proxy; it must match the Director workload public origin and the verifier's configured public origin.
+
+The Director workload agent must separately have active Agent Registry grants for `verification:request` and `verification:read` in the intended workspace. The client requests each scope separately and fails closed when either grant is absent. No Agent Registry grant or production environment value is provisioned by this code change.
+
+These selectors deliberately do not use the `KDO_VERIFICATION_*` prefix, because the isolated process launcher strips that entire namespace from the web and engineering-worker environments. The verifier-only secret file remains the source of verifier signing, database, registry, Redis, and public-origin configuration.
