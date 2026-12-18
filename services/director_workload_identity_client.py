@@ -723,7 +723,9 @@ class DirectorWorkloadClient:
         """
         if self.session_expires_at is not None:
             return self.session_expires_at
-        self._access_token()
+        # Session supervision needs no Swarm or dispatch capability. A single
+        # read-only token is sufficient to observe the registry session expiry.
+        self._access_token_for_scopes(("director:read",))
         return self.session_expires_at
 
     def _renew_session_for_fallback(self, *, trigger: str) -> None:
@@ -770,6 +772,7 @@ class DirectorWorkloadClient:
         requested = tuple(sorted(set(str(scope) for scope in requested_scopes)))
         allowed_exact_scope_sets = {
             ("director:dispatch", "director:publish_handoff", "director:read", "director:swarm"),
+            ("director:read",),
             ("verification:request",),
             ("verification:read",),
         }
