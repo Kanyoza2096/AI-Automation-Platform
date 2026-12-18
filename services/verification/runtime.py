@@ -511,7 +511,7 @@ def main() -> None:
     app = create_app_from_environment()
     uvicorn.run(
         app,
-        host="0.0.0.0",
+        host=_text(os.getenv("KDO_VERIFICATION_BIND_HOST")) or "127.0.0.1",
         port=int(_text(os.getenv("PORT")) or "8000"),
         log_level="info",
     )
