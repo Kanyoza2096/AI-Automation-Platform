@@ -18,7 +18,7 @@ def register_verification_proxy(app: FastAPI) -> None:
         include_in_schema=False,
     )
     async def verification_proxy(path: str, request: Request) -> Response:
-        if request.url.query:
+        if request.scope.get("query_string"):
             return Response(
                 content='{"detail":"Query parameters are not accepted"}',
                 status_code=400,
@@ -28,7 +28,22 @@ def register_verification_proxy(app: FastAPI) -> None:
             key: value for key, value in request.headers.items()
             if key.lower() in FORWARDED_HEADERS
         }
-        target = f"{VERIFIER_LOOPBACK_ORIGIN}/internal/verification/{path}"
+        raw_path = request.scope.get("raw_path")
+        if not isinstance(raw_path, bytes) or not raw_path.startswith(b"/internal/verification/"):
+            return Response(
+                content='{"detail":"Verification path is invalid"}',
+                status_code=400,
+                media_type="application/json",
+            )
+        try:
+            encoded_path = raw_path.decode("ascii")
+        except UnicodeDecodeError:
+            return Response(
+                content='{"detail":"Verification path is invalid"}',
+                status_code=400,
+                media_type="application/json",
+            )
+        target = f"{VERIFIER_LOOPBACK_ORIGIN}{encoded_path}"
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(connect=1.5, read=30.0, write=10.0, pool=2.0),
