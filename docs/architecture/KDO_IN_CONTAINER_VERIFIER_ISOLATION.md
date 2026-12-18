@@ -1,0 +1,74 @@
+# KDO In-Container Verification Workload Isolation
+
+Status: proposed implementation design; not enabled in production.
+
+## Decision
+
+Keep the Native KDO Verification Engine in the existing KDO backend repository and existing Render service. Do not create a second Render service or add recurring infrastructure cost.
+
+The verifier must run as a distinct process under a dedicated operating-system identity inside the existing container. It must not be mounted into the Director FastAPI process and must not share the web/engineering-worker Unix identity.
+
+## Security boundary
+
+The intended container process model is:
+
+- A minimal root-owned supervisor is the only process allowed to read the verifier secret file.
+- The existing web application and engineering worker run as the unprivileged `botuser` UID/GID. They receive no verifier signing key, verifier database URL, registry read URL, or verifier DPoP Redis URL.
+- The verifier runs under a separate `kdo-verifier` UID/GID. The supervisor passes only an explicit allowlist of verifier configuration and reviewer-provider credentials to that process.
+- The verifier binds only to loopback (127.0.0.1), never to 0.0.0.0 or the public interface.
+- The verifier signing seed is supplied through a dedicated Render secret file (for example `/etc/secrets/kdo-verification.json`), not through service-wide environment variables or a Docker build argument.
+- The supervisor validates the file's JSON shape, rejects unknown keys, and never logs its contents. It does not copy the secret file into the image or repository.
+- The verifier's database login remains workspace-bound and least-privilege; its registry login remains read-only; its DPoP replay store remains mandatory. No service-role fallback is permitted.
+
+The container supervisor is a trusted component. A compromise of root/supervisor remains a container compromise; this design specifically prevents ordinary web/worker processes running as `botuser` from reading verifier process memory/environment or the verifier-only secret file.
+
+## HTTPS and request routing
+
+The verifier must retain its HTTPS-only DPoP target validation.
+
+- Director uses the existing KDO public HTTPS origin as the verifier base URL.
+- The KDO web application exposes a narrow reverse-proxy route only for `/internal/verification/*`.
+- The proxy forwards only the required Authorization, DPoP, Content-Type, and Idempotency-Key headers to the loopback verifier listener.
+- The verifier computes the DPoP target from its configured public HTTPS origin plus the request path. It never trusts Host or X-Forwarded-Host supplied by the request.
+- The loopback listener is not exposed through Render's public port. All requests must pass through the HTTPS edge and the existing KDO proxy path.
+- Redirects are disabled. The proxy must preserve method, path, body, and status; it must not rewrite the DPoP target.
+
+## Fail-closed startup
+
+- If the secret file is absent, malformed, or unreadable, the supervisor does not launch the verifier and logs only a sanitized disabled reason. The main KDO web and worker processes continue to boot.
+- If the verifier process exits or its readiness probes fail, verification requests return 503. The Director must not treat absence of a verifier as success or as permission to execute.
+- The verifier readiness endpoint must prove database role/RLS/workspace binding, registry read access, DPoP Redis availability, and reviewer provider availability. Liveness alone is not readiness.
+- The web/worker process environment must be scrubbed of every `KDO_VERIFICATION_*` key before exec. The verifier receives only the exact keys it needs.
+- Existing service-wide secrets remain available only to the existing app where needed. The verifier gets only the specific reviewer-provider credentials it requires, not unrelated platform credentials.
+
+## Required implementation and validation before activation
+
+1. Implement a root-owned supervisor with deterministic child lifecycle and signal forwarding. It must drop privileges before executing web, worker, and verifier commands.
+2. Create distinct non-login UIDs/GIDs in the Docker image; ensure the Render secret-file group permissions do not make the file readable by `botuser`.
+3. Add a strict secret-file parser and an explicit reviewer-provider environment allowlist. The verifier must not inherit the full Render environment.
+4. Add the loopback verifier listener and a narrowly scoped HTTPS-origin-preserving proxy route in the KDO web app.
+5. Add tests proving:
+   - `botuser` cannot read the verifier secret file or verifier process environment;
+   - the web and engineering worker child environments contain no `KDO_VERIFICATION_*` values;
+   - verifier child environment contains no unrelated platform secrets;
+   - verifier binds only to loopback;
+   - proxy preserves DPoP method/target/path/body and refuses redirect following;
+   - missing or malformed secret file disables only the verifier, never the main KDO app;
+   - readiness is false when any required database, registry, Redis, or reviewer dependency is unavailable.
+6. Build and test the container locally/CI. Inspect the final process tree, UID/GID mapping, file permissions, signal behavior, and memory budget.
+7. Only after code review and CI pass, separately authorize production secret-file creation and configuration. Do not create signing keys, database roles, grants, bindings, Redis credentials, or migrations as part of code deployment.
+8. Verify the live verifier readiness and perform an authenticated non-mutating read test before enabling Director requests.
+
+## Explicit non-goals
+
+- No separate Render service, paid worker, or additional recurring cost.
+- No weakening of HTTPS/DPoP.
+- No mounting the verifier router directly into the Director application process.
+- No use of the Director's private key as the verifier key.
+- No reuse of a service-role database credential.
+- No automatic production provisioning or migration.
+- No granting mission admission, execution, or publishing authority.
+
+## Operational note
+
+This is a design decision, not proof that the verifier is running. The production verifier remains disabled until the process isolation, proxy, secret-file, database, registry, Redis, and reviewer checks are implemented and verified.
