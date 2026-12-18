@@ -24,7 +24,7 @@ from __future__ import annotations
 import base64
 import binascii
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
@@ -153,7 +153,7 @@ class VerificationRuntimeConfig:
     director_public_key_id: str
     registry_read_database_url: str
     dpop_redis_url: str
-    dpop_redis_token: str = ""
+    dpop_redis_token: str = field(default="", repr=False)
     reviewer_caller: str = "verification_reviewer"
     reviewer_allowed_providers: tuple[str, ...] = ()
     reviewer_max_tokens: int = 1800
