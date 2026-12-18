@@ -40,6 +40,7 @@ def test_app_launcher_drops_verifier_environment_before_exec(monkeypatch):
     monkeypatch.setattr(kdo_process_launcher.os, "setgroups", lambda groups: captured.setdefault("groups", groups))
     monkeypatch.setattr(kdo_process_launcher.os, "setgid", lambda gid: captured.setdefault("gid", gid))
     monkeypatch.setattr(kdo_process_launcher.os, "setuid", lambda uid: captured.setdefault("uid", uid))
+    monkeypatch.setattr(kdo_process_launcher.os, "chdir", lambda path: captured.setdefault("cwd", path))
     monkeypatch.setattr(kdo_process_launcher.os, "execvpe", lambda executable, args, env: captured.update(executable=executable, args=args, env=env))
     monkeypatch.setenv("DATABASE_URL", "postgresql://app/db")
     monkeypatch.setenv("KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64", "must-not-reach-app")
@@ -50,6 +51,7 @@ def test_app_launcher_drops_verifier_environment_before_exec(monkeypatch):
     assert captured["uid"] == 1000
     assert captured["gid"] == 1002
     assert captured["groups"] == []
+    assert captured["cwd"] == "/app"
     assert captured["env"]["DATABASE_URL"] == "postgresql://app/db"
     assert not any(key.startswith("KDO_VERIFICATION_") for key in captured["env"])
 
@@ -92,6 +94,7 @@ def test_verifier_child_environment_is_minimal(monkeypatch):
     assert child["LLM_ALLOWED_CALLERS"] == "verification_reviewer"
     assert child["PORT"] == "10001"
     assert child["KDO_VERIFICATION_BIND_HOST"] == "127.0.0.1"
+    assert child["PYTHONPATH"] == "/opt/kdo-supervisor"
     assert "DATABASE_URL" not in child
     assert "SUPABASE_SERVICE_ROLE_KEY" not in child
     assert "KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64" in child
