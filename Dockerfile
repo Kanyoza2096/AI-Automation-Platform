@@ -5,6 +5,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl build-
 COPY requirements.txt .
 RUN pip install --upgrade pip && pip install --no-cache-dir -r requirements.txt --retries 10 --timeout 120
 COPY . .
+# Root-launched supervisors must never import executable code from the
+# botuser-writable application tree. Keep an immutable, root-owned source copy
+# for the launchers and isolated verifier; the ordinary app continues to use
+# /app after its launcher has dropped privileges.
+COPY . /opt/kdo-supervisor
+RUN chmod -R a-w /opt/kdo-supervisor
 RUN groupadd --gid 1002 kdoapp \
     && useradd --create-home --uid 1000 --gid 1002 botuser \
     && groupadd --gid 1001 kdo-verifier \
