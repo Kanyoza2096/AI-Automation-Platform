@@ -924,3 +924,25 @@ def test_missing_canonical_agent_task_identity_is_unestablished():
 def test_completed_mission_missing_collaboration_observation_is_unestablished():
     snap = snapshot(state_overrides={"pending_questions": None})
     assert assess(snap).classification == UNESTABLISHED
+
+
+def test_agent_outcome_unknown_is_unknown_evidence_not_a_corrupt_snapshot():
+    # ``outcome_unknown`` is a durable mission-agent lifecycle state written by
+    # the runtime when an adapter outcome cannot be proven. It must classify as
+    # unknown evidence, never as an invalid canonical snapshot.
+    snap = snapshot(state_overrides={
+        "agents": {"agent-1": {"task_id": "task-1", "status": "outcome_unknown"}}
+    })
+    result = assess(snap)
+    assert result.classification == UNESTABLISHED
+    assert "mission_agent_execution_outcome_unknown" in result.reason_codes
+    assert "canonical_mission_agent_identity_or_status_invalid" not in result.reason_codes
+
+
+def test_unrecognized_mission_agent_status_is_still_unestablished():
+    snap = snapshot(state_overrides={
+        "agents": {"agent-1": {"task_id": "task-1", "status": "dispatching"}}
+    })
+    result = assess(snap)
+    assert result.classification == UNESTABLISHED
+    assert "canonical_mission_agent_identity_or_status_invalid" in result.reason_codes

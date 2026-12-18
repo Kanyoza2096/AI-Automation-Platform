@@ -4511,3 +4511,68 @@ async def test_registered_research_specialist_can_consume_completed_advisory_dep
     assert context[0]["task_id"] == "task-research-dependency"
     assert context[0]["status"] == "advisory_completed"
     assert store.task["status"] == "planned"
+
+
+@pytest.mark.asyncio
+async def test_agent_adapter_failure_persists_outcome_unknown_and_health_reports_unknown():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+
+    class ExplodingAdapter:
+        engine_id = "content_intelligence"
+        capabilities = frozenset({"research.analyze"})
+        max_concurrency = 1
+        timeout_seconds = 5.0
+
+        def __init__(self):
+            self.calls = []
+
+        async def invoke(self, context):
+            self.calls.append(context)
+            raise RuntimeError("provider connection dropped after dispatch")
+
+    adapter = ExplodingAdapter()
+    registry.register(adapter)
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+    )
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-outcome-unknown",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-outcome-unknown",
+        correlation_id="corr-outcome-unknown",
+    )
+
+    with pytest.raises(RuntimeError, match="provider connection dropped"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-outcome-unknown",
+            objective="Research the admitted mission topic.",
+            inputs={"topic": "Malawi SME digital adoption"},
+            idempotency_prefix="swarm-agent-run-outcome-unknown",
+            correlation_id="corr-outcome-unknown",
+        )
+    assert len(adapter.calls) == 1
+    assert (
+        store.row["state_snapshot"]["agents"]["swarm-researcher-outcome-unknown"]["status"]
+        == "outcome_unknown"
+    )
+
+    health = await runtime.assess_mission_health(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+    )
+    assert health.classification == "UNESTABLISHED"
+    assert "mission_agent_execution_outcome_unknown" in health.reason_codes
+    assert "canonical_mission_agent_identity_or_status_invalid" not in health.reason_codes
+    assert health.automatic_retry_permitted is False
+    assert health.execution_authority_granted is False
