@@ -62,6 +62,8 @@ def test_app_launcher_drops_verifier_environment_before_exec(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://app/db")
     monkeypatch.setenv("KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64", "must-not-reach-app")
     monkeypatch.setenv("KDO_VERIFICATION_DATABASE_URL", "must-not-reach-app")
+    monkeypatch.setenv("PYTHONPATH", "/app/attacker-controlled")
+    monkeypatch.setenv("PYTHONHOME", "/app/attacker-controlled")
 
     kdo_process_launcher.main()
 
@@ -70,6 +72,8 @@ def test_app_launcher_drops_verifier_environment_before_exec(monkeypatch):
     assert captured["groups"] == []
     assert captured["cwd"] == "/app"
     assert captured["env"]["DATABASE_URL"] == "postgresql://app/db"
+    assert "PYTHONPATH" not in captured["env"]
+    assert "PYTHONHOME" not in captured["env"]
     assert not any(key.startswith("KDO_VERIFICATION_") for key in captured["env"])
 
 
