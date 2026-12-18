@@ -115,3 +115,23 @@ def test_registry_reader_rejects_blank_identifiers_before_connecting():
             workspace_id=" ", agent_id="director", key_thumbprint="thumb"
         )
     assert not called
+
+
+def test_migration_grants_select_only_and_binds_registry_reads_to_session_user():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "233_verification_registry_readonly_role.sql"
+    ).read_text(encoding="utf-8")
+
+    assert "CREATE ROLE kdo_agent_registry_reader NOLOGIN INHERIT NOBYPASSRLS" in migration
+    assert "GRANT SELECT ON TABLE" in migration
+    assert "kdo_verification_registry_reader_own_binding" in migration
+    assert "database_role_name = session_user::text" in migration
+    assert migration.count("workspace_id = (") == 4
+    assert "kdo_agent_registry_writer" not in migration
+    assert "GRANT INSERT" not in migration
+    assert "GRANT UPDATE" not in migration
+    assert "GRANT DELETE" not in migration
