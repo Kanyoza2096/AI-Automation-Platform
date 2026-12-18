@@ -967,9 +967,11 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     @router.get("/workload/jwks")
     async def workload_signing_jwks(request: Request):
         """Publish only the active Vault-backed Director signing public key."""
-        runtime = _runtime_for_request(request)
+        # JWKS discovery must not depend on Redis replay protection or the
+        # Agent Registry. It reads only the fixed public key derived by the
+        # restricted Vault signer provider; no private key bytes are returned.
         try:
-            public_key = runtime["token_issuer"].key_provider.verification_key(
+            public_key = VaultDirectorWorkloadKeyProvider().verification_key(
                 DIRECTOR_SIGNING_KEY_ID
             )
             public_raw = public_key.public_bytes(
