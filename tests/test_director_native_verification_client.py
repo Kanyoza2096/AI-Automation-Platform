@@ -94,7 +94,7 @@ async def test_request_verification_uses_narrow_scopes_dpop_and_idempotency():
     method, url, workspace, scopes = credentials.calls[0]
     assert method == "POST"
     assert workspace == "ws-1"
-    assert scopes == ("verification:read", "verification:request")
+    assert scopes == ("verification:request",)
     sent_method, sent_url, options = transport.calls[0]
     assert sent_method == "POST"
     assert options["headers"]["DPoP"] == "signed-request-proof"
