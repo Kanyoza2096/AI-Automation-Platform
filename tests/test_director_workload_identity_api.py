@@ -2623,8 +2623,12 @@ def test_workload_jwks_exposes_only_vault_backed_public_signing_key(monkeypatch)
     private_key = Ed25519PrivateKey.generate()
     public_key = private_key.public_key()
     provider = SimpleNamespace(verification_key=lambda kid: public_key)
-    runtime = {"token_issuer": SimpleNamespace(key_provider=provider)}
-    monkeypatch.setattr(module, "_runtime_for_request", lambda _request: runtime)
+    monkeypatch.setattr(module, "VaultDirectorWorkloadKeyProvider", lambda: provider)
+    monkeypatch.setattr(
+        module,
+        "_runtime_for_request",
+        lambda _request: (_ for _ in ()).throw(AssertionError("JWKS must not initialize Redis or registry")),
+    )
 
     app = FastAPI()
     module.install_director_workload_identity(app, redis_client=object())
