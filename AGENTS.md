@@ -210,8 +210,18 @@ Second increment adds the loop substrate that increment 1 lacked:
   every criterion (negative checks otherwise pass vacuously); missing
   `citation_count` fails `min_citations`.
 
+### Implemented (increment 4, same branch)
+
+- `services/director/orchestration/precedent.py` - brief-similarity precedent
+  retrieval (0.6 brief / 0.25 sector / 0.15 capability), trust-labelled
+  (trusted_precedent / cautionary / unverified_precedent) and rendered as a
+  bounded prompt block that states it is evidence, not instruction or
+  authorisation. Distinct from `cognition/memory.py`, which is keyed on
+  capability/sector and skips unverified outcomes.
+
 Test counts (verified by running each suite): 12 + 11 + 11 + 11 = 45 in
-increment 1, 13 + 13 + 11 = 37 in increment 2, 18 in increment 3, 100 total.
+increment 1, 13 + 13 + 11 = 37 in increment 2, 18 in increment 3, 16 in
+increment 4, 116 total.
 
 Still open, in dependency order: scored eval set, memory retrieval into prompts,
 single decision path, blackboard wiring into the worker runtime.

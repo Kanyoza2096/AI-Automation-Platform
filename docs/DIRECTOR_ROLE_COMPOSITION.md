@@ -584,6 +584,7 @@ no migrations, no runtime hot-path change, no authority change):
 | `services/director/orchestration/blackboard.py` | Append-only, versioned, mission-scoped artifact log for multi-round collaboration. | `tests/test_blackboard.py` (13) |
 | `services/director/orchestration/deadlines.py` | Route-aware deadline plan; reports an insufficient budget instead of truncating a timeout. | `tests/test_route_deadlines.py` (11) |
 | `services/director/output_eval.py` | Deterministic output-quality scoring and run-to-run regression comparison. | `tests/test_director_output_eval.py` (18) |
+| `services/director/orchestration/precedent.py` | Brief-similarity precedent retrieval with explicit trust labels and a bounded prompt block; never authorisation. | `tests/test_precedent_retrieval.py` (16) |
 
 Deliberately not done in this increment: wiring into the runtime hot path,
 persona pack loading, context-pack assembly, blackboard/dialogue, learning loop,
