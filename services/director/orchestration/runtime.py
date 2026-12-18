@@ -687,7 +687,7 @@ class MissionOrchestrationRuntime:
             }
             raw_evidence = item.get("evidence")
             if isinstance(raw_evidence, (list, tuple)):
-                for source in raw_evidence[:2]:
+                for source in raw_evidence[:8]:
                     if not isinstance(source, Mapping):
                         continue
                     ref = str(source.get("ref") or "").strip()

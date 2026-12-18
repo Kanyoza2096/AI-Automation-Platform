@@ -73,7 +73,11 @@ async def test_brand_drafting_accepts_a_completed_persisted_kb_dependency():
             "KB_CATEGORY: Customer Experience\\n"
             "KB_SOURCE_MATERIAL:\\nInternal source excerpt"
         ),
-        "evidence": [{"ref": "kdo-kb:entry-1", "title": "Customer onboarding"}],
+        "evidence": [
+            {"ref": "kdo-kb:entry-1", "title": "Customer onboarding"},
+            {"ref": "kdo-kb:entry-2", "title": "Onboarding checklist"},
+            {"ref": "kdo-kb:entry-3", "title": "Customer setup"},
+        ],
     }]
     gateway = ValidGateway()
     adapter = TextOnlyContentDraftingMissionAdapter(gateway=gateway)
@@ -98,6 +102,19 @@ async def test_brand_drafting_accepts_a_completed_persisted_kb_dependency():
     result = await adapter.invoke(context)
     assert result.status == "completed"
     assert result.source_metadata["draft_only"] is True
+    assert [item["ref"] for item in result.evidence] == [
+        "kdo-kb:entry-1",
+        "kdo-kb:entry-2",
+        "kdo-kb:entry-3",
+    ]
+    assert result.source_metadata["source_evidence_refs"] == [
+        "kdo-kb:entry-1",
+        "kdo-kb:entry-2",
+        "kdo-kb:entry-3",
+    ]
+    assert result.source_metadata["evidence_lineage"] == (
+        "inherited_from_completed_kb_dependency"
+    )
     assert gateway.calls == 1
 
 
