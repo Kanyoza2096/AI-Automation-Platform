@@ -38,7 +38,21 @@ REVIEWER_ENV_ALLOWLIST = frozenset({
 
 
 def _load_config() -> dict[str, str]:
-    raw = json.loads(SECRET_FILE.read_text(encoding="utf-8"))
+    if SECRET_FILE.stat().st_size > 65536:
+        raise ValueError("verifier_secret_file_too_large")
+
+    def reject_duplicate_members(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("verifier_secret_file_duplicate_key")
+            result[key] = value
+        return result
+
+    raw = json.loads(
+        SECRET_FILE.read_text(encoding="utf-8"),
+        object_pairs_hook=reject_duplicate_members,
+    )
     if not isinstance(raw, dict):
         raise ValueError("verifier_secret_file_must_be_object")
     allowed = set(REQUIRED_ENVIRONMENT) | {
@@ -71,13 +85,19 @@ def _child_environment(config: dict[str, str]) -> dict[str, str]:
     env["PORT"] = PORT
     env["KDO_VERIFICATION_BIND_HOST"] = "127.0.0.1"
     env["PYTHONUNBUFFERED"] = "1"
+    env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+    env["HOME"] = "/home/kdo-verifier"
+    env["PYTHONPATH"] = "/app"
     return env
 
 
 _child_pid: int | None = None
+_stop_requested = False
 
 
 def _forward_signal(signum: int, _frame: Any) -> None:
+    global _stop_requested
+    _stop_requested = True
     if _child_pid is not None:
         try:
             os.kill(_child_pid, signum)
@@ -93,17 +113,17 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _forward_signal)
     signal.signal(signal.SIGINT, _forward_signal)
 
-    while True:
+    while not _stop_requested:
         try:
             if not SECRET_FILE.is_file():
                 print("kdo_verification_disabled: dedicated secret file absent", flush=True)
-                time.sleep(30)
+                time.sleep(5)
                 continue
             config = _load_config()
             child_env = _child_environment(config)
         except (OSError, ValueError, json.JSONDecodeError, VerificationRuntimeConfigurationError):
             print("kdo_verification_disabled: secret file invalid or unreadable", flush=True)
-            time.sleep(30)
+            time.sleep(5)
             continue
 
         pid = os.fork()
@@ -123,6 +143,8 @@ def main() -> None:
         _child_pid = pid
         _, status = os.waitpid(pid, 0)
         _child_pid = None
+        if _stop_requested:
+            break
         if os.WIFEXITED(status):
             code = os.WEXITSTATUS(status)
         elif os.WIFSIGNALED(status):
