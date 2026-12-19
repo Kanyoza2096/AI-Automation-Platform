@@ -1,0 +1,26 @@
+{
+  "suite_id": "director-golden-v1",
+  "description": "Reference submissions scored against cases.json. These are the quality baseline: if a rubric check changes behaviour, one of these scores moves and CI fails.",
+  "submissions": [
+    {
+      "case_id": "faith-devotional",
+      "metadata": {"citation_count": 1},
+      "content": "# Grace Is Received, Not Earned\n\nGrace is not a wage. It is a gift, and the difference changes how we work.\n\nPaul tells the Ephesians that salvation comes by grace through faith, \"not by works, so that no one can boast\" (Ephesians 2:8-9). That order matters. We do not obey to become loved; we obey because we already are.\n\n## Sit With This\n\nWhere are you still trying to earn what has already been given to you? Name it. Then let it go, not because effort is worthless, but because it was never the price.\n\nGrace does not make us careless. It makes us free.\n"
+    },
+    {
+      "case_id": "commerce-reconciliation",
+      "metadata": {"citation_count": 3},
+      "content": "## Inventory Variance Review\n\nThe quarter closed with a net variance of 1,840 units across 12 SKU groups, concentrated in three lines.\n\n- SKU 4471 accounts for 62% of the total variance; the receiving log and the cycle count disagree by 1,140 units.\n- SKU 2288 shows a systematic 4% shortfall in every count, consistent with a unit-of-measure mismatch rather than loss.\n- SKU 9014 records a one-off adjustment from the vendor credit.\n\nThe remaining nine groups sit inside the 1% tolerance and need no action.\n\n## Recommended Action\n\nRecount SKU 4471 against the receiving log before the next close, and correct the unit of measure on SKU 2288.\n"
+    },
+    {
+      "case_id": "ops-incident-postmortem",
+      "metadata": {"citation_count": 2},
+      "content": "# Postmortem: Uncertain Worker Wave, Missing Publish Receipt\n\n## Timeline\n\nThe mission was admitted with two tasks. The worker wave dispatched and both agents returned without a definitive outcome. The publish handoff logged a missing receipt and stopped.\n\n## Root Cause\n\nTwo independent causes compounded. The route chain allowed 90 seconds plus a 30 second fallback inside a 75 second adapter budget, so the first attempt could never finish within the wave. Separately, no trusted canonical evidence source is connected, so verification could not resolve the tasks even when a model returned text.\n\n## What Changes\n\nThe wave now refuses to dispatch when the route chain exceeds the budget, and the blocked reason is recorded instead of inferred from a timeout.\n"
+    },
+    {
+      "case_id": "marketing-announcement",
+      "metadata": {},
+      "content": "## Scheduling Is Here\n\nYou can now schedule posts directly from the composer. Pick a date and time, review the queue, and edit anything before it goes out.\n\nScheduling is available on every plan today, and the queue shows what is pending, what has published, and what failed so nothing disappears silently.\n\nIf you would rather publish immediately, the button works exactly as before.\n\nOpen the composer and choose \"Schedule\" to try it.\n"
+    }
+  ]
+}

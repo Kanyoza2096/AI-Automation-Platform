@@ -24,6 +24,7 @@ from .contracts import (
     WorkforceReplanDecision,
     WorkforceValidation,
 )
+from .diagnostics import design_diagnostics
 from .inference import CapabilityInference
 from .lifecycle import AdaptiveWorkforceCoordinator
 from .synthesis import WorkforceLimits
@@ -53,6 +54,9 @@ class WorkforceDesignResult:
             "understanding": self.profile.to_operator_view(),
             "mission_id": self.profile.mission_id,
             "task_ids": list(self.task_ids),
+            "diagnostics": design_diagnostics(
+                profile=self.profile, design=self.design, validation=self.validation
+            ),
             "authority": "advisory_only",
             "execution_authority_granted": False,
             "execution_started": False,

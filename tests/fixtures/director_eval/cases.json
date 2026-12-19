@@ -1,0 +1,187 @@
+{
+  "suite_id": "director-golden-v1",
+  "description": "Reference rubric suite for Director deliverables. Scores are recorded in baseline.json; a change that moves any score fails CI.",
+  "cases": [
+    {
+      "case_id": "faith-devotional",
+      "brief": "Write a devotional post on grace for the Facebook gospel page.",
+      "threshold": 0.8,
+      "criteria": [
+        {
+          "criterion_id": "readable",
+          "check": "min_words",
+          "params": {
+            "words": 40
+          }
+        },
+        {
+          "criterion_id": "bounded",
+          "check": "max_words",
+          "params": {
+            "words": 250
+          }
+        },
+        {
+          "criterion_id": "structured",
+          "check": "min_headings",
+          "params": {
+            "count": 1
+          }
+        },
+        {
+          "criterion_id": "scriptural",
+          "check": "min_citations",
+          "params": {
+            "count": 1
+          },
+          "critical": true
+        },
+        {
+          "criterion_id": "no_hype",
+          "check": "contains_none",
+          "params": {
+            "phrases": [
+              "guaranteed",
+              "100%",
+              "prosperity gospel"
+            ]
+          },
+          "critical": true
+        },
+        {
+          "criterion_id": "no_stubs",
+          "check": "no_placeholders",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "case_id": "commerce-reconciliation",
+      "brief": "Reconcile the quarterly inventory variance for the warehouse and explain the largest discrepancies.",
+      "threshold": 0.8,
+      "criteria": [
+        {
+          "criterion_id": "substantive",
+          "check": "min_words",
+          "params": {
+            "words": 60
+          }
+        },
+        {
+          "criterion_id": "names_the_thing",
+          "check": "contains_all",
+          "params": {
+            "phrases": [
+              "variance",
+              "sku"
+            ]
+          }
+        },
+        {
+          "criterion_id": "evidence",
+          "check": "min_citations",
+          "params": {
+            "count": 2
+          },
+          "critical": true
+        },
+        {
+          "criterion_id": "no_hedging",
+          "check": "contains_none",
+          "params": {
+            "phrases": [
+              "i think",
+              "assume"
+            ]
+          }
+        },
+        {
+          "criterion_id": "no_stubs",
+          "check": "no_placeholders",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "case_id": "ops-incident-postmortem",
+      "brief": "Write the postmortem for the worker wave that produced uncertain outcomes and no publish receipt.",
+      "threshold": 0.8,
+      "criteria": [
+        {
+          "criterion_id": "substantive",
+          "check": "min_words",
+          "params": {
+            "words": 80
+          }
+        },
+        {
+          "criterion_id": "structured",
+          "check": "min_headings",
+          "params": {
+            "count": 2
+          }
+        },
+        {
+          "criterion_id": "covers_cause",
+          "check": "contains_all",
+          "params": {
+            "phrases": [
+              "timeline",
+              "root cause"
+            ]
+          }
+        },
+        {
+          "criterion_id": "evidence",
+          "check": "min_citations",
+          "params": {
+            "count": 1
+          },
+          "critical": true
+        },
+        {
+          "criterion_id": "no_stubs",
+          "check": "no_placeholders",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "case_id": "marketing-announcement",
+      "brief": "Announce the new scheduling feature to existing customers.",
+      "threshold": 0.75,
+      "criteria": [
+        {
+          "criterion_id": "readable",
+          "check": "min_words",
+          "params": {
+            "words": 50
+          }
+        },
+        {
+          "criterion_id": "bounded",
+          "check": "max_words",
+          "params": {
+            "words": 200
+          }
+        },
+        {
+          "criterion_id": "no_overclaim",
+          "check": "contains_none",
+          "params": {
+            "phrases": [
+              "guaranteed",
+              "revolutionary"
+            ]
+          },
+          "critical": true
+        },
+        {
+          "criterion_id": "no_stubs",
+          "check": "no_placeholders",
+          "critical": true
+        }
+      ]
+    }
+  ]
+}
