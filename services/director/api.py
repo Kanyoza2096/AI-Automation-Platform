@@ -566,6 +566,7 @@ def _require_director_publish_handoff_context(context: Any, identity: Any, workl
         raise HTTPException(403, "A verified Director publish-handoff grant is required")
     return principal_id[:128]
 
+
 def _scheduled_source_job_lookup_identity(
     source_job: Mapping[str, Any], workspace_id: str
 ) -> Dict[str, str]:
@@ -581,6 +582,7 @@ def _scheduled_source_job_lookup_identity(
         "brand_id": str(source_job["brand_id"]),
         "idempotency_key": str(source_job["automation_job_idempotency_key"]),
     }
+
 
 def _director_handoff_authorization_parameters(
     *,
