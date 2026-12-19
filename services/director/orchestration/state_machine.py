@@ -20,6 +20,11 @@ from ..evidence_verification import (
     VerificationRecord,
     verification_allows_completion,
 )
+from .publication_receipts import (
+    PUBLICATION_RECEIPT_EVENT,
+    merge_publication_receipts,
+    validate_publication_receipt,
+)
 from .store import MissionEventWrite, MissionRuntimeStore
 
 
@@ -340,7 +345,11 @@ class MissionStateMachine:
     ) -> MissionTransition:
         if current.status not in MISSION_STATUSES or current.phase not in MISSION_PHASES:
             raise MissionTransitionRejected("current_mission_state_invalid")
-        if current.status in TERMINAL_STATUSES:
+        # A publication receipt is an append-only observation about a governed
+        # side effect that happens after advisory finalization. It must be
+        # recordable on a terminal mission, but it may never change mission or
+        # task authority.
+        if current.status in TERMINAL_STATUSES and command.event_type != PUBLICATION_RECEIPT_EVENT:
             raise MissionTransitionRejected("mission_is_terminal")
         if not command.event_type or not command.idempotency_key or not command.correlation_id:
             raise MissionTransitionRejected("event_identity_required")
@@ -1649,6 +1658,26 @@ class MissionStateMachine:
             self._require_text(payload, "reason")
             next_status, next_phase = "needs_reconciliation", "recovery"
 
+        elif event_type == PUBLICATION_RECEIPT_EVENT:
+            if command.actor_type not in {"director", "system"}:
+                raise MissionTransitionRejected("publication_receipt_actor_invalid")
+            if command.task_id is not None:
+                raise MissionTransitionRejected("publication_receipt_task_scope_invalid")
+            receipt = validate_publication_receipt(
+                payload,
+                mission_id=current.mission_id,
+                workspace_id=current.workspace_id,
+            )
+            existing_receipts = state.get("publication_receipts")
+            if not isinstance(existing_receipts, list):
+                existing_receipts = []
+            state["publication_receipts"] = merge_publication_receipts(
+                existing_receipts, receipt
+            )
+            # A publication receipt is evidence about a side effect, not a
+            # mission transition and never a task execution or verification.
+            next_status, next_phase = current.status, current.phase
+
         else:
             raise MissionTransitionRejected(f"unsupported_mission_event:{event_type}")
 
@@ -1733,8 +1762,19 @@ class MissionStateMachine:
             "phase": next_phase,
             "state_snapshot": state,
         }
+        # A publication receipt is metadata-only and is appended after the
+        # state it observes, so its retry fingerprint must bind the receipt
+        # identity and payload rather than the now-changed surrounding state.
+        fingerprint_material = canonical
+        if event_type == PUBLICATION_RECEIPT_EVENT:
+            fingerprint_material = {
+                key: value for key, value in canonical.items()
+                if key not in {"state_snapshot", "expected_version"}
+            }
         fingerprint = hashlib.sha256(
-            json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+            json.dumps(
+                fingerprint_material, sort_keys=True, separators=(",", ":"), default=str
+            ).encode("utf-8")
         ).hexdigest()
 
         event = MissionEventWrite(

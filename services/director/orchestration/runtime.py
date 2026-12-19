@@ -38,6 +38,10 @@ from .mission_health import (
     MissionHealthAssessment,
     assess_mission_health as project_mission_health,
 )
+from .publication_receipts import (
+    PUBLICATION_RECEIPT_EVENT,
+    receipt_idempotency_key,
+)
 from .recovery import RecoveryAssessment, assess_execution_recovery
 from .state_machine import (
     MissionEventCommand,
@@ -3548,6 +3552,36 @@ class MissionOrchestrationRuntime:
                     )
                 )
             },
+        )
+
+    async def record_publication_receipt(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        receipt: Mapping[str, Any],
+        correlation_id: str,
+        director_id: str = "director",
+    ) -> MissionRuntimeSnapshot:
+        """Append one governed publication receipt without changing authority.
+
+        The receipt is validated by the state machine (exact contract, mission
+        and workspace binding) and never carries a task sync. Recording it is
+        idempotent per outbox identity and status.
+        """
+        outbox_id = str(receipt.get("outbox_id") or "").strip()
+        status = str(receipt.get("status") or "").strip().lower()
+        if not outbox_id or not status:
+            raise MissionTransitionRejected("publication_receipt_identity_required")
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        return await self._commit(
+            current,
+            event_type=PUBLICATION_RECEIPT_EVENT,
+            idempotency_key=receipt_idempotency_key(outbox_id, status),
+            actor_type="director",
+            actor_id=director_id,
+            correlation_id=correlation_id,
+            payload=dict(receipt),
         )
 
     async def _mission_event_history(
