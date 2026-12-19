@@ -195,15 +195,11 @@ async def test_adapter_returns_only_exact_brand_workspace_knowledge_material(mon
     assert result.summary.startswith("KB_TOPIC: Customer onboarding")
     assert calls["repository_client"] is client
     assert calls["selector"]["knowledge_base_only"] is True
-    assert isinstance(
-        calls["selector"]["knowledge_repo"],
-        adapter_module._ApprovedPromotedKnowledgeRepository,
-    )
     assert calls["selector"]["knowledge_repo"].find_by_brand(
         "brand-a", "workspace-a"
     ) == [entry]
     assert calls["knowledge_base"]["brand_id"] == "brand-a"
-    assert result.source_metadata["approved_promoted_evidence_required"] is True
+    assert result.source_metadata["knowledge_base_review_or_promotion_required"] is False
     assert result.source_metadata["eligible_entry_count"] == 1
     assert calls["knowledge_base"]["workspace_id"] == "workspace-a"
     assert calls["search"][0] == "Customer onboarding"
@@ -212,71 +208,6 @@ async def test_adapter_returns_only_exact_brand_workspace_knowledge_material(mon
         "workspace_id": "workspace-a",
     }
 
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "case_status,include_promotion,include_revocation",
-    [
-        ("quarantined", True, False),
-        ("approved", False, False),
-        ("approved", True, True),
-    ],
-)
-async def test_adapter_rejects_quarantined_unpromoted_or_revoked_knowledge(
-    monkeypatch, case_status, include_promotion, include_revocation
-):
-    client = _Supabase(
-        case_status=case_status,
-        include_promotion=include_promotion,
-        include_revocation=include_revocation,
-    )
-    entry = SimpleNamespace(
-        id="kb-entry-1",
-        brand_id="brand-a",
-        workspace_id="workspace-a",
-        title="Customer onboarding",
-        content="Our onboarding process helps customers complete setup confidently.",
-        metadata={
-            "title": "Customer onboarding",
-            "verified": True,
-            "evidence_review_case_id": "case-1",
-            "evidence_content_sha256": "b74f212e36a1852eef2d3a0b2a6d43ddba647c3893aa7814c2cd36b22126bb67",
-            "source_id": "source-1",
-            "source_url": "https://example.com/manual",
-        },
-    )
-    calls = {}
-
-    class FakeRepository:
-        def __init__(self, supabase_client):
-            calls["repository_client"] = supabase_client
-
-        def find_by_brand(self, brand_id, workspace_id):
-            return [entry]
-
-    class FakeSelector:
-        def __init__(self, **kwargs):
-            calls["selector"] = kwargs
-
-    monkeypatch.setattr(adapter_module, "KnowledgeRepository", FakeRepository)
-    monkeypatch.setattr(adapter_module, "TopicSelector", FakeSelector)
-
-    context = MissionTaskContext(
-        task_id="task-kb",
-        mission_id="mission-a",
-        workspace_id="workspace-a",
-        capability="knowledge.retrieve_brand_material",
-        objective="Retrieve approved brand knowledge for this content mission.",
-        inputs={"brand_id": "brand-a"},
-        correlation_id="corr-kb-untrusted",
-    )
-    result = await BrandKnowledgeBaseMissionAdapter(client).invoke(context)
-
-    assert result.status == "unavailable"
-    assert "No approved and promoted" in result.summary
-    assert result.source_metadata["eligible_entry_count"] == 0
-    assert result.source_metadata["approved_promoted_evidence_required"] is True
-    assert "selector" not in calls
 
 
 def test_runtime_uses_selected_kb_topic_as_drafting_topic():

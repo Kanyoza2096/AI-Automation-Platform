@@ -331,16 +331,18 @@ A separate human-workspace-admin endpoint, `POST /api/v1/admin/knowledge/lightwe
 This is an operational record of deterministic integrity/provenance checks only. It does **not** set `metadata.verified`, approve an entry, create a review case, promote evidence, or authorize publishing. A successful write count must not be represented as a verified-entry count. The read-only `/lightweight-review` endpoint remains available separately.
 
 
-## Director content-mission retrieval gate
+## Director content-mission retrieval
 
-Director brand-content missions use the workspace- and brand-scoped Knowledge Base only. A knowledge row is eligible to provide a topic or draft material only when all of the following are true:
+Director brand-content missions select topics and retrieve material from the
+existing workspace- and brand-scoped Knowledge Base. Existing entries remain
+eligible regardless of evidence-review status, quarantine labels, verification
+metadata, or promotion state. No review-case or promotion-ledger lookup is a
+prerequisite for retrieval. Existing explicit retrieval exclusions, exact
+workspace/brand isolation, and configured brand-theme allowlists still apply.
+New Nature's Scripture workflow retains its separate exact-passage and corpus
+validation contract.
 
-- Its exact current content hash matches an `approved` evidence-review case for the same workspace and brand.
-- The review has a recorded reviewer identity and timestamp, a non-placeholder source ID, and an allowlisted trust class.
-- The entry's verified metadata binds the exact review-case ID, content hash, source ID, and HTTPS source URL.
-- The append-only promotion ledger contains a matching `promoted` event for that same case, entry, workspace, brand, content hash, source ID, and URL.
-- No matching `revoked` promotion event exists.
-
-A missing, unavailable, incomplete, or over-limit review/promotion lookup is a hold, not permission to use the unfiltered Knowledge Base index. Pending, quarantined, rejected, superseded, stale, unpromoted, or revoked knowledge cannot supply content-mission topics or factual support. There is no internet-research fallback.
-
-This gate does not approve or promote knowledge, create review evidence, verify a draft, or grant publishing authority. New Nature's Scripture workflow retains its separate passage/source validation contract. Native Verification and independent content-review integration remain separate requirements; System Testing evidence is not a substitute.
+Knowledge Base eligibility is not publishing authority. Retrieved material is
+internal context, not independently verified evidence; downstream factual
+claim review and the existing publishing authorization controls remain
+separate. No internet-research fallback is permitted.
