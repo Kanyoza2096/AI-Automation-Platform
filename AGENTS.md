@@ -255,8 +255,18 @@ Two authority questions are now decided and enforced.
   dispatch boundary in `worker_loop`, before any durable claim, and records
   advisory agents and capability limitations in the wave summary.
 
-Test counts: 45 + 37 + 18 + 16 + 14 + 5 + 17 + 18 = 170 for the new modules;
-1475 director tests pass in total.
+### Implemented (increment 8, same branch)
+
+- `services/director/workforce/diagnostics.py` - a derived `diagnostics` block on
+  every `design` and `preview` response: blocked flag, blocking reason codes,
+  role/gap counts, inference provider/model/used, and a cause plus next action
+  per reason code. It cannot add roles, clear gaps or change `validation.allowed`.
+- Root cause it makes visible: a task only gets `capability` on `task.assigned`,
+  which happens after design, so a fresh mission designs empty without bounded
+  model inference. The flag is the difference between adaptive and empty.
+
+Test counts: 45 + 37 + 18 + 16 + 14 + 5 + 17 + 18 + 10 = 180 for the new
+modules; 1485 director tests pass in total.
 
 Still open, in dependency order: scored eval set, memory retrieval into prompts,
 single decision path, blackboard wiring into the worker runtime.

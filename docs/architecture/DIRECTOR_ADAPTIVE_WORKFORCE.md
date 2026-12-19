@@ -289,3 +289,31 @@ python -m pytest \
 - Stop calling the new routes.
 - No schema migration, backfill or data deletion is required.
 - Existing swarm, mission health, admission, policy and publishing paths are untouched.
+
+## 10. Design diagnostics
+
+`services/director/workforce/diagnostics.py` explains an empty or partial
+design. Every `design` and `preview` response carries a `diagnostics` block:
+status, `blocked`, `blocked_reason`, blocking reason codes, role and gap counts,
+the inference provider/model/used triple, and a cause plus next action per
+reason code.
+
+It is derived, never authoritative. It cannot add a role, clear a gap or change
+`validation.allowed`; `execution_authority_granted` stays `False`.
+
+Why it exists: the envelope already carried the cause in `reason_codes`, but
+operators see a panel, not a payload. An empty design read as "not working" with
+no explanation, and the reason codes were nested two levels down.
+
+### Why a fresh mission always designs empty without inference
+
+A task only receives a `capability` when it is assigned
+(`state_machine.py`, `task.assigned`). Design runs before assignment. So for a
+newly admitted mission the deterministic designer has no capability metadata to
+read: it returns zero requirements, zero roles and zero gaps, with
+`task_capability_metadata_incomplete` and
+`mission_capability_requirements_unresolved`. Bounded model inference is the
+only path that can design a workforce before assignment, which is why the
+activation flag in section 9 is the difference between an adaptive workforce and
+an empty one.
+
