@@ -7,7 +7,6 @@ source excerpts for dependent drafting specialists.
 from __future__ import annotations
 
 import asyncio
-import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -21,8 +20,6 @@ from repositories.knowledge_repository import KnowledgeRepository
 from services.knowledge_base import KnowledgeBase
 
 from .contracts import EngineContribution, MissionTaskContext
-
-logger = logging.getLogger(__name__)
 
 
 def _entry_matches_allowed_themes(entry: Any, allowed_themes: set[str] | None) -> bool:
