@@ -40,12 +40,17 @@ class _Query:
     def __init__(self, rows):
         self.rows = rows
         self.filters = {}
+        self.in_filters = {}
 
     def select(self, *_args, **_kwargs):
         return self
 
     def eq(self, key, value):
         self.filters[key] = value
+        return self
+
+    def in_(self, key, values):
+        self.in_filters[key] = set(values)
         return self
 
     def limit(self, *_args, **_kwargs):
@@ -55,12 +60,16 @@ class _Query:
         rows = [
             row for row in self.rows
             if all(row.get(key) == value for key, value in self.filters.items())
+            and all(row.get(key) in values for key, values in self.in_filters.items())
         ]
         return SimpleNamespace(data=rows)
 
 
 class _Supabase:
-    def __init__(self):
+    def __init__(
+        self, *, case_status="approved", include_promotion=True,
+        include_revocation=False,
+    ):
         self.brand_query = _Query([{
             "id": "brand-a",
             "workspace_id": "workspace-a",
@@ -68,10 +77,52 @@ class _Supabase:
             "slug": "brand-a",
             "style_category": "professional",
         }])
+        self.case_query = _Query([{
+            "id": "case-1",
+            "knowledge_entry_id": "kb-entry-1",
+            "workspace_id": "workspace-a",
+            "brand_id": "brand-a",
+            "source_id": "source-1",
+            "source_url": "https://example.com/manual",
+            "trust_class": "official_documentation",
+            "content_sha256": "b74f212e36a1852eef2d3a0b2a6d43ddba647c3893aa7814c2cd36b22126bb67",
+            "review_status": case_status,
+            "reviewed_by": "human-reviewer-1",
+            "reviewed_at": "2026-12-01T10:00:00+00:00",
+        }])
+        promotion_events = []
+        if include_promotion:
+            promotion_events.append({
+                "case_id": "case-1",
+                "knowledge_entry_id": "kb-entry-1",
+                "workspace_id": "workspace-a",
+                "brand_id": "brand-a",
+                "event_type": "promoted",
+                "content_sha256": "b74f212e36a1852eef2d3a0b2a6d43ddba647c3893aa7814c2cd36b22126bb67",
+                "source_id": "source-1",
+                "source_url": "https://example.com/manual",
+            })
+        if include_revocation:
+            promotion_events.append({
+                "case_id": "case-1",
+                "knowledge_entry_id": "kb-entry-1",
+                "workspace_id": "workspace-a",
+                "brand_id": "brand-a",
+                "event_type": "revoked",
+                "content_sha256": "b74f212e36a1852eef2d3a0b2a6d43ddba647c3893aa7814c2cd36b22126bb67",
+                "source_id": "source-1",
+                "source_url": "https://example.com/manual",
+            })
+        self.promotion_query = _Query(promotion_events)
 
     def table(self, name):
-        assert name == "brands"
-        return self.brand_query
+        if name == "brands":
+            return self.brand_query
+        if name == "knowledge_evidence_review_cases":
+            return self.case_query
+        if name == "knowledge_evidence_promotion_events":
+            return self.promotion_query
+        raise AssertionError(f"Unexpected table: {name}")
 
 
 @pytest.mark.asyncio
@@ -83,13 +134,25 @@ async def test_adapter_returns_only_exact_brand_workspace_knowledge_material(mon
         workspace_id="workspace-a",
         title="Customer onboarding",
         content="Our onboarding process helps customers complete setup confidently.",
-        metadata={"title": "Customer onboarding"},
+        metadata={
+            "title": "Customer onboarding",
+            "verified": True,
+            "evidence_review_case_id": "case-1",
+            "evidence_content_sha256": "b74f212e36a1852eef2d3a0b2a6d43ddba647c3893aa7814c2cd36b22126bb67",
+            "source_id": "source-1",
+            "source_url": "https://example.com/manual",
+        },
     )
     calls = {}
 
     class FakeRepository:
         def __init__(self, supabase_client):
             calls["repository_client"] = supabase_client
+
+        def find_by_brand(self, requested_brand_id, requested_workspace_id):
+            assert requested_brand_id == "brand-a"
+            assert requested_workspace_id == "workspace-a"
+            return [entry]
 
     class FakeSelector:
         def __init__(self, **kwargs):
@@ -132,13 +195,86 @@ async def test_adapter_returns_only_exact_brand_workspace_knowledge_material(mon
     assert result.summary.startswith("KB_TOPIC: Customer onboarding")
     assert calls["repository_client"] is client
     assert calls["selector"]["knowledge_base_only"] is True
+    assert isinstance(
+        calls["selector"]["knowledge_repo"],
+        adapter_module._ApprovedPromotedKnowledgeRepository,
+    )
+    assert calls["selector"]["knowledge_repo"].find_by_brand("brand-a", "workspace-a") == [entry]
     assert calls["knowledge_base"]["brand_id"] == "brand-a"
+    assert result.source_metadata["approved_promoted_evidence_required"] is True
+    assert result.source_metadata["eligible_entry_count"] == 1
     assert calls["knowledge_base"]["workspace_id"] == "workspace-a"
     assert calls["search"][0] == "Customer onboarding"
     assert client.brand_query.filters == {
         "id": "brand-a",
         "workspace_id": "workspace-a",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case_status,include_promotion,include_revocation",
+    [
+        ("quarantined", True, False),
+        ("approved", False, False),
+        ("approved", True, True),
+    ],
+)
+async def test_adapter_rejects_quarantined_unpromoted_or_revoked_knowledge(
+    monkeypatch, case_status, include_promotion, include_revocation
+):
+    client = _Supabase(
+        case_status=case_status,
+        include_promotion=include_promotion,
+        include_revocation=include_revocation,
+    )
+    entry = SimpleNamespace(
+        id="kb-entry-1",
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        title="Customer onboarding",
+        content="Our onboarding process helps customers complete setup confidently.",
+        metadata={
+            "title": "Customer onboarding",
+            "verified": True,
+            "evidence_review_case_id": "case-1",
+            "evidence_content_sha256": "b74f212e36a1852eef2d3a0b2a6d43ddba647c3893aa7814c2cd36b22126bb67",
+            "source_id": "source-1",
+            "source_url": "https://example.com/manual",
+        },
+    )
+    calls = {}
+
+    class FakeRepository:
+        def __init__(self, supabase_client):
+            calls["repository_client"] = supabase_client
+
+        def find_by_brand(self, brand_id, workspace_id):
+            return [entry]
+
+    class FakeSelector:
+        def __init__(self, **kwargs):
+            calls["selector"] = kwargs
+
+    monkeypatch.setattr(adapter_module, "KnowledgeRepository", FakeRepository)
+    monkeypatch.setattr(adapter_module, "TopicSelector", FakeSelector)
+
+    context = MissionTaskContext(
+        task_id="task-kb",
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        capability="knowledge.retrieve_brand_material",
+        objective="Retrieve approved brand knowledge for this content mission.",
+        inputs={"brand_id": "brand-a"},
+        correlation_id="corr-kb-untrusted",
+    )
+    result = await BrandKnowledgeBaseMissionAdapter(client).invoke(context)
+
+    assert result.status == "unavailable"
+    assert "No approved and promoted" in result.summary
+    assert result.source_metadata["eligible_entry_count"] == 0
+    assert result.source_metadata["approved_promoted_evidence_required"] is True
+    assert "selector" not in calls
 
 
 def test_runtime_uses_selected_kb_topic_as_drafting_topic():
