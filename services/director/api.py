@@ -83,6 +83,10 @@ from .orchestration.mission_control_projection import (
     summarize_recovery_history,
     summarize_task_graph,
 )
+from .orchestration.publication_receipts import (
+    build_publication_receipt,
+    summarize_publication_receipts,
+)
 from .orchestration.recovery_summary import summarize_recovery
 from .orchestration.swarm_summary import summarize_swarm
 from .observation_bridge import read_meta_health_evidence, reconcile_supervisor_evidence
@@ -613,6 +617,50 @@ def _director_handoff_authorization_parameters(
         image_bytes=None,
         dry_run=False,
         container=None,
+    )
+
+
+def _publication_projection(
+    state: Mapping[str, Any] | None,
+    *,
+    workspace_id: str,
+    task_statuses: Mapping[str, Any] | None = None,
+) -> Dict[str, Any]:
+    """Reconcile recorded publication receipts with the durable outbox.
+
+    Read-only. A live outbox status wins over the recorded admission status.
+    A missing outbox row never turns a recorded terminal claim into proof.
+    """
+    state = state if isinstance(state, Mapping) else {}
+    receipts = state.get("publication_receipts")
+    outbox_states: Dict[str, Dict[str, Any]] = {}
+    if isinstance(receipts, list):
+        try:
+            from core.publish_outbox import publish_outbox
+
+            for receipt in receipts:
+                if not isinstance(receipt, Mapping):
+                    continue
+                outbox_id = str(receipt.get("outbox_id") or "").strip()
+                if not outbox_id or outbox_id in outbox_states:
+                    continue
+                try:
+                    item = publish_outbox.get(outbox_id, workspace_id)
+                except Exception:
+                    item = None
+                if item is not None:
+                    outbox_states[outbox_id] = {
+                        "status": getattr(item, "status", None),
+                        "platform_post_reference_present": bool(
+                            getattr(item, "platform_post_id", None)
+                        ),
+                    }
+        except Exception:
+            outbox_states = {}
+    return summarize_publication_receipts(
+        receipts,
+        outbox_states=outbox_states,
+        task_statuses=task_statuses,
     )
 
 
@@ -1991,11 +2039,62 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(503, "Canonical publish handoff could not be queued") from exc
         if not isinstance(result, Mapping) or result.get("ok") is not True or result.get("queued") is not True:
             raise HTTPException(503, "Canonical publish outbox did not confirm a durable queue receipt")
+        # Link the durable outbox admission to the mission journal so a later
+        # publication is attributable. The outbox is still the authority; this
+        # record grants nothing and never marks a task executed or verified.
+        publication_receipt_recorded = False
+        try:
+            # Use the outbox row's creation time so a retried handoff rebuilds
+            # the exact same receipt instead of a fresh, non-idempotent one.
+            observed_at = None
+            try:
+                outbox_item = publish_outbox.get(
+                    str(result.get("outbox_id") or ""), workspace_id
+                )
+                if outbox_item is not None and getattr(outbox_item, "created_at", None):
+                    observed_at = outbox_item.created_at.isoformat()
+            except Exception:
+                observed_at = None
+            publication_receipt = build_publication_receipt(
+                outbox_id=result.get("outbox_id"),
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                workspace_plan_id=workspace_plan_id,
+                plan_fingerprint=recorded_fingerprint,
+                trigger_source=trigger_source,
+                platform=platform,
+                draft_task_id=canonical_task_id,
+                knowledge_task_id=knowledge_sources[0]["task_id"],
+                status="queued",
+                observed_at=observed_at,
+                automation_job_id=automation_job_id,
+                correlation_id=str(plan.get("correlation_id") or mission_id),
+            )
+            await runtime.record_publication_receipt(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                receipt=publication_receipt,
+                correlation_id=str(plan.get("correlation_id") or mission_id),
+            )
+            publication_receipt_recorded = True
+        except Exception as exc:
+            # The publish is already durably queued. A receipt-journal failure
+            # must not turn a real queue admission into a client-visible error
+            # that could trigger a duplicate handoff; it is reported instead.
+            log.error(
+                "Director publication receipt could not be recorded "
+                "mission_id=%s outbox_id=%s error_type=%s",
+                mission_id,
+                str(result.get("outbox_id") or "")[:80],
+                type(exc).__name__,
+            )
         return {
             "status": "queued_for_publication", "workspace_id": workspace_id,
             "mission_id": mission_id, "brand_id": brand_id, "platform": platform,
             "trigger_source": trigger_source, "decision_id": result.get("decision_id"),
             "outbox_id": result.get("outbox_id"), "idempotency_key": idempotency_key,
+            "publication_receipt_recorded": publication_receipt_recorded,
+            "canonical_task_state_changed": False,
             "human_approval_required": False, "mission_execution_authority_changed": False,
             "provider_publication_confirmed": False,
         }
@@ -2306,6 +2405,8 @@ def create_app(director: Director, *, redis_client=None):
                         source_job_reconciliation = "source_job_status_" + job_status.lower()
                     else:
                         source_job_reconciliation = "source_job_status_unknown"
+            mission_state = mission.get("state_snapshot")
+            mission_state = mission_state if isinstance(mission_state, Mapping) else {}
             return {
                 "workspace_id": workspace_id,
                 "mission_id": mission_id,
@@ -2316,6 +2417,11 @@ def create_app(director: Director, *, redis_client=None):
                     "updated_at": mission.get("updated_at"),
                 },
                 "task_execution": task_execution,
+                "publication": _publication_projection(
+                    mission_state,
+                    workspace_id=workspace_id,
+                    task_statuses=mission_state.get("task_status"),
+                ),
                 "source_job_state": source_job_state,
                 "source_job_reconciliation": source_job_reconciliation,
                 "record_state": "workspace_plan_recorded",
@@ -2849,6 +2955,11 @@ def create_app(director: Director, *, redis_client=None):
                 "mission_phase": snapshot.phase,
                 "objective": objective,
                 "task_graph": summarize_task_graph(snapshot, graph),
+                "publication": _publication_projection(
+                    state,
+                    workspace_id=workspace_id,
+                    task_statuses=state.get("task_status"),
+                ),
                 "task_assignments": state.get("task_assignments", {}),
                 "engine_progress": state.get("engine_progress", {}),
                 "task_reconciliations": state.get("task_reconciliations", {}),
