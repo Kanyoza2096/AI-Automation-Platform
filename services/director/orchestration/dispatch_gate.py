@@ -13,7 +13,11 @@ The policy it encodes:
 * a reviewer veto never blocks dispatch. Internal analysis and preparation
   continue; the veto travels in ``publish_blockers`` to the publication gate,
   where it belongs;
-* only conditions that make the wave itself impossible block it.
+* only conditions that make the wave itself impossible block it;
+* an agent whose declared route requirement cannot fit its effective execution
+  budget blocks the wave. Granting less than the adapter declared it needs
+  truncates the adapter mid-attempt and turns a bounded failure into
+  ``outcome_unknown`` (the 2026-12-17 incident class).
 """
 from __future__ import annotations
 
@@ -29,9 +33,20 @@ REASON_TIMEOUT_INVALID = "wave_timeout_invalid"
 REASON_TIMEOUT_EXCEEDS_MAX = "wave_timeout_exceeds_max_run_seconds"
 REASON_DUPLICATE_AGENT = "wave_agent_duplicate"
 REASON_AGENT_ID_REQUIRED = "wave_agent_id_required"
+REASON_ROUTE_BUDGET_INSUFFICIENT = "wave_route_budget_insufficient"
+REASON_ROUTE_BUDGET_INVALID = "wave_route_budget_invalid"
 
 LIMITATION_NO_CAPABILITY = "no_backing_capability"
 PUBLISH_BLOCKER_VETO = "reviewer_veto_unresolved"
+
+
+def _positive_finite(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(float(value))
+        and float(value) > 0
+    )
 
 
 @dataclass(frozen=True)
@@ -39,6 +54,8 @@ class WaveAgent:
     agent_id: str
     capability: str = ""
     advisory_only: bool = False
+    required_seconds: float | None = None
+    budget_seconds: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "agent_id", str(self.agent_id or "").strip())
@@ -57,6 +74,7 @@ class DispatchGateDecision:
     advisory_agent_ids: tuple[str, ...] = ()
     capability_limitations: tuple[tuple[str, str], ...] = ()
     publish_blockers: tuple[str, ...] = ()
+    route_limited_agent_ids: tuple[str, ...] = ()
     schema_version: str = DISPATCH_GATE_SCHEMA
 
     @property
@@ -74,6 +92,7 @@ class DispatchGateDecision:
                 for agent_id, limitation in self.capability_limitations
             ],
             "publish_blockers": list(self.publish_blockers),
+            "route_limited_agent_ids": list(self.route_limited_agent_ids),
             "publish_permitted": self.publish_permitted,
             "authority": "advisory_only",
         }
@@ -107,6 +126,8 @@ def evaluate_dispatch_gate(
         reasons.append(REASON_TIMEOUT_EXCEEDS_MAX)
 
     seen: set[str] = set()
+    route_limited: list[str] = []
+    wave_timeout_valid = _positive_finite(timeout_seconds)
     for agent in agents:
         if not agent.agent_id:
             reasons.append(REASON_AGENT_ID_REQUIRED)
@@ -121,6 +142,20 @@ def evaluate_dispatch_gate(
             advisory_ids.append(agent.agent_id)
             if not agent.capability:
                 limitations.append((agent.agent_id, LIMITATION_NO_CAPABILITY))
+        if agent.required_seconds is None:
+            continue
+        effective_budget = (
+            agent.budget_seconds if agent.budget_seconds is not None else timeout_seconds
+        )
+        if agent.budget_seconds is None and not wave_timeout_valid:
+            # The invalid wave timeout is already reported; do not double-count.
+            continue
+        if not _positive_finite(agent.required_seconds) or not _positive_finite(effective_budget):
+            reasons.append(REASON_ROUTE_BUDGET_INVALID)
+            route_limited.append(agent.agent_id)
+        elif float(agent.required_seconds) > float(effective_budget) + 1e-9:
+            reasons.append(REASON_ROUTE_BUDGET_INSUFFICIENT)
+            route_limited.append(agent.agent_id)
 
     publish_blockers: list[str] = []
     if any(str(veto).strip() for veto in unresolved_veto_ids or ()):
@@ -135,4 +170,5 @@ def evaluate_dispatch_gate(
         advisory_agent_ids=tuple(sorted(advisory_ids)),
         capability_limitations=tuple(sorted(limitations)),
         publish_blockers=tuple(sorted(set(publish_blockers))),
+        route_limited_agent_ids=tuple(sorted(set(route_limited))),
     )
