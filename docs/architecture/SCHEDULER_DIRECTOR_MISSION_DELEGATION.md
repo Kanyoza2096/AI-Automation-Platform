@@ -193,3 +193,12 @@ The text-only `content_drafting` / `content.draft_text` adapter may consume up t
 This is a data-readiness rule for the text-only draft adapter, not canonical task completion. It does not change either task's `planned` / `approval_required` status, approve a task, verify a task, or authorize an external action. All other capabilities retain the strict canonical prerequisite rule: dependencies must be `completed` or `verified`. Failed, blocked, cancelled, incomplete, unregistered, cross-workspace, or cross-mission dependencies remain held.
 
 The bounded advisory summaries and provenance references are persisted with the draft contribution's request fingerprint so retries replay the same context without re-invoking specialists. They are explicitly labeled as advisory summaries, not raw source documents or independent verification. The draft must remain cautious where source text is unavailable.
+
+
+## Shared Director pipeline across brands
+
+All brands use the same Director orchestration pipeline, adapter registry, and bounded Swarm Runtime. A brand does not receive a separate Director instance, brand-specific orchestration implementation, or duplicate pipeline configuration. The selected `workspace_id` and `brand_id` are request context passed through the shared pipeline; the registered Knowledge Base adapter resolves the brand only inside that workspace and retrieves only that brand's eligible entries.
+
+Brand-specific configuration remains data, not a separate pipeline: editorial identity, tone, audience, topic/theme allowlists, Knowledge Base contents, schedule, and publishing destination remain scoped to the brand. The shared pipeline applies the same governance and authorization boundaries to every brand. Workspace and brand scoping must be enforced at each retrieval and handoff boundary; no adapter may fall back to another brand's material.
+
+Knowledge Base entry eligibility is independent of evidence-review or promotion state, as documented above. This does not grant publishing authority. The cross-brand regression diagnostic reuses one adapter instance for multiple brand contexts and verifies that each result contains only its own brand's source evidence. It is test-only/read-only: it does not create mission records, dispatch workers, alter Knowledge Base rows, or publish content.

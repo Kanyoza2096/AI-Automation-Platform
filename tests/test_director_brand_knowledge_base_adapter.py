@@ -368,3 +368,124 @@ def test_knowledge_base_only_selector_applies_exact_brand_theme_allowlist(monkey
     assert selector.topics_for("System Design") == [
         "Cache invalidation and stale data"
     ]
+
+
+@pytest.mark.asyncio
+async def test_one_shared_adapter_serves_multiple_brands_without_cross_brand_leakage(monkeypatch):
+    """The production registry reuses one adapter; only scoped context changes."""
+    brands = {
+        ("workspace-a", "brand-a"): {
+            "id": "brand-a", "workspace_id": "workspace-a",
+            "name": "Brand A", "slug": "brand-a", "style_category": "professional",
+        },
+        ("workspace-a", "brand-b"): {
+            "id": "brand-b", "workspace_id": "workspace-a",
+            "name": "Brand B", "slug": "brand-b", "style_category": "professional",
+        },
+    }
+    entries = {
+        "brand-a": SimpleNamespace(
+            id="kb-a", brand_id="brand-a", workspace_id="workspace-a",
+            title="Brand A topic", content="Private source material for Brand A.",
+            metadata={"title": "Brand A topic"},
+        ),
+        "brand-b": SimpleNamespace(
+            id="kb-b", brand_id="brand-b", workspace_id="workspace-a",
+            title="Brand B topic", content="Private source material for Brand B.",
+            metadata={"title": "Brand B topic"},
+        ),
+    }
+    queried_tables = []
+
+    class BrandQuery:
+        def __init__(self):
+            self.filters = {}
+
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def eq(self, key, value):
+            self.filters[key] = value
+            return self
+
+        def limit(self, *_args, **_kwargs):
+            return self
+
+        def execute(self):
+            row = brands.get((
+                self.filters.get("workspace_id"), self.filters.get("id")
+            ))
+            return SimpleNamespace(data=[row] if row else [])
+
+    class ReadOnlyClient:
+        def table(self, name):
+            queried_tables.append(name)
+            assert name == "brands", "diagnostic must not query review/promotion ledgers"
+            return BrandQuery()
+
+    class FakeRepository:
+        def __init__(self, supabase_client):
+            assert supabase_client is client
+
+        def find_by_brand(self, brand_id, workspace_id):
+            assert workspace_id == "workspace-a"
+            return [entries[brand_id]]
+
+    class FakeSelector:
+        def __init__(self, *, brand, **_kwargs):
+            self.brand = brand
+
+        def pick(self):
+            return f"{self.brand.name} topic", "General"
+
+    class FakeKnowledgeBase:
+        def __init__(self, *, brand_id, workspace_id, repository):
+            assert workspace_id == "workspace-a"
+            self.entry = entries[brand_id]
+
+        async def initialize(self):
+            return None
+
+        async def search(self, _query, **_kwargs):
+            return [(self.entry, 0.95)]
+
+    client = ReadOnlyClient()
+    monkeypatch.setattr(adapter_module, "KnowledgeRepository", FakeRepository)
+    monkeypatch.setattr(adapter_module, "TopicSelector", FakeSelector)
+    monkeypatch.setattr(adapter_module, "KnowledgeBase", FakeKnowledgeBase)
+    monkeypatch.setattr(adapter_module, "_knowledge_themes_for_brand", lambda _brand: None)
+    monkeypatch.setattr(adapter_module, "_is_new_nature_brand", lambda _brand: False)
+
+    # Deliberately instantiate once, as build_default_adapter_registry does.
+    shared_adapter = BrandKnowledgeBaseMissionAdapter(client)
+    results = []
+    for brand_id in ("brand-a", "brand-b"):
+        context = MissionTaskContext(
+            task_id=f"task-{brand_id}",
+            mission_id=f"mission-{brand_id}",
+            workspace_id="workspace-a",
+            capability="knowledge.retrieve_brand_material",
+            objective="Read this brand's own Knowledge Base material.",
+            inputs={"brand_id": brand_id},
+            correlation_id=f"corr-{brand_id}",
+        )
+        results.append(await shared_adapter.invoke(context))
+
+    assert [result.status for result in results] == ["completed", "completed"]
+    assert [result.source_metadata["brand_id"] for result in results] == [
+        "brand-a", "brand-b"
+    ]
+    assert [result.evidence[0]["ref"] for result in results] == [
+        "kdo-kb:kb-a", "kdo-kb:kb-b"
+    ]
+    assert "Private source material for Brand A." in results[0].summary
+    assert "Private source material for Brand B." not in results[0].summary
+    assert "Private source material for Brand B." in results[1].summary
+    assert "Private source material for Brand A." not in results[1].summary
+    assert all(result.authority == "none" for result in results)
+    assert all(result.side_effect_class == "read_only" for result in results)
+    assert all(
+        result.source_metadata["knowledge_base_review_or_promotion_required"] is False
+        for result in results
+    )
+    assert queried_tables == ["brands", "brands"]
