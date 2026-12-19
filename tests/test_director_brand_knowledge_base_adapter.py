@@ -199,7 +199,9 @@ async def test_adapter_returns_only_exact_brand_workspace_knowledge_material(mon
         calls["selector"]["knowledge_repo"],
         adapter_module._ApprovedPromotedKnowledgeRepository,
     )
-    assert calls["selector"]["knowledge_repo"].find_by_brand("brand-a", "workspace-a") == [entry]
+    assert calls["selector"]["knowledge_repo"].find_by_brand(
+        "brand-a", "workspace-a"
+    ) == [entry]
     assert calls["knowledge_base"]["brand_id"] == "brand-a"
     assert result.source_metadata["approved_promoted_evidence_required"] is True
     assert result.source_metadata["eligible_entry_count"] == 1
