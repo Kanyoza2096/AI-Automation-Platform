@@ -1847,7 +1847,7 @@ class BrandScheduler:
         archive_lookup = getattr(
             self._job_service, "find_archived_by_idempotency_key", None
         )
-        if source == "dead_letter_retry" and callable(archive_lookup):
+        if callable(archive_lookup):
             archived = _job_call(
                 self._job_service,
                 "find_archived_by_idempotency_key",
@@ -1856,9 +1856,13 @@ class BrandScheduler:
                 workspace_id=str(workspace_id),
             )
             if archived:
-                logger.info(
-                    "[%s] job=%s — slot was previously archived; treating as terminal",
-                    self.brand.name, job_id,
+                archive_reason = str(
+                    archived.get("archive_reason") or "recovery_archive"
+                ) if isinstance(archived, dict) else "recovery_archive"
+                logger.warning(
+                    "[%s] job=%s — slot idempotency key is already archived "
+                    "(reason=%s); refusing to create a replacement",
+                    self.brand.name, job_id, archive_reason,
                 )
                 return None, "SLOT_TERMINAL"
 
