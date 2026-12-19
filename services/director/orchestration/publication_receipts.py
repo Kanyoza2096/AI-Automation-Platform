@@ -271,11 +271,15 @@ def summarize_publication_receipts(
             if recorded in TERMINAL_RECEIPT_STATUSES and live in TERMINAL_RECEIPT_STATUSES and recorded != live:
                 classification = "inconsistent"
                 inconsistent = True
-        elif recorded in TERMINAL_RECEIPT_STATUSES:
-            # A terminal claim without the durable outbox row is not proof of
-            # a publication outcome.
+        elif outbox_states is not None:
+            # The caller completed the live lookup and this outbox id was not
+            # present in its result. This applies to queued receipts too: a
+            # recorded admission is not evidence that the durable row still
+            # exists. Keep lookup failures separate via lookup_error above.
             classification = "receipt_recorded_outbox_missing"
         else:
+            # No live lookup was supplied; preserve the recorded state rather
+            # than claiming either presence or absence of the outbox row.
             classification = recorded
 
     post_reference = bool(
