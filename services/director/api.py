@@ -566,6 +566,22 @@ def _require_director_publish_handoff_context(context: Any, identity: Any, workl
         raise HTTPException(403, "A verified Director publish-handoff grant is required")
     return principal_id[:128]
 
+def _scheduled_source_job_lookup_identity(
+    source_job: Mapping[str, Any], workspace_id: str
+) -> Dict[str, str]:
+    """Bind source-job reads to the automation_jobs slot key, not the inbox key.
+
+    ``idempotency_key`` is the Director inbox identity (``scheduled-content:...``).
+    The automation_jobs row is keyed by ``automation_job_idempotency_key``.
+    Keep those identities distinct when reading the durable source-job receipt.
+    """
+    return {
+        "automation_job_id": str(source_job["automation_job_id"]),
+        "workspace_id": str(workspace_id),
+        "brand_id": str(source_job["brand_id"]),
+        "idempotency_key": str(source_job["automation_job_idempotency_key"]),
+    }
+
 def _director_handoff_authorization_parameters(
     *,
     brand_id: str,
@@ -1672,8 +1688,7 @@ def create_app(director: Director, *, redis_client=None):
                 raise HTTPException(409, "Scheduled trigger provenance is not bound to this mission")
             try:
                 source_record = await runtime.store.get_source_automation_job(
-                    automation_job_id=source_job["automation_job_id"], workspace_id=workspace_id,
-                    brand_id=source_job["brand_id"], idempotency_key=source_job["idempotency_key"],
+                    **_scheduled_source_job_lookup_identity(source_job, workspace_id)
                 )
             except Exception as exc:
                 raise HTTPException(503, "Scheduled source-job receipt is temporarily unavailable") from exc
@@ -2251,10 +2266,7 @@ def create_app(director: Director, *, redis_client=None):
             source_job_reconciliation = "not_applicable"
             if isinstance(source_job, Mapping):
                 source_record = await runtime.store.get_source_automation_job(
-                    automation_job_id=source_job["automation_job_id"],
-                    workspace_id=workspace_id,
-                    brand_id=source_job["brand_id"],
-                    idempotency_key=source_job["idempotency_key"],
+                    **_scheduled_source_job_lookup_identity(source_job, workspace_id)
                 )
                 if not isinstance(source_record, Mapping):
                     source_job_state = {"status": "unknown", "record_found": False}
