@@ -152,6 +152,8 @@ if LogBuffer is not None:
     _log_buffer_handler.setLevel(logging.INFO)
     logging.getLogger().addHandler(_log_buffer_handler)
 
+from services.verification.supervisor_health import VerificationReadinessProbe
+
 from service_container import ServiceContainer
 from dependency_registry import build_container
 from lifecycle import (
@@ -382,6 +384,8 @@ def _configure_cors(app: FastAPI) -> None:
 
 # ═══════════════════════════════════════════════════════════════════════════
 # HEALTH ENDPOINTS
+
+_verification_readiness_probe = VerificationReadinessProbe()
 # ═══════════════════════════════════════════════════════════════════════════
 
 
@@ -513,6 +517,7 @@ def _register_health_endpoints(app: FastAPI) -> None:
         snapshot = await _read_health_snapshot("readiness_check")
         readiness = _build_readiness(app, snapshot)
         boot_warnings = list(getattr(app.state, "boot_warnings", None) or _boot_warnings)
+        verification_engine = await _verification_readiness_probe.check()
 
         if not readiness["api_ready"] or boot_warnings:
             reasons = list(readiness["reasons"])
@@ -528,6 +533,7 @@ def _register_health_endpoints(app: FastAPI) -> None:
                     "workers": _public_worker_summary(readiness["workers"]),
                     "liveness": readiness["liveness"],
                     "boot_warnings": boot_warnings,
+                    "verification_engine": verification_engine,
                     **_boot_meta(app),
                 }, default=str),
                 status_code=503,
@@ -542,6 +548,7 @@ def _register_health_endpoints(app: FastAPI) -> None:
             "workers": _public_worker_summary(readiness["workers"]),
             "liveness": readiness["liveness"],
             "evidence": readiness["evidence"],
+            "verification_engine": verification_engine,
             **_boot_meta(app),
         }
 
@@ -571,6 +578,7 @@ async def _build_health_response(app: FastAPI) -> dict[str, Any]:
 
     service_health = await _read_health_snapshot("detailed_health")
     readiness = _build_readiness(app, service_health)
+    verification_engine = await _verification_readiness_probe.check()
 
     if readiness["platform_state"] == "not_ready":
         overall = "unhealthy"
@@ -605,6 +613,7 @@ async def _build_health_response(app: FastAPI) -> dict[str, Any]:
             round(snapshot_age, 2) if snapshot_age is not None else None
         ),
         "services": {name: report.to_dict() for name, report in service_health.items()},
+        "verification_engine": verification_engine,
         "readiness": {
             **{
                 key: readiness[key]
@@ -903,6 +912,7 @@ def _mount_routes(app: FastAPI) -> None:
         ("Production Route/Event Wiring", "routes.runtime_wiring_routes", "router"),
         ("Legacy Runtime Authority Fence", "routes.legacy_runtime_fencing_routes", "router"),
         ("Command Center Read Model", "routes.command_center_routes", "router"),
+        ("Workspace Inspection (read-only)", "routes.inspection_routes", "router"),
         ("Operational Attention", "routes.operational_attention_routes", "router"),
         ("Failure Recovery", "routes.failure_recovery_routes", "router"),
         ("Connector Fabric", "routes.connector_fabric_routes", "router"),
@@ -1633,6 +1643,9 @@ def create_app() -> FastAPI:
     _mount_routes(app)
     _mount_event_api(app)
     _mount_director_proxy(app)
+    # Native verifier stays a separate loopback process with a narrow HTTPS-origin proxy.
+    from services.verification.proxy import register_verification_proxy
+    register_verification_proxy(app)
 
     # Vendor-backed Daytona acceptance is opt-in and one-shot. It is only
     # exposed when a short-lived operator token is deliberately configured.

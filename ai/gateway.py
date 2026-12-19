@@ -164,6 +164,9 @@ _DEFAULT_ALLOWED_CALLERS = frozenset({
     "code_intelligence", "ai_chat", "tool_agent",
     "business_onboarding", "ai_business_understanding", "email_triage",
     "content_review",
+    # Director content drafting is an advisory, text-only capability. Allowing
+    # this caller does not grant execution, integration, or publishing authority.
+    "content_drafting",
     # v2.4 — "eval" is a diagnostic caller. Without it here, evaluate()
     # returned "caller_not_allowed" in default config.
     "eval",

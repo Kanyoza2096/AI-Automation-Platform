@@ -558,7 +558,7 @@ def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(mo
             self, *, automation_job_id, workspace_id, brand_id, idempotency_key
         ):
             assert (automation_job_id, workspace_id, brand_id, idempotency_key) == (
-                "automation-job-a", "ws-a", "brand-a", "scheduled-content:brand-a-slot-a"
+                "automation-job-a", "ws-a", "brand-a", "brand-a-slot-a"
             )
             return {
                 "id": automation_job_id,
@@ -2446,3 +2446,23 @@ def test_director_mission_editorial_draft_requires_completed_kb_evidence(monkeyp
     )
     assert response.status_code == 409
     assert draft_store.items == {}
+
+
+def test_scheduled_source_job_lookup_uses_automation_slot_key_not_director_inbox_key():
+    from services.director.api import _scheduled_source_job_lookup_identity
+
+    source_job = {
+        "automation_job_id": "automation-job-a",
+        "brand_id": "brand-a",
+        "automation_job_idempotency_key": "brand-a-slot-a",
+        "idempotency_key": "scheduled-content:brand-a-slot-a",
+    }
+
+    assert _scheduled_source_job_lookup_identity(source_job, "ws-a") == {
+        "automation_job_id": "automation-job-a",
+        "workspace_id": "ws-a",
+        "brand_id": "brand-a",
+        "idempotency_key": "brand-a-slot-a",
+    }
+    # The inbox identity remains a separate value for event/request idempotency.
+    assert source_job["idempotency_key"] == "scheduled-content:brand-a-slot-a"

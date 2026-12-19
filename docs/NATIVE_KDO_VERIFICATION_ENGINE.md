@@ -585,3 +585,180 @@ new source of truth.
 Until all gates pass, the supported state is the current fail-closed one:
 verification components and deterministic tests exist on this branch, while
 the Director System Testing adapter remains absent from production runtime.
+
+
+### Director API client (2026-12-18)
+
+The Director now has a dedicated DirectorNativeVerificationClient adapter for
+the standalone verifier API. It supports only the verifier request and read
+operations, supplies a deterministic idempotency key derived from the
+verification ID, applies a bounded HTTP timeout, disables redirect following,
+and sanitizes transport and server errors. Every returned record is parsed
+against the versioned verification contract and checked for exact
+workspace/mission/task/verification identity, expected verifier and signer key
+IDs, producer/verifier independence, and a valid Ed25519 signature before it
+can be returned to Director code.
+
+The client does not contain or load a signing key. Its injected credential
+provider must create short-lived workload credentials and a DPoP proof bound
+to the exact HTTP method, canonical URL, and registered Director workload
+session. It is asked only for the exact allowlisted capability set
+verification:request and verification:read; no dispatch, execution, or
+publishing scopes are accepted by this client. The same verification ID is
+sent as both the request body key and Idempotency-Key, so callers must reuse
+the ID when safely retrying a timed-out request.
+
+This is an explicit integration seam, not production activation. The current
+Director startup still lacks a provisioned, dedicated verification caller
+identity and a credential provider composed from the live Agent Registry grant,
+DPoP nonce/replay store, and dedicated workload signing key. The verifier's
+independent public key must also be distributed to Director through an approved
+trust configuration. Consequently the client is not mounted into the active
+mission runtime, and no task status is changed by this PR. Do not reuse
+KDO_DIRECTOR_AGENT_PROOF_KEY_B64 or the verifier's private signing seed for
+this caller. Production activation requires those separate credentials and
+public-key trust to be provisioned and verified in staging first.
+
+## Isolated service packaging and deployment readiness
+
+The repository has a standalone executable entrypoint at
+`python -m services.verification` (`services/verification/__main__.py`),
+which calls `services.verification.runtime:main` and binds Uvicorn to
+`0.0.0.0:$PORT` (default 8000). The runtime is intentionally not imported by
+the Director app. At this revision the repository has **no Render Blueprint
+manifest** (`render.yaml` is absent), so this change does not invent a
+project-wide Blueprint convention or silently add an auto-deploying service.
+Create a separate **Private Service** from this repository/branch only after
+reviewing the deployment settings: build with the repository's Python
+requirements, start with `python -m services.verification`, expose no public
+route, and use an internal service identity/origin consistent with the
+Director workload token's audience and DPoP origin policy. Do not attach the
+Director's production secret group.
+
+### Environment contract
+
+Required, verifier-service-only values (never copy private material into the
+Director service):
+
+- `KDO_VERIFICATION_VERIFIER_ID`, `KDO_VERIFICATION_SIGNING_KEY_ID`: stable
+  verifier and Ed25519 key identifiers; current implementation requires them
+  to match.
+- `KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64`: base64-encoded 32-byte Ed25519
+  seed, held only in a dedicated verifier secret store/KMS boundary. Rotate by
+  key ID with an explicit overlap plan; publish only the corresponding public
+  key to Director. Never reuse `KDO_DIRECTOR_AGENT_PROOF_KEY_B64`.
+- `KDO_VERIFICATION_DATABASE_URL`: dedicated per-workspace verifier LOGIN
+  DSN. The login inherits only `kdo_verification_writer`, has no BYPASSRLS,
+  superuser, role/database creation or replication privilege, and is bound to
+  exactly one workspace in `kdo_verification_workspace_bindings`.
+- `KDO_VERIFICATION_REGISTRY_READ_DATABASE_URL`: separate read-only registry
+  identity, not a service-role or Director DSN.
+- `KDO_VERIFICATION_DPOP_REDIS_URL`: the exact same Redis deployment and logical
+  database used by the Director workload identity API. Supports either
+  `rediss://` Redis or an Upstash HTTPS REST endpoint. For Upstash REST, also
+  provide `KDO_VERIFICATION_DPOP_REDIS_TOKEN` in the verifier Secret File.
+  Replay writes use strict distributed SET-NX-EX and atomic EVAL operations;
+  there is no process-local fallback.
+- `KDO_VERIFICATION_DIRECTOR_SERVICE_ID`,
+  `KDO_VERIFICATION_PUBLIC_ORIGIN`,
+  `KDO_VERIFICATION_DIRECTOR_WORKLOAD_ISSUER`,
+  `KDO_VERIFICATION_DIRECTOR_WORKLOAD_AUDIENCE`,
+  `KDO_VERIFICATION_DIRECTOR_WORKLOAD_PUBLIC_KEY_B64URL`, and
+  `KDO_VERIFICATION_DIRECTOR_WORKLOAD_KEY_ID`: pin the expected Director
+  workload identity, exact origin, issuer/audience and public key only.
+
+Optional bounded reviewer/runtime controls:
+`KDO_VERIFICATION_REVIEWER_CALLER` (default
+`verification_reviewer`),
+`KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS` (comma-separated provider
+allowlist; empty means use the existing gateway caller policy),
+`KDO_VERIFICATION_REVIEWER_MAX_TOKENS` (128–4096, default 1800), and
+`KDO_VERIFICATION_MAX_CHAIN_RECORDS` (1–100000, default 5000).
+The existing KDO model gateway must be configured with the approved reviewer
+provider credentials in the verifier's own secret boundary and must report the
+reviewer caller as allowed. Do not embed provider credentials in code or the
+Director service.
+
+### Readiness contract
+
+`/health/live` is process liveness only. `/health/ready` must return 200 only
+when the workspace-fenced verification DB and RLS policies pass, the registry
+read connection is available read-only, DPoP Redis answers its ping, and the
+reviewer gateway has configured providers and permits its caller. It returns
+503 with sanitized per-dependency states on any failure. A successful readiness
+probe does not prove a production workspace binding, key custody, Director
+client integration, or durable signed-record readback; those require isolated
+staging integration tests. Never treat liveness as readiness.
+
+### Explicit activation blockers
+
+No live migration was applied, no production role/binding or secret was
+provisioned, and no isolated service was deployed in this work. Before claiming
+operational readiness, verify all of: isolated service startup, restricted
+per-workspace DB login and forced RLS, independent Ed25519 private-key custody
+with Director holding public key only, the separately implemented Director
+client, Redis-backed DPoP replay across process restart, reviewer provider
+credentials, and a signed record persisted then read back from the durable
+ledger under the same workspace scope. The KB evidence-review setting is
+unrelated and remains untouched.
+
+### Director verification-authority audit prerequisite
+
+The Director API and PostgreSQL repository already implement the owner-authorized
+`/workload/identities/director/verification-authority` operation. It adds only
+`verification:request` and `verification:read`, with no execution,
+mission-admission, or publishing authority. Its repository transaction records
+`director_verification_authority_granted` in
+`agent_workload_identity_audit`.
+
+The existing production audit-event CHECK constraint does not yet allow that
+event. Apply
+`migrations/20261218130000_director_verification_authority_audit_event.sql`
+before invoking the endpoint. This migration changes only the event-type
+allowlist; it does not grant either capability or modify any identity,
+permission, session, key, or workspace binding. The endpoint remains an
+explicit owner/operator action and must not be invoked automatically by
+startup, deployment, migration, or verifier health checks.
+
+The migration is a prerequisite for a future separately approved production
+grant. Passing its migration test is not evidence that the grant was made.
+After the migration is separately approved and applied, the owner-authorized
+endpoint must still be explicitly invoked with an audited reason. The resulting
+two permissions must be checked against the exact production Director identity
+and environment before configuring the verifier caller.
+
+### Same-container supervisor status
+
+The currently deployed KDO Autonomous System service starts the verifier
+supervisor in the existing container. This is process supervision only; it is
+not evidence that the verifier has activated. The supervisor must continue to
+refuse activation when its dedicated secret file, database identities,
+workspace binding, trusted Director workload identity, or DPoP replay store
+is absent. Do not infer readiness from a live Render deployment or
+`/health/live`; use the verifier's dependency-aware readiness check and a
+signed-record persistence/readback integration test.
+
+
+
+### Read-only Agent Registry boundary (2026-12-18)
+
+The standalone verifier resolves the Director's current workload grant through
+`PostgresVerificationRegistryReader`, not the registry writer repository.
+Its dedicated LOGIN must inherit only `kdo_agent_registry_reader`; the reader
+group is NOLOGIN, NOBYPASSRLS, and has SELECT-only grants on the four Agent
+Registry source tables plus the workspace-binding table.
+
+The registry LOGIN must have exactly one enabled row in
+`kdo_verification_workspace_bindings`. Registry RLS derives its permitted
+workspace from that row using `session_user`, rather than trusting the
+application-set `app.workspace_id`. The reader connection also executes
+`SET TRANSACTION READ ONLY` and rejects service_role, BYPASSRLS, privileged
+role attributes, extra role memberships, missing bindings, and ambiguous
+bindings. The verifier's write-capable evidence connection remains separate
+and is not reused for Agent Registry reads.
+
+Migration `233_verification_registry_readonly_role.sql` creates the NOLOGIN
+reader group and policies only. It does not create a LOGIN/password or insert
+a workspace binding; those remain separately provisioned with secure
+credential handling. No Director verification scopes are granted by this
+migration.

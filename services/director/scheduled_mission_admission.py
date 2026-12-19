@@ -405,10 +405,32 @@ def build_workspace_mission_plan(
     return plan
 
 
+def manual_publication_intent_requested(payload: Mapping[str, Any]) -> bool:
+    """Require an explicit, durable intent before a manual content request can publish."""
+    return isinstance(payload, Mapping) and payload.get("publication_intent") is True
+
+
+def workspace_mission_plan_fingerprint(plan: Mapping[str, Any]) -> str:
+    """Fingerprint the immutable plan envelope, excluding database-derived task IDs.
+
+    The admission RPC appends canonical_task_ids after the Python plan
+    fingerprint is created. The handoff validator checks those IDs separately
+    against the canonical mission/task rows.
+    """
+    if not isinstance(plan, Mapping):
+        raise MissionAdmissionPolicyError("workspace_mission_plan_invalid")
+    fingerprint_payload = dict(plan)
+    fingerprint_payload.pop("plan_fingerprint", None)
+    fingerprint_payload.pop("canonical_task_ids", None)
+    return _fingerprint(fingerprint_payload)
+
+
 __all__ = [
     "MissionAdmissionPolicyError",
     "SCHEMA_VERSION",
     "build_workspace_mission_plan",
+    "manual_publication_intent_requested",
+    "workspace_mission_plan_fingerprint",
     "evaluate_scheduled_mission_admission",
     "validate_workspace_admission_policy",
 ]

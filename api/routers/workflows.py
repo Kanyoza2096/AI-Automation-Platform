@@ -241,8 +241,10 @@ async def workflow_trigger(
         if getattr(brand, "workspace_id", None) != workspace_id:
             return _err("Brand not found in the authenticated workspace", 404)
 
-        # Director-delegated brands receive a unique, durable advisory request.
-        # This path creates no automation job and never calls the publishing scheduler.
+        # Director-delegated brands receive a unique, durable manual
+        # publication-intent request. It enters the same Director mission,
+        # KB, swarm, evidence, and governed Action Kernel/outbox path as a
+        # scheduled slot; the trigger itself grants no publish authority.
         from scheduler.brand_scheduler import _director_delegation_enabled_for_brand
         if _director_delegation_enabled_for_brand(brand_id):
             from uuid import uuid4
@@ -266,14 +268,18 @@ async def workflow_trigger(
                 brand_id=brand_id,
                 platform=platform,
                 objective=objective or (
-                    "Create a fresh, evidence-grounded content proposal for this brand. "
+                    "Create a fresh, evidence-grounded Facebook post for this brand. "
                     "Use the approved brand voice and audience context."
                 ),
                 expected_outcome=(
-                    "A reviewable content proposal with supporting evidence. "
-                    "No post is published by this request."
+                    "A complete brand-appropriate post grounded only in the brand "
+                    "Knowledge Base. If and only if the Director mission completes "
+                    "all evidence, brand-policy, publication, and Action Kernel "
+                    "checks, hand it to the existing governed publishing pipeline. "
+                    "The trigger itself grants no execution or publishing authority."
                 ),
                 request_nonce=str(uuid4()),
+                publication_intent=True,
             )
             receipt_response = await _async_wrap(
                 lambda: supabase.rpc(

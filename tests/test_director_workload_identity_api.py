@@ -802,6 +802,7 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
     from contextlib import contextmanager
     from datetime import datetime, timedelta, timezone
     from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+    from services.v71_1_agent_identity import AgentIdentity
     from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
     from core.director_workload_identity import public_jwk_thumbprint
 
@@ -2357,7 +2358,10 @@ class _StatefulDirectorCursor:
 
 
 @pytest.mark.parametrize("expired", [False, True])
-def test_director_renewal_router_repository_and_client_contract(monkeypatch, expired):
+@pytest.mark.parametrize("include_verification_scopes", [False, True])
+def test_director_renewal_router_repository_and_client_contract(
+    monkeypatch, expired, include_verification_scopes
+):
     import base64
     import io
     from contextlib import contextmanager
@@ -2371,11 +2375,25 @@ def test_director_renewal_router_repository_and_client_contract(monkeypatch, exp
     from core.director_workload_identity import public_jwk_thumbprint
     from services.director import workload_identity_api as module
     from services.director_workload_identity_client import DirectorWorkloadClient
+    from services.v71_1_agent_identity import AgentIdentity
     from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
 
     private, jwk = _new_director_key()
     thumbprint = public_jwk_thumbprint(jwk)
     identity = _director_identity()
+    if include_verification_scopes:
+        identity = AgentIdentity(**{
+            **identity.__dict__,
+            "declared_capabilities": tuple(sorted(
+                set(identity.declared_capabilities)
+                | {"verification:request", "verification:read"}
+            )),
+            "identity_fingerprint": "",
+        })
+        identity = AgentIdentity(**{
+            **identity.__dict__,
+            "identity_fingerprint": identity.fingerprint(),
+        })
     now = _dt.now(_tz.utc)
     live_expiry = now - _td(hours=1) if expired else now + _td(minutes=30)
     state = _DirectorRegistryState(
@@ -2477,6 +2495,12 @@ def test_director_renewal_router_repository_and_client_contract(monkeypatch, exp
     )
     client.renew_session()
 
+    if include_verification_scopes:
+        assert set(state.identity[7]) >= {
+            "verification:request", "verification:read"
+        }
+        assert client.last_renewal_receipt["renewal_source"] == "director_workload_self_renewal"
+
     assert client.session_expires_at is not None
     assert client.session_expires_at > now.timestamp()
     assert state.key["expires_at"] is None
@@ -2503,3 +2527,133 @@ def test_director_renewal_router_repository_and_client_contract(monkeypatch, exp
     assert renewed["expires_at"] == _dt.fromtimestamp(client.session_expires_at, tz=_tz.utc)
     assert renewed["environment"] == "production"
     assert renewed["key_thumbprint"] == thumbprint
+
+
+def test_director_verification_authority_route_grants_only_two_verifier_scopes(monkeypatch):
+    import hashlib
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    agent_id = "director-" + hashlib.sha256(b"workspace-a").hexdigest()[:20]
+    identity = AgentIdentity(
+        agent_id=agent_id,
+        workspace_id="workspace-a",
+        name="Director",
+        purpose="Workspace Director",
+        agent_class="director",
+        version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch"),
+        metadata={},
+    )
+    identity = AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+    captured = {}
+
+    class Repository:
+        def get_agent_identity(self, *, workspace_id, agent_id):
+            assert (workspace_id, agent_id) == ("workspace-a", identity.agent_id)
+            return {
+                "workspace_id": identity.workspace_id,
+                "agent_id": identity.agent_id,
+                "name": identity.name,
+                "purpose": identity.purpose,
+                "agent_class": identity.agent_class,
+                "version": identity.version,
+                "status": identity.status.value,
+                "declared_capabilities": list(identity.declared_capabilities),
+                "metadata": {},
+                "identity_fingerprint": identity.identity_fingerprint,
+            }
+
+        def grant_director_verification_authority(self, **kwargs):
+            captured.update(kwargs)
+
+    async def verified_owner(_request):
+        return None
+
+    monkeypatch.setattr(module, "require_auth_context", verified_owner)
+    monkeypatch.setattr(
+        module, "_human_workspace_operator",
+        lambda _request: ("workspace-a", "human-owner"),
+    )
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: Repository())
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "production")
+
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).post(
+        "/workload/identities/director/verification-authority",
+        json={"reason": "Enable independent verifier request and read only"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["authority_added"] is True
+    assert payload["execution_authority"] is False
+    assert payload["publishing_authority"] is False
+    assert payload["mission_admission_authority"] is False
+    assert set(payload["new_scopes"]) == {
+        "verification:request", "verification:read"
+    }
+    assert set(captured["identity"].declared_capabilities) == {
+        "director:read", "director:dispatch",
+        "verification:request", "verification:read",
+    }
+    assert {item.capability for item in captured["permissions"]} == {
+        "verification:request", "verification:read"
+    }
+    assert captured["actor_id"] == "human-owner"
+    assert captured["reason"] == "Enable independent verifier request and read only"
+    assert captured["environment"] == "production"
+
+
+def test_workload_jwks_exposes_only_vault_backed_public_signing_key(monkeypatch):
+    import base64
+    from types import SimpleNamespace
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+
+    private_key = Ed25519PrivateKey.generate()
+    public_key = private_key.public_key()
+    provider = SimpleNamespace(verification_key=lambda kid: public_key)
+    monkeypatch.setattr(module, "VaultDirectorWorkloadKeyProvider", lambda: provider)
+    monkeypatch.setattr(
+        module,
+        "_runtime_for_request",
+        lambda _request: (_ for _ in ()).throw(AssertionError("JWKS must not initialize Redis or registry")),
+    )
+
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).get("/workload/jwks")
+
+    expected_raw = public_key.public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload == {
+        "keys": [{
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "use": "sig",
+            "alg": "EdDSA",
+            "kid": module.DIRECTOR_SIGNING_KEY_ID,
+            "x": base64.urlsafe_b64encode(expected_raw).rstrip(b"=").decode("ascii"),
+        }]
+    }
+    assert "d" not in payload["keys"][0]
+    assert private_key.private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    ) not in response.content
+

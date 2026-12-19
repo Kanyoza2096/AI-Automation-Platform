@@ -1,0 +1,52 @@
+name: Verifier Upstash REST Focused Tests
+
+on:
+  push:
+    branches:
+      - feat/verifier-upstash-rest-dpop
+    paths:
+      - "services/verification/runtime.py"
+      - "tests/test_verification_runtime.py"
+      - "core/director_workload_identity.py"
+      - "tests/test_director_workload_identity.py"
+      - ".github/workflows/verifier-upstash-rest-tests.yml"
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  verifier-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcairo2-dev pkg-config
+      - name: Install repository dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then python -m pip install -r requirements.txt; fi
+          python -m pip install pytest pytest-asyncio httpx
+      - name: Compile verifier runtime
+        run: python -m py_compile services/verification/runtime.py
+      - name: Run native verifier and DPoP security tests
+        run: |
+          python -m pytest -q \
+            tests/test_verification_runtime.py \
+            tests/test_director_workload_identity.py \
+            tests/test_verification_workload_auth.py \
+            tests/test_verification_service.py \
+            tests/test_verification_key_provider.py \
+            tests/test_verification_postgres_store.py \
+            tests/test_verification_canonical_task_source.py \
+            tests/test_verification_adapter_integration.py \
+            tests/test_director_native_verification_client.py

@@ -20,14 +20,33 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from core.inspection_context import (
+    INSPECTION_STAGE,
+    InspectionRequestContext,
+    clear_inspection_context,
+    is_inspection_request,
+    set_inspection_context,
+)
 from core.request_context import (
-    bind_from_auth_identity,
+    bind_from_auth_identity_with_token,
     clear_request_context,
-    set_request_context,
 )
 from core.workspace_context import clear_workspace_context, set_workspace_context
 
 logger = logging.getLogger("kanyoza.middleware.request_context")
+
+
+def _reset_context_tokens(tokens: list[tuple[Callable, object]]) -> None:
+    """Reset ContextVars in reverse binding order, restoring any outer context."""
+    while tokens:
+        reset, token = tokens.pop()
+        try:
+            reset(token)
+        except (ValueError, RuntimeError):
+            # A token can only be used once; a double reset must not mask the
+            # original response path.
+            logger.debug("Context token already reset", exc_info=True)
+
 
 # Paths that never require authentication
 PUBLIC_PREFIXES: Set[str] = {
@@ -64,8 +83,8 @@ PUBLIC_EXACT: Set[str] = {
     "/api/v1/status",
     "/director/health",
     # Agent workload exchanges use their own registered-key/DPoP trust chain.
-    # These four exact endpoints must reach the Director sub-app without a
-    # human API token; the workload API validates grants, proofs and scopes.
+    # These exact endpoints must reach the Director sub-app without a human
+    # API token; the workload API validates grants, proofs and scopes.
     "/director/workload/nonce",
     "/director/workload/token",
     "/director/workload/resource-nonce",
@@ -98,6 +117,20 @@ def _is_service_auth_only(path: str) -> bool:
     return path in SERVICE_AUTH_ONLY_EXACT
 
 
+def _is_director_jwks_read(request: Request) -> bool:
+    """Allow only GET of the public signing-key document without human auth.
+
+    The response contains the public Ed25519 verification key only. Token
+    issuance, key enrollment, session renewal and all other workload routes
+    retain their existing authentication and DPoP controls.
+    """
+    return (
+        str(getattr(request, "method", "") or "").upper() == "GET"
+        and str(getattr(getattr(request, "url", None), "path", "") or "")
+        == "/director/workload/jwks"
+    )
+
+
 def _is_director_session_renewal_transport(request: Request) -> bool:
     """Allow only the exact machine-authenticated Director renewal POSTs.
 
@@ -127,7 +160,7 @@ def _is_director_dpop_workload_request(request: Request) -> bool:
         return False
     path = str(getattr(getattr(request, "url", None), "path", "") or "")
     if not re.fullmatch(
-        r"/director/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize)",
+        r"/director/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave|advisory/finalize|publish/handoff)",
         path,
     ):
         return False
@@ -201,6 +234,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             request.method == "OPTIONS"
             or _is_public(path)
             or _is_service_auth_only(path)
+            or _is_director_jwks_read(request)
             or _is_director_session_renewal_transport(request)
             or _is_director_dpop_workload_request(request)
         ):
@@ -217,6 +251,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             response.headers["X-Correlation-ID"] = correlation_id
             return response
 
+        context_tokens: list[tuple[Callable, object]] = []
         try:
             identity = self._authenticate(request)
             if not identity.valid:
@@ -231,7 +266,10 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
                 or request.headers.get("x-workspace-id")
                 or ""
             ).strip()
-            ctx = bind_from_auth_identity(identity, correlation_id=correlation_id)
+            ctx, request_ctx_token = bind_from_auth_identity_with_token(
+                identity, correlation_id=correlation_id
+            )
+            context_tokens.append((clear_request_context, request_ctx_token))
             container = getattr(request.app.state, "container", None)
             # ✅ FIX: Use helper to resolve Supabase client
             supabase_client = _resolve_supabase_client(container)
@@ -285,7 +323,8 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
                     brand_id=ctx.brand_id,
                     user_email=ctx.user_email,
                 )
-                _set(ctx)
+                species_ctx_token = _set(ctx)
+                context_tokens.append((clear_request_context, species_ctx_token))
             elif client_ws and not identity.is_species:
                 if client_ws != str(ctx.workspace_id or ""):
                     logger.warning(
@@ -306,15 +345,17 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
                 )
 
             bound_ws = (ctx.workspace_id or "").strip() or "platform"
-            set_workspace_context(
+            workspace_ctx_token = set_workspace_context(
                 workspace_id=bound_ws,
                 is_species=bool(identity.is_species),
                 auth_method=getattr(identity, "method", "") or "",
             )
+            context_tokens.append((clear_workspace_context, workspace_ctx_token))
 
             try:
                 from api.support import auth_workspace_id_var
-                auth_workspace_id_var.set(bound_ws)
+                auth_ws_token = auth_workspace_id_var.set(bound_ws)
+                context_tokens.append((auth_workspace_id_var.reset, auth_ws_token))
             except Exception:
                 pass
 
@@ -325,11 +366,33 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             # Phase 37.14 — lifecycle truth: an authenticated workspace must
             # have a started organism runtime before downstream health/status
             # routes report its state.  Creation alone is not "alive".
+            #
+            # Stage 1 inspection exception: only dedicated GET inspection
+            # requests skip this start. Authentication, identity binding,
+            # workspace validation, RequestContext creation and tenant
+            # isolation above are unchanged. The skip is recorded explicitly
+            # so it cannot be confused with an alive or failed runtime.
             try:
                 if identity.is_species and bound_ws == "platform":
                     # Platform operators do not own a tenant organism. A tenant
                     # organism starts only after an explicit, DB-validated selector.
                     request.state.organism_lifecycle = "PLATFORM"
+                elif is_inspection_request(request):
+                    request.state.organism_lifecycle = "INSPECTION_SKIPPED"
+                    request.state.inspection_request = True
+                    inspection_ctx_token = set_inspection_context(
+                        InspectionRequestContext(
+                            path=request.url.path,
+                            method=request.method,
+                            workspace_id=bound_ws,
+                            principal_id=str(ctx.principal_id),
+                            correlation_id=correlation_id,
+                            stage=INSPECTION_STAGE,
+                        )
+                    )
+                    context_tokens.append(
+                        (clear_inspection_context, inspection_ctx_token)
+                    )
                 else:
                     from core.organism import organism_registry
                     await organism_registry.ensure_started(bound_ws)
@@ -345,11 +408,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
                 )
                 request.state.organism_lifecycle = "UNOBSERVABLE"
 
-            try:
-                response = await call_next(request)
-            finally:
-                clear_request_context()
-                clear_workspace_context()
+            response = await call_next(request)
 
             response.headers["X-Correlation-ID"] = correlation_id
             response.headers["X-Workspace-ID"] = bound_ws
@@ -357,13 +416,13 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 
         except Exception as exc:
             logger.exception("RequestContext middleware failure")
-            clear_request_context()
-            clear_workspace_context()
             return JSONResponse(
                 status_code=500,
                 content={"detail": "Authentication pipeline failure"},
                 headers={"X-Correlation-ID": correlation_id},
             )
+        finally:
+            _reset_context_tokens(context_tokens)
 
     def _authenticate(self, request: Request):
         """Authenticate request and return identity object with attribute access."""

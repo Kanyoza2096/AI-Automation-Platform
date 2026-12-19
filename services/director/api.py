@@ -566,6 +566,24 @@ def _require_director_publish_handoff_context(context: Any, identity: Any, workl
         raise HTTPException(403, "A verified Director publish-handoff grant is required")
     return principal_id[:128]
 
+
+def _scheduled_source_job_lookup_identity(
+    source_job: Mapping[str, Any], workspace_id: str
+) -> Dict[str, str]:
+    """Bind source-job reads to the automation_jobs slot key, not the inbox key.
+
+    ``idempotency_key`` is the Director inbox identity (``scheduled-content:...``).
+    The automation_jobs row is keyed by ``automation_job_idempotency_key``.
+    Keep those identities distinct when reading the durable source-job receipt.
+    """
+    return {
+        "automation_job_id": str(source_job["automation_job_id"]),
+        "workspace_id": str(workspace_id),
+        "brand_id": str(source_job["brand_id"]),
+        "idempotency_key": str(source_job["automation_job_idempotency_key"]),
+    }
+
+
 def _director_handoff_authorization_parameters(
     *,
     brand_id: str,
@@ -1159,6 +1177,37 @@ def create_app(director: Director, *, redis_client=None):
             evidence_registry = EvidenceRegistry(
                 verification_authority=verification_authority
             )
+            native_verification_client = None
+            # These are non-secret Director-side routing/trust selectors. The
+            # KDO_VERIFICATION_* namespace is intentionally stripped from web
+            # and worker processes by the isolated process launcher.
+            verifier_id = str(os.getenv("KDO_DIRECTOR_NATIVE_VERIFIER_ID") or "").strip()
+            verifier_origin = str(os.getenv("KDO_DIRECTOR_NATIVE_VERIFIER_ORIGIN") or "").strip()
+            trusted_verifier_ids = set(
+                getattr(verification_authority, "trusted_verifier_ids", ()) or ()
+            )
+            if (
+                verifier_id
+                and verifier_origin
+                and verifier_id in trusted_verifier_ids
+                and verification_authority.has_trusted_verifiers
+            ):
+                from .native_verification_client import (
+                    DirectorNativeVerificationClient,
+                    DirectorWorkloadVerificationCredentialProvider,
+                )
+                native_verification_client = DirectorNativeVerificationClient(
+                    base_url=verifier_origin,
+                    credential_provider=DirectorWorkloadVerificationCredentialProvider(),
+                    authority=verification_authority,
+                    expected_verifier_id=verifier_id,
+                    timeout_seconds=30.0,
+                )
+            else:
+                log.info(
+                    "Director native verifier client disabled; trusted verifier identity/origin is not fully configured"
+                )
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
@@ -1168,6 +1217,7 @@ def create_app(director: Director, *, redis_client=None):
                 resource_cost_estimator=resource_cost_estimator,
                 verification_authority=verification_authority,
                 evidence_registry=evidence_registry,
+                native_verification_client=native_verification_client,
             )
             app.state.director_verification_authority = verification_authority
             app.state.director_evidence_registry = evidence_registry
@@ -1601,10 +1651,9 @@ def create_app(director: Director, *, redis_client=None):
         if not isinstance(plan_row, Mapping) or not isinstance(plan_row.get("plan_payload"), Mapping):
             raise HTTPException(409, "Persisted mission plan is missing or invalid")
         plan = plan_row["plan_payload"]
-        from services.director.scheduled_mission_admission import _fingerprint
-        fingerprint_payload = dict(plan)
-        recorded_fingerprint = fingerprint_payload.pop("plan_fingerprint", None)
-        computed_fingerprint = _fingerprint(fingerprint_payload)
+        from services.director.scheduled_mission_admission import workspace_mission_plan_fingerprint
+        recorded_fingerprint = plan.get("plan_fingerprint")
+        computed_fingerprint = workspace_mission_plan_fingerprint(plan)
         if (plan_row.get("plan_id") != workspace_plan_id
             or plan_row.get("schema_version") != "kdo.director.workspace-mission-plan.v1"
             or plan.get("workspace_id") != workspace_id or plan.get("mission_id") != mission_id
@@ -1641,8 +1690,7 @@ def create_app(director: Director, *, redis_client=None):
                 raise HTTPException(409, "Scheduled trigger provenance is not bound to this mission")
             try:
                 source_record = await runtime.store.get_source_automation_job(
-                    automation_job_id=source_job["automation_job_id"], workspace_id=workspace_id,
-                    brand_id=source_job["brand_id"], idempotency_key=source_job["idempotency_key"],
+                    **_scheduled_source_job_lookup_identity(source_job, workspace_id)
                 )
             except Exception as exc:
                 raise HTTPException(503, "Scheduled source-job receipt is temporarily unavailable") from exc
@@ -1705,6 +1753,12 @@ def create_app(director: Director, *, redis_client=None):
                 or durable_payload.get("correlation_id") != manual_receipt["correlation_id"]
                 or durable_payload.get("platform") != manual_receipt["platform"]):
                 raise HTTPException(409, "Durable manual trigger receipt does not match this mission")
+            from services.director.scheduled_mission_admission import manual_publication_intent_requested
+            if not manual_publication_intent_requested(durable_payload):
+                raise HTTPException(
+                    409,
+                    "Manual trigger request is proposal-only and does not request publication",
+                )
         else:
             raise HTTPException(409, "Only authenticated manual or due scheduled missions can publish")
 
@@ -2214,10 +2268,7 @@ def create_app(director: Director, *, redis_client=None):
             source_job_reconciliation = "not_applicable"
             if isinstance(source_job, Mapping):
                 source_record = await runtime.store.get_source_automation_job(
-                    automation_job_id=source_job["automation_job_id"],
-                    workspace_id=workspace_id,
-                    brand_id=source_job["brand_id"],
-                    idempotency_key=source_job["idempotency_key"],
+                    **_scheduled_source_job_lookup_identity(source_job, workspace_id)
                 )
                 if not isinstance(source_record, Mapping):
                     source_job_state = {"status": "unknown", "record_found": False}

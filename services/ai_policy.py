@@ -39,6 +39,8 @@ _DIRECTOR_REASONING_CALLERS = frozenset({
     "council",
 })
 
+_CONTENT_DRAFTING_CALLERS = frozenset({"content_drafting"})
+
 _ROUTINE_ROUTES = (
     _NVIDIA_LAGUNA,
     _CLOUDFLARE_FAST,
@@ -103,6 +105,9 @@ def classify_ai_workload(
 
     if normalized_caller == "email_triage":
         return "email_triage"
+
+    if normalized_caller in _CONTENT_DRAFTING_CALLERS:
+        return "content_generation"
 
     if normalized_caller in _DIRECTOR_REASONING_CALLERS:
         return "director_synthesis"

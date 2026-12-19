@@ -37,7 +37,7 @@ BEGIN
 END
 $$;
 
-DO $
+DO $$
 BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_roles
@@ -46,7 +46,7 @@ BEGIN
     RAISE EXCEPTION 'service_role_must_bypass_rls_for_existing_backend_access';
   END IF;
 END
-$;
+$$;
 
 CREATE TABLE IF NOT EXISTS public.kdo_verification_records (
     verification_id TEXT PRIMARY KEY CHECK (length(btrim(verification_id)) BETWEEN 1 AND 160),

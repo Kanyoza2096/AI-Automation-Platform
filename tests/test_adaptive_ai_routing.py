@@ -49,6 +49,20 @@ def test_director_caller_selects_nemotron_without_a_second_model_call():
     ]
 
 
+def test_director_content_drafting_uses_content_route_not_director_synthesis():
+    task = classify_ai_workload(
+        "structured_json",
+        caller="content_drafting",
+        prompt="Draft a brand caption using only supplied Knowledge Base material.",
+        max_tokens=1000,
+    )
+    assert task == "content_generation"
+    assert _models(task) == [
+        ("nvidia_nim", "poolside/laguna-xs-2.1"),
+        ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+    ]
+
+
 def test_unlabelled_large_generation_is_promoted_to_document_generation():
     task = classify_ai_workload(
         "content_generation",

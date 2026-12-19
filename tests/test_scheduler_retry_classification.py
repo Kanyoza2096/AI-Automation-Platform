@@ -320,3 +320,56 @@ def test_created_slot_stays_held_when_recovery_has_no_proof():
 
     assert job is None
     assert signal == "CREATED_HELD"
+
+
+def test_archived_slot_blocks_normal_scheduled_and_queued_retry_recreation():
+    from types import SimpleNamespace
+
+    from scheduler.brand_scheduler import BrandScheduler
+
+    class ArchiveAwareJobService:
+        def __init__(self):
+            self.archive_calls = []
+            self.live_lookup_calls = 0
+            self.create_calls = 0
+
+        async def find_archived_by_idempotency_key(
+            self, idempotency_key, *, brand_id, workspace_id
+        ):
+            self.archive_calls.append((idempotency_key, brand_id, workspace_id))
+            return {
+                "job_id": "pub_20261205_archived",
+                "archive_reason": "abandoned_unstarted_created",
+            }
+
+        async def find_by_idempotency_key(self, *_args, **_kwargs):
+            self.live_lookup_calls += 1
+            raise AssertionError("an archived slot must not be looked up or recreated")
+
+        async def create_scheduled_job(self, **_kwargs):
+            self.create_calls += 1
+            raise AssertionError("an archived slot must never create a replacement job")
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(id="brand-a", name="Brand A")
+    scheduler._job_service = ArchiveAwareJobService()
+
+    for source in ("scheduled", "queued_retry", "dead_letter_retry"):
+        job, signal = scheduler._get_or_create_automation_job(
+            brand_id="brand-a",
+            workspace_id="workspace-a",
+            slot_date="2026-12-05",
+            slot_hour=16,
+            job_id=f"{source}-duplicate",
+            source=source,
+        )
+        assert job is None
+        assert signal == "SLOT_TERMINAL"
+
+    assert scheduler._job_service.archive_calls == [
+        ("brand-a-2026-12-05-16-content", "brand-a", "workspace-a"),
+        ("brand-a-2026-12-05-16-content", "brand-a", "workspace-a"),
+        ("brand-a-2026-12-05-16-content", "brand-a", "workspace-a"),
+    ]
+    assert scheduler._job_service.live_lookup_calls == 0
+    assert scheduler._job_service.create_calls == 0
