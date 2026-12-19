@@ -258,9 +258,15 @@ def summarize_publication_receipts(
     if latest is not None:
         recorded = str(latest.get("status") or "").strip().lower()
         live_record = (outbox_states or {}).get(str(latest.get("outbox_id")))
+        lookup_error = bool(
+            isinstance(live_record, Mapping) and live_record.get("lookup_error") is True
+        )
         live = _live_status(live_record)
         outbox_found = live is not None
-        if live is not None:
+        if lookup_error:
+            # Do not misreport an unavailable read as a missing durable row.
+            classification = "outbox_lookup_unavailable"
+        elif live is not None:
             classification = live
             if recorded in TERMINAL_RECEIPT_STATUSES and live in TERMINAL_RECEIPT_STATUSES and recorded != live:
                 classification = "inconsistent"
@@ -288,8 +294,9 @@ def summarize_publication_receipts(
         "inconsistent": inconsistent,
         "outbox_record_found": outbox_found,
         "platform_post_reference_present": post_reference,
-        "provider_outcome_uncertain": classification in {"uncertain", "published_without_reference"}
-        or bool(latest and latest.get("provider_outcome_uncertain")),
+        "provider_outcome_uncertain": classification in {
+            "uncertain", "published_without_reference", "outbox_lookup_unavailable"
+        } or bool(latest and latest.get("provider_outcome_uncertain")),
         "canonical_tasks_executed": executed,
         "canonical_tasks_verified": verified,
         "canonical_task_states": statuses,
