@@ -549,7 +549,10 @@ class PostScheduler:
 
     def _publish_news(self, category: str = None):
         # V71.15: legacy direct news publication has no canonical governed capability.
-        logger.warning("PostScheduler news publication fenced: canonical V70/V71 path required")
+        logger.warning(
+            "PostScheduler news publication fenced reason=scheduled_news_safe_hold: "
+            "canonical V70/V71 path required"
+        )
         return
         if self.last_news_post_time and datetime.now(timezone.utc) - self.last_news_post_time < timedelta(hours=3):
             return

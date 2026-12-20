@@ -88,7 +88,56 @@ async def force_post(
         if profile_workspace_id and str(profile_workspace_id) != workspace_id:
             return _err("Brand AI profile is not owned by the authenticated workspace", 404)
 
-        from scheduler.brand_scheduler import BrandSchedulerManager
+        from scheduler.brand_scheduler import BrandSchedulerManager, _brand_publish_platform
+        from services.content_routing import (
+            director_content_routing_enabled,
+            evaluate_brand_content_eligibility,
+            record_content_route_decision,
+        )
+
+        route_decision = evaluate_brand_content_eligibility(
+            brand,
+            workspace_id=workspace_id,
+            entry_point="api.bot.post",
+            phase="intake",
+        )
+        record_content_route_decision(route_decision)
+
+        if director_content_routing_enabled():
+            if not route_decision.eligible:
+                return _err(
+                    "Brand is not eligible for Director content routing "
+                    f"({route_decision.reason_code})",
+                    409,
+                )
+            from services.director.manual_content_intake import (
+                ManualContentIntakeError,
+                submit_manual_content_mission,
+            )
+            objective = body.get("objective") if isinstance(body, dict) else None
+            if objective is not None and (
+                not isinstance(objective, str)
+                or not objective.strip()
+                or len(objective) > 4000
+            ):
+                return _err("objective must be a non-empty string of at most 4000 characters", 400)
+            platform = body.get("platform") if isinstance(body, dict) else None
+            if platform is None:
+                platform = _brand_publish_platform(brand)
+            if not isinstance(platform, str) or not platform.strip() or len(platform) > 40:
+                return _err("platform must be a non-empty string of at most 40 characters", 400)
+            try:
+                intake = await submit_manual_content_mission(
+                    container=container,
+                    workspace_id=workspace_id,
+                    brand_id=brand_id,
+                    platform=platform,
+                    objective=objective,
+                )
+            except ManualContentIntakeError as exc:
+                return _err(str(exc), exc.status_code)
+            return _ok(intake, 202 if intake.get("ok") else 503)
+
         manager = await _async_wrap(container.resolve, BrandSchedulerManager)
         # Ensure the manager and all existing brand schedulers use the live,
         # container-owned JobService and Upstash client. Never create an
@@ -126,12 +175,35 @@ async def force_news(
     body: dict = {},
     _auth: bool = Depends(require_auth),
 ):
-    """Force a news post."""
+    """Explicit safe hold for legacy news publication.
+
+    Scheduled news has no workspace-scoped Director mission contract yet, so
+    this route fails closed with an observable reason instead of invoking a
+    legacy direct publisher.
+    """
     try:
-        from services.news_scraper import news_scraper
-        category = body.get("category") if body else None
-        queued = await _async_wrap(news_scraper.post_news, category=category)
-        return _ok({"queued": bool(queued)}, 202)
+        from services.content_routing import hold_decision, record_content_route_decision
+
+        category = body.get("category") if isinstance(body, dict) else None
+        decision = hold_decision(
+            reason_code="scheduled_news_safe_hold",
+            detail=(
+                "Scheduled news requires a governed news capability and "
+                "workspace-scoped Director mission; legacy direct news "
+                "publication remains fenced."
+            ),
+            entry_point="api.bot.news",
+            phase="intake",
+        )
+        record_content_route_decision(decision)
+        return _ok({
+            "queued": False,
+            "status": "held",
+            "reason_code": decision.reason_code,
+            "category": category,
+            "director_routed": False,
+            "external_actions_authorized": False,
+        }, 409)
     except Exception as exc:
         return _safe_err(exc, "POST /api/v1/bot/news")
 

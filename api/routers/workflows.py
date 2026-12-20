@@ -241,12 +241,29 @@ async def workflow_trigger(
         if getattr(brand, "workspace_id", None) != workspace_id:
             return _err("Brand not found in the authenticated workspace", 404)
 
-        # Director-delegated brands receive a unique, durable manual
-        # publication-intent request. It enters the same Director mission,
-        # KB, swarm, evidence, and governed Action Kernel/outbox path as a
-        # scheduled slot; the trigger itself grants no publish authority.
-        from scheduler.brand_scheduler import _director_delegation_enabled_for_brand
-        if _director_delegation_enabled_for_brand(brand_id):
+        # Every active brand in this workspace uses the same durable manual
+        # Director intake. It enters the same mission, KB, swarm, evidence, and
+        # governed Action Kernel/outbox path as a scheduled slot; the trigger
+        # itself grants no publish authority.
+        from services.content_routing import (
+            director_content_routing_enabled,
+            evaluate_brand_content_eligibility,
+            record_content_route_decision,
+        )
+        route_decision = evaluate_brand_content_eligibility(
+            brand,
+            workspace_id=workspace_id,
+            entry_point="api.workflow.trigger",
+            phase="intake",
+        )
+        record_content_route_decision(route_decision)
+        if director_content_routing_enabled():
+            if not route_decision.eligible:
+                return _err(
+                    "Brand is not eligible for Director content routing "
+                    f"({route_decision.reason_code})",
+                    409,
+                )
             from uuid import uuid4
             from services.director import get_director
             from services.director.scheduled_mission_requests import build_manual_mission_request
@@ -346,6 +363,11 @@ async def workflow_trigger(
         # Manual publishing must use the manager-owned scheduler so the
         # durable JobService and distributed lock dependencies are retained.
         # Constructing a one-off scheduler here would bypass that composition.
+        import logging as _logging
+        _logging.getLogger("kanyoza.api.workflows").warning(
+            "content.routing.legacy_manual_trigger brand_id=%s reason=content_routing_disabled_globally",
+            brand_id,
+        )
         manager = container.try_resolve(BrandSchedulerManager)
         if manager is None or not hasattr(manager, "trigger_for_brand"):
             return _err("Workspace scheduler is unavailable; manual trigger was not started", 503)

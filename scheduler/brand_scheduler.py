@@ -62,6 +62,16 @@ from models.ai_profile import AIProfile
 from models.automation_job import AutomationJob, JobStatus, WorkflowType
 from repositories.brand_repository import BrandRepository
 from repositories.ai_profile_repository import AIProfileRepository
+from scheduler.brand_discovery import discover_workspace_brands, resolve_workspace_ids
+from services.content_routing import (
+    ContentRouteDecision,
+    concrete_workspace_id,
+    director_content_routing_enabled,
+    evaluate_brand_content_eligibility,
+    hold_decision,
+    legacy_brand_allowlist_configured,
+    record_content_route_decision,
+)
 
 if TYPE_CHECKING:
     from service_container import ServiceContainer
@@ -110,31 +120,34 @@ def _brand_publish_platform(brand: Any) -> str:
     value = getattr(value, "value", value)
     return str(value).strip().lower() or "facebook"
 
-def _director_delegation_enabled_for_brand(brand_id: Any) -> bool:
-    """Enable scheduled Director intake only for an explicit brand allowlist.
+_SCHEDULED_CONTENT_SOURCES = frozenset(
+    {"scheduled", "queued_retry", "dead_letter_retry"}
+)
 
-    The global feature flag is necessary but not sufficient. A non-empty,
-    exact-ID allowlist is mandatory so a limited production rollout cannot
-    silently expand to every active brand.
+
+def _director_content_route_decision(
+    brand: Any,
+    *,
+    entry_point: str,
+    phase: str = "scheduler",
+    workspace_id: Any = None,
+) -> ContentRouteDecision:
+    """Resolve and record universal content-routing eligibility for a brand.
+
+    Eligibility comes from the workspace-scoped active brand record, never a
+    brand-ID allowlist. It is not publishing authority.
     """
-    enabled = os.getenv(
-        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false"
-    ).strip().lower() in {"1", "true", "yes", "on"}
-    if not enabled:
-        return False
-
-    resolved_brand_id = str(brand_id or "").strip()
-    if not resolved_brand_id:
-        return False
-
-    allowed_brand_ids = {
-        item.strip()
-        for item in os.getenv(
-            "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", ""
-        ).split(",")
-        if item.strip()
-    }
-    return bool(allowed_brand_ids) and resolved_brand_id in allowed_brand_ids
+    decision = evaluate_brand_content_eligibility(
+        brand,
+        workspace_id=(
+            workspace_id if workspace_id is not None
+            else getattr(brand, "workspace_id", None)
+        ),
+        entry_point=entry_point,
+        phase=phase,
+    )
+    record_content_route_decision(decision)
+    return decision
 
 
 def _coerce_date(value):
@@ -161,6 +174,28 @@ def _coerce_int(value):
         return int(value)
     except (TypeError, ValueError):
         raise ValueError(f"Cannot coerce {value!r} to int")
+
+
+def _slot_from_scheduled_for(value: Any, tz) -> Optional[tuple[date, int]]:
+    """Derive a brand-local ``(date, hour)`` slot from a scheduled timestamp."""
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, date):
+        parsed = datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    try:
+        local = parsed.astimezone(tz)
+    except Exception:
+        return None
+    return local.date(), local.hour
 
 
 def _job_call(service, method: str, *args, **kwargs):
@@ -1328,12 +1363,10 @@ class BrandScheduler:
                 source_kind = str(meta.get("source") or "scheduled").strip().lower()
                 manual_job_id = meta.get("automation_job_id")
                 if source_kind == "manual":
-                    if _director_delegation_enabled_for_brand(
-                        getattr(self.brand, "id", None)
-                    ):
+                    if director_content_routing_enabled():
                         self._dead_letter_queue.resolve(
                             entry,
-                            "manual publishing is disabled for this Director-delegated brand; "
+                            "manual publishing uses the shared Director content route; "
                             "manual jobs are not replayed",
                         )
                         continue
@@ -1626,9 +1659,13 @@ class BrandScheduler:
 
     def _process_queued_manual_jobs(self, limit: int = 25) -> int:
         """Execute persisted manual jobs outside the HTTP request lifecycle."""
-        if _director_delegation_enabled_for_brand(getattr(self.brand, "id", None)):
+        if director_content_routing_enabled():
+            _director_content_route_decision(
+                self.brand,
+                entry_point="scheduler.queued_manual_jobs",
+            )
             logger.info(
-                "[%s] Manual publishing is disabled for the Director-delegated brand; "
+                "[%s] Manual publishing uses the shared Director content route; "
                 "queued manual jobs remain held",
                 self.brand.name,
             )
@@ -1697,6 +1734,13 @@ class BrandScheduler:
         if not self._job_service:
             return
 
+        if _brand_status_value(self.brand) != "active":
+            _director_content_route_decision(
+                self.brand,
+                entry_point="scheduler.scheduled_posts",
+            )
+            return
+
         if self._supabase_circuit.is_open:
             logger.debug(
                 "[%s] Circuit open — skipping scheduled post check",
@@ -1704,13 +1748,9 @@ class BrandScheduler:
             )
             return
 
-        workspace_id = str(getattr(self.brand, "workspace_id", "") or "").strip()
+        workspace_id = concrete_workspace_id(getattr(self.brand, "workspace_id", None))
         brand_id = str(getattr(self.brand, "id", "") or "").strip()
-        if (
-            not workspace_id
-            or workspace_id.lower() in {"default", "unbound", "platform"}
-            or not brand_id
-        ):
+        if not workspace_id or not brand_id:
             logger.error("[%s] Refusing scheduled-post read without concrete brand/workspace identity", self.brand.name)
             return
 
@@ -1733,7 +1773,7 @@ class BrandScheduler:
 
             post_result = retry_with_backoff(
                 lambda: supabase_service.client.table("scheduled_posts")
-                .select("id,caption,workspace_id,brand_id")
+                .select("id,caption,workspace_id,brand_id,scheduled_for")
                 .order("scheduled_for")
                 .eq("brand_id", brand_id)
                 .eq("workspace_id", workspace_id)
@@ -1789,8 +1829,35 @@ class BrandScheduler:
                     "[%s] Scheduled post claimed: id=%s",
                     self.brand.name, post_id,
                 )
+                slot = _slot_from_scheduled_for(
+                    post_row.get("scheduled_for"), self.timezone,
+                )
+                if slot is None:
+                    _director_content_route_decision(
+                        self.brand,
+                        entry_point="scheduler.scheduled_posts",
+                    )
+                    logger.error(
+                        "[%s] Scheduled post %s has no usable scheduled_for slot; "
+                        "holding without publishing",
+                        self.brand.name, post_id,
+                    )
+                    try:
+                        supabase_service.client.table("scheduled_posts").update({
+                            "status": "queued", "started_at": None,
+                            "lease_token": None, "lease_owner": None, "lease_expires_at": None,
+                        }).eq("id", post_id).eq("status", "processing").eq("lease_owner", worker_id).execute()
+                    except Exception as reset_exc:
+                        logger.error(
+                            "[%s] Failed to release unschedulable scheduled post %s: %s",
+                            self.brand.name, post_id, reset_exc,
+                        )
+                    return
                 accepted = self._trigger_workflow(
-                    "scheduled", scheduled_post_id=post_id,
+                    "scheduled",
+                    today=slot[0],
+                    hour=slot[1],
+                    scheduled_post_id=post_id,
                     scheduled_caption=post_row.get("caption"),
                 )
                 if not accepted:
@@ -2222,17 +2289,57 @@ class BrandScheduler:
         existing_job: Optional[AutomationJob] = None,
     ) -> bool:
         job_source = str(getattr(existing_job, "source", "") or "").strip().lower()
-        if (
-            str(source or "").strip().lower() == "manual" or job_source == "manual"
-        ) and _director_delegation_enabled_for_brand(
-            getattr(getattr(self, "brand", None), "id", None)
-        ):
+        resolved_source = str(source or "").strip().lower() or "scheduled"
+        routing_enabled = director_content_routing_enabled()
+        route_decision = _director_content_route_decision(
+            getattr(self, "brand", None),
+            entry_point=f"scheduler.{resolved_source}",
+        )
+        manual_request = resolved_source == "manual" or job_source == "manual"
+
+        if routing_enabled and manual_request:
             logger.warning(
-                "[%s] Manual publish request fenced; scheduled content must enter "
-                "through the Director mission-delegation path",
+                "[%s] Manual publish request fenced; manual content must enter "
+                "through the shared Director mission intake",
                 getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return False
+
+        if routing_enabled and not route_decision.eligible:
+            logger.error(
+                "[%s] Content routing held before any workflow start: reason=%s",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+                route_decision.reason_code,
+            )
+            return False
+
+        if (
+            routing_enabled
+            and resolved_source in _SCHEDULED_CONTENT_SOURCES
+            and (today is None or hour is None)
+        ):
+            hold = hold_decision(
+                reason_code="scheduled_slot_context_missing",
+                detail="Scheduled content requires a concrete slot date/hour for Director admission.",
+                entry_point=f"scheduler.{resolved_source}",
+                phase="scheduler",
+                workspace_id=getattr(getattr(self, "brand", None), "workspace_id", ""),
+                brand_id=getattr(getattr(self, "brand", None), "id", ""),
+                brand_status=_brand_status_value(getattr(self, "brand", None)),
+            )
+            record_content_route_decision(hold)
+            logger.error(
+                "[%s] Scheduled content held: no slot date/hour; legacy publish is disabled",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
+            return False
+
+        if not routing_enabled:
+            logger.warning(
+                "[%s] Director content routing is explicitly disabled; the legacy "
+                "scheduler workflow is active by operator choice",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
 
         job_id = str(getattr(existing_job, "job_id", "") or f"pub_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:8]}")
         agent_name = self.ai_profile.name if self.ai_profile else "Gemini"
@@ -2319,12 +2426,9 @@ class BrandScheduler:
                         "QUEUED_HELD",
                     }:
                         return False
-                    delegation_enabled = _director_delegation_enabled_for_brand(
-                        getattr(self.brand, "id", None)
-                    )
                     if (
-                        delegation_enabled
-                        and source in {"scheduled", "queued_retry", "dead_letter_retry"}
+                        routing_enabled
+                        and resolved_source in _SCHEDULED_CONTENT_SOURCES
                         and today is not None
                         and hour is not None
                     ):
@@ -2440,6 +2544,14 @@ class BrandScheduler:
                 except Exception as e:
                     logger.error("[%s] job=%s — manual job claim failed: %s", self.brand.name, job_id, e)
                     return False
+
+            if director_content_routing_enabled():
+                logger.error(
+                    "[%s] job=%s — refusing legacy direct publish: Director content routing is enabled",
+                    self.brand.name, job_id,
+                )
+                _release_publish_resources()
+                return False
 
             logger.info(
                 "[%s] job=%s START | brand=%s | source=%s | agent=%s",
@@ -2809,6 +2921,18 @@ class BrandScheduler:
             _release_publish_resources()
 
     def _trigger_news(self) -> None:
+        record_content_route_decision(hold_decision(
+            reason_code="scheduled_news_safe_hold",
+            detail=(
+                "Scheduled news requires a governed news capability and workspace-scoped "
+                "Director mission; legacy direct news publication remains fenced."
+            ),
+            entry_point="scheduler.scheduled_news",
+            phase="scheduler",
+            workspace_id=getattr(self.brand, "workspace_id", ""),
+            brand_id=getattr(self.brand, "id", ""),
+            brand_status=_brand_status_value(self.brand),
+        ))
         logger.warning(
             "BrandScheduler news publication fenced: canonical V70/V71 path required"
         )
@@ -2816,6 +2940,20 @@ class BrandScheduler:
 
     def trigger_manual(self, idempotency_key: Optional[str] = None) -> dict:
         """Persist a manual publishing job and return without running the workflow."""
+        if director_content_routing_enabled():
+            _director_content_route_decision(
+                self.brand,
+                entry_point="scheduler.manual_job_intake",
+            )
+            return {
+                "ok": False,
+                "error": (
+                    "Manual content must use the shared Director mission intake; "
+                    "a legacy manual publish job was not created"
+                ),
+                "reason_code": "manual_requires_director_intake",
+                "brand": getattr(self.brand, "name", ""),
+            }
         if not self._job_service:
             return {"ok": False, "error": "Manual publishing requires durable JobService persistence"}
         if not self.ai_profile:
@@ -2900,6 +3038,7 @@ class BrandSchedulerManager:
         self._sync_count = 0
         self._supabase_client = None
         self._redis_client = None
+        self._workspace_repo = None
 
     def set_container(self, container: "ServiceContainer") -> None:
         self._container = container
@@ -2921,6 +3060,11 @@ class BrandSchedulerManager:
         try:
             from core.redis_client import UpstashRedisClient
             self._redis_client = container.try_resolve(UpstashRedisClient)
+        except Exception:
+            pass
+        try:
+            from repositories.workspace_repository import WorkspaceRepository
+            self._workspace_repo = container.try_resolve(WorkspaceRepository)
         except Exception:
             pass
 
@@ -2947,6 +3091,11 @@ class BrandSchedulerManager:
         if not self._container:
             logger.error("BrandSchedulerManager: container not set")
             return
+        if legacy_brand_allowlist_configured():
+            logger.warning(
+                "scheduler.director_rollout brand allowlist env is retired and ignored; "
+                "eligibility is workspace-scoped active brand discovery"
+            )
         self._running = True
         await self._recover_all_stale_jobs()
         await self._sync_brands()
@@ -2981,10 +3130,26 @@ class BrandSchedulerManager:
         except Exception as e:
             logger.error("Stale job recovery failed: %s", e)
 
+    def _resolve_workspace_ids(self) -> list[str]:
+        """Enumerate concrete tenant roots without a global brand-row read."""
+        return resolve_workspace_ids(self.brand_repo, self._workspace_repo)
+
     async def _sync_brands(self) -> None:
         loop = asyncio.get_running_loop()
-        brands = await loop.run_in_executor(None, self.brand_repo.find_all)
-        active_ids = set()
+        workspace_ids = await loop.run_in_executor(
+            None, self._resolve_workspace_ids,
+        )
+        if not workspace_ids:
+            logger.error(
+                "scheduler.sync no concrete workspace identity available; "
+                "refusing global brand discovery"
+            )
+            return
+        brands, active_ids = await loop.run_in_executor(
+            None,
+            lambda: discover_workspace_brands(self.brand_repo, workspace_ids),
+        )
+        active_id_set = set(active_ids)
         for brand in brands:
             status = _brand_status_value(brand)
             if status != "active":
@@ -2995,7 +3160,6 @@ class BrandSchedulerManager:
                 )
                 continue
 
-            active_ids.add(brand.id)
             if brand.id not in self._schedulers:
                 ai_profile = (
                     self.ai_repo.find_by_id(brand.ai_profile_id)
@@ -3025,14 +3189,15 @@ class BrandSchedulerManager:
             if director and hasattr(director, "enqueue_event"):
                 director.enqueue_event("brand_scheduler_sync", {
                     "total_brands": len(brands),
-                    "active_brands": len(active_ids),
+                    "active_brands": len(active_id_set),
+                    "workspaces": len(workspace_ids),
                     "schedulers_running": len(self._schedulers),
                 })
         except Exception:
             pass
 
         for bid in list(self._schedulers.keys()):
-            if bid not in active_ids:
+            if bid not in active_id_set:
                 self._schedulers[bid].stop()
                 del self._schedulers[bid]
 
