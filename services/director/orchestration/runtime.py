@@ -52,6 +52,12 @@ from .state_machine import (
 )
 from .store import MissionRuntimeStore
 from .swarm_planning import SwarmCandidate, SwarmLimits, SwarmPlan, plan_swarm
+from .adaptive_allocation import (
+    AdaptiveAllocationPlan,
+    MissionAllocationLimits,
+    PerformanceSignalProvider,
+    allocate_swarm,
+)
 from .workspace_authorization import (
     StoreWorkspacePolicyProvider,
     WorkspaceAuthorizationDecision,
@@ -90,11 +96,17 @@ class MissionOrchestrationRuntime:
         native_verification_client: Any = None,
         resource_controller: ResourceController | None = None,
         resource_cost_estimator: Callable[[str, str, int], float] | None = None,
+        performance_signals: PerformanceSignalProvider | None = None,
+        allocation_limits: MissionAllocationLimits | None = None,
     ) -> None:
         if default_timeout_seconds <= 0:
             raise ValueError("default_timeout_seconds_must_be_positive")
         self.store = store
         self.adapters = adapters
+        # Adaptive allocation is opt-in. When no signal provider is configured
+        # the swarm planner is byte-for-byte the deterministic plan_swarm path.
+        self.performance_signals = performance_signals
+        self.allocation_limits = allocation_limits
         attach_capacity_store = getattr(self.adapters, "set_capacity_store", None)
         if callable(attach_capacity_store):
             attach_capacity_store(store)
@@ -488,6 +500,29 @@ class MissionOrchestrationRuntime:
         complexity_score: float,
         limits: SwarmLimits | None,
     ) -> SwarmPlan:
+        requested_task_order, available_candidates, effective_limits = self._prepare_swarm_wave(
+            current,
+            task_ids=task_ids,
+            candidates=candidates,
+            limits=limits,
+        )
+        return self._adaptive_swarm_plan(
+            workspace_id=current.workspace_id,
+            mission_id=current.mission_id,
+            task_ids=requested_task_order,
+            candidates=available_candidates,
+            complexity_score=complexity_score,
+            effective_limits=effective_limits,
+        )
+
+    def _prepare_swarm_wave(
+        self,
+        current: MissionRuntimeSnapshot,
+        *,
+        task_ids: Sequence[str],
+        candidates: Sequence[SwarmCandidate],
+        limits: SwarmLimits | None,
+    ) -> tuple[list[str], list[SwarmCandidate], SwarmLimits]:
         mission_task_ids = set(current.task_ids)
         requested_task_order: list[str] = []
         for value in task_ids:
@@ -551,13 +586,112 @@ class MissionOrchestrationRuntime:
             max_agents_per_task=min(base.max_agents_per_task, effective_max),
             max_total_estimated_tokens=estimated_tokens_remaining,
         )
-        return plan_swarm(
-            complexity_score=complexity_score,
-            task_ids=requested_task_order,
-            candidates=available_candidates,
-            registry=self.adapters,
-            limits=effective_limits,
+        return requested_task_order, available_candidates, effective_limits
+
+    async def plan_swarm_adaptive(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str | None,
+        task_ids: Sequence[str],
+        candidates: Sequence[SwarmCandidate],
+        complexity_score: float,
+        limits: SwarmLimits | None = None,
+    ) -> tuple[AdaptiveAllocationPlan, MissionRuntimeSnapshot]:
+        """Return the full adaptive decision for an operator preview.
+
+        Read-only: identical preparation to ``preview_swarm`` and the same
+        bounded ``allocate_swarm`` selector, but the explainable decision
+        (per-candidate shifts, applied/rejected signals and reason codes) is
+        returned instead of only the selected roster. It registers no agent.
+        """
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        requested_task_order, available_candidates, effective_limits = self._prepare_swarm_wave(
+            current,
+            task_ids=task_ids,
+            candidates=candidates,
+            limits=limits,
         )
+        base = self.allocation_limits or MissionAllocationLimits()
+        allocation_limits = replace(
+            base,
+            max_agents=effective_limits.max_agents,
+            max_parallel_agents=effective_limits.max_parallel_agents,
+            max_agents_per_task=effective_limits.max_agents_per_task,
+            max_total_estimated_tokens=effective_limits.max_total_estimated_tokens,
+        )
+        decision = allocate_swarm(
+            candidates=available_candidates,
+            task_ids=requested_task_order,
+            registry=self.adapters,
+            complexity_score=complexity_score,
+            limits=allocation_limits,
+            signals=self.performance_signals,
+            workspace_id=str(workspace_id or "platform"),
+            mission_id=mission_id,
+            adaptation_enabled=self.performance_signals is not None,
+        )
+        return decision, current
+
+    def _adaptive_swarm_plan(
+        self,
+        *,
+        workspace_id: str | None,
+        mission_id: str,
+        task_ids: Sequence[str],
+        candidates: Sequence[SwarmCandidate],
+        complexity_score: float,
+        effective_limits: SwarmLimits,
+    ) -> SwarmPlan:
+        """Select the wave, optionally re-ranked by bounded observed signals.
+
+        With no signal provider configured this is the deterministic
+        ``plan_swarm`` path. With a provider, the effective mission ceilings are
+        never relaxed: the adaptive limits only replace the caps with the
+        already-clamped ``effective_limits`` values.
+        """
+        if self.performance_signals is None:
+            return plan_swarm(
+                complexity_score=complexity_score,
+                task_ids=task_ids,
+                candidates=candidates,
+                registry=self.adapters,
+                limits=effective_limits,
+            )
+        base = self.allocation_limits or MissionAllocationLimits()
+        allocation_limits = replace(
+            base,
+            max_agents=effective_limits.max_agents,
+            max_parallel_agents=effective_limits.max_parallel_agents,
+            max_agents_per_task=effective_limits.max_agents_per_task,
+            max_total_estimated_tokens=effective_limits.max_total_estimated_tokens,
+        )
+        cost_by_agent: dict[str, float] | None = None
+        if allocation_limits.max_total_cost_usd is not None and self.resource_cost_estimator is not None:
+            estimated: dict[str, float] = {}
+            for candidate in candidates:
+                try:
+                    estimated[candidate.agent_id] = self._estimate_resource_cost(
+                        engine_id=candidate.engine_id,
+                        capability=candidate.capability,
+                        estimated_tokens=candidate.estimated_tokens,
+                    )
+                except MissionTransitionRejected:
+                    estimated = {}
+                    break
+            cost_by_agent = estimated or None
+        decision = allocate_swarm(
+            candidates=candidates,
+            task_ids=task_ids,
+            registry=self.adapters,
+            complexity_score=complexity_score,
+            limits=allocation_limits,
+            signals=self.performance_signals,
+            workspace_id=str(workspace_id or "platform"),
+            mission_id=mission_id,
+            cost_by_agent=cost_by_agent,
+        )
+        return decision.swarm_plan
 
     async def spawn_agent(
         self,
