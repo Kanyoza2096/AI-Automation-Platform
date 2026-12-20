@@ -88,7 +88,7 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
             node for node in ast.walk(route)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "run_spawned_wave"
+            and node.func.id == "run_coordinated_wave"
         ]
         self.assertEqual(len(calls), 1)
         kwargs = {item.arg: item.value for item in calls[0].keywords}

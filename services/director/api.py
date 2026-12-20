@@ -280,6 +280,12 @@ class MissionWorkerWaveBody(BaseModel):
     timeout_seconds: float = Field(default=120.0, gt=0, le=120)
 
 
+class MissionColonyResolutionBody(BaseModel):
+    """Operator resolution of one open colony blocker."""
+
+    reason: str = Field(..., min_length=8, max_length=1000)
+
+
 class MissionWorkerWaveReconciliationBody(BaseModel):
     reason: str = Field(..., min_length=1, max_length=1000)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
@@ -1030,6 +1036,9 @@ def create_app(director: Director, *, redis_client=None):
 
     def _worker_wave_reconciliation_enabled() -> bool:
         return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def _colony_observability_enabled() -> bool:
+        return (os.getenv("KDO_DIRECTOR_COLONY_OBSERVABILITY_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
 
     def _safe_evidence_refs(value):
         if not isinstance(value, list):
@@ -3323,6 +3332,138 @@ def create_app(director: Director, *, redis_client=None):
             log.warning("Director worker-wave detail read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Worker-wave detail is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/orchestration/colony")
+    async def get_mission_colony_state(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read the durable mission blackboard, signals and claim state. Read-only."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if not _colony_observability_enabled():
+            raise HTTPException(404, "Director colony observability is disabled")
+        runtime = _get_mission_runtime()
+        try:
+            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            board = await runtime.store.read_colony_board(
+                workspace_id=workspace_id, mission_id=mission_id, limit=200
+            )
+            expired = await runtime.store.assess_expired_colony_claims(
+                workspace_id=workspace_id, mission_id=mission_id, limit=100
+            )
+
+            def _bounded(item, fields):
+                return {
+                    key: (str(item.get(key))[:2000] if isinstance(item.get(key), str) else item.get(key))
+                    for key in fields
+                }
+
+            artifacts = [
+                _bounded(item, (
+                    "entry_id", "kind", "task_id", "author_role", "author_agent_id",
+                    "version", "content_ref", "content_summary", "content_digest",
+                    "supersedes", "provenance", "created_at",
+                ))
+                for item in board.get("artifacts") or []
+                if isinstance(item, Mapping)
+            ]
+            signals = [
+                _bounded(item, (
+                    "signal_id", "kind", "task_id", "author_role", "author_agent_id",
+                    "summary", "resolves_signal_id", "evidence_ref", "created_at",
+                ))
+                for item in board.get("signals") or []
+                if isinstance(item, Mapping)
+            ]
+            claims = [
+                _bounded(item, (
+                    "claim_id", "task_id", "work_key", "owner_id", "status",
+                    "lease_expires_at", "created_at",
+                ))
+                for item in board.get("claims") or []
+                if isinstance(item, Mapping)
+            ]
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "artifacts": artifacts,
+                "signals": signals,
+                "claims": claims,
+                "expired_claims": [
+                    _bounded(item, (
+                        "claim_id", "task_id", "work_key", "owner_id",
+                        "lease_expires_at", "recovery_classification",
+                        "automatic_retry_permitted",
+                    ))
+                    for item in expired
+                    if isinstance(item, Mapping)
+                ],
+                "read_only": True,
+                "automatic_retry_permitted": False,
+                "external_action_authority_granted": False,
+                "authority": "advisory_only",
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director colony state read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Colony state is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/colony/signals/{signal_id}/resolve")
+    async def resolve_mission_colony_blocker(
+        mission_id: str,
+        signal_id: str,
+        body: MissionColonyResolutionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record an operator resolution for one open colony blocker.
+
+        This clears a coordination signal only. It grants no capability, approves
+        no task, verifies no work and authorizes no publication.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_operator(request, workspace_id)
+        if not _colony_observability_enabled():
+            raise HTTPException(404, "Director colony observability is disabled")
+        runtime = _get_mission_runtime()
+        try:
+            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            reason = str(body.reason).strip()
+            resolution_id = hashlib.sha256(
+                f"{mission_id}|resolution|{signal_id}|{actor_id}|{reason}".encode("utf-8")
+            ).hexdigest()
+            result = await runtime.store.publish_colony_signal(
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                signal_id=resolution_id,
+                kind="resolution",
+                summary=f"Operator resolution: {reason}"[:2000],
+                author_role="operator",
+                author_agent_id=actor_id,
+                resolves_signal_id=signal_id,
+            )
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "blocker_signal_id": signal_id,
+                "resolution_signal_id": resolution_id,
+                "resolved": True,
+                "replayed": bool(result.get("replayed")),
+                "authority": "advisory_only",
+                "external_actions_permitted": False,
+                "task_approval_or_verification_performed": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director colony blocker resolution failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Colony blocker resolution could not be confirmed") from exc
+
     @app.post("/missions/{mission_id}/orchestration/worker-waves/{wave_id}/reconcile")
     async def reconcile_mission_worker_wave(
         mission_id: str,
@@ -4138,8 +4279,8 @@ def create_app(director: Director, *, redis_client=None):
                     "depends_on": depends_on,
                     **safe_preview,
                 }
-            from .orchestration.worker_loop import run_spawned_wave
-            result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
+            from .orchestration.colony import run_coordinated_wave
+            result = await run_coordinated_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
                 agent_ids=body.agent_ids, objectives=derived_objectives, inputs_by_agent=derived_inputs,
                 idempotency_prefix=body.idempotency_prefix, correlation_id=body.correlation_id,
                 timeout_seconds=body.timeout_seconds, director_id=_trusted_actor(request))
