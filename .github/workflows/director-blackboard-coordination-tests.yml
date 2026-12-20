@@ -4,9 +4,11 @@ on:
   pull_request:
     paths:
       - "services/director/orchestration/blackboard_coordination.py"
+      - "services/director/orchestration/colony.py"
       - "services/director/orchestration/blackboard.py"
       - "services/director/orchestration/worker_loop.py"
       - "tests/test_blackboard_coordination.py"
+      - "tests/test_director_colony_blackboard_integration.py"
       - "tests/test_blackboard.py"
       - "tests/test_director_governed_worker_loop.py"
       - ".github/workflows/director-blackboard-coordination-tests.yml"
@@ -15,9 +17,11 @@ on:
       - staging
     paths:
       - "services/director/orchestration/blackboard_coordination.py"
+      - "services/director/orchestration/colony.py"
       - "services/director/orchestration/blackboard.py"
       - "services/director/orchestration/worker_loop.py"
       - "tests/test_blackboard_coordination.py"
+      - "tests/test_director_colony_blackboard_integration.py"
       - ".github/workflows/director-blackboard-coordination-tests.yml"
 
 permissions:
@@ -49,6 +53,7 @@ jobs:
       - name: Run blackboard coordination contract and executor integration tests
         run: |
           python -m pytest -q tests/test_blackboard_coordination.py
+          python -m pytest -q tests/test_director_colony_blackboard_integration.py
           python -m pytest -q tests/test_blackboard.py
           python -m pytest -q tests/test_director_governed_worker_loop.py
           python -m pytest -q tests/test_dispatch_gate.py
