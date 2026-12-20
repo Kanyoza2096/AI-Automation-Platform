@@ -320,7 +320,7 @@ Branch `feat/director-bounded-swarm-colony` (from `staging`). Contract:
 
 ## Bounded swarm colony Phase 2 (2026-12-20, branch `feat/director-bounded-swarm-colony`, PR #862)
 
-- Durable colony substrate: migration 234 (`director_colony_artifacts`,
+- Durable colony substrate: migration 234 (`director_colony_blackboard`,
   `director_colony_signals`, `director_colony_claims` + atomic RPCs),
   `orchestration/colony.py` (`run_coordinated_wave`), and store wrappers.
 - The live `POST /missions/{id}/orchestration/worker-wave` route now calls
