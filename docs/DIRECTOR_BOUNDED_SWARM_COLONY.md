@@ -172,3 +172,43 @@ Local commands and results are recorded in the pull request. Coverage includes:
   compatible with #856: the colony passes `timeout_seconds` unchanged and the
   gate still runs before any durable claim.
 - `api.py` changes are in regions untouched by #853, #855 and #857.
+
+## 9. Phase 4 context guard integration (PR #859)
+
+The live worker-wave route now has one dispatch order:
+
+1. read each canonical persisted task;
+2. derive objectives and bounded inputs from that task only;
+3. ask Phase 4 for a mission context decision;
+4. acquire durable colony claims only if the context permits dispatch;
+5. run the bounded wave and publish artifacts/signals;
+6. release claims in `finally`.
+
+`_require_worker_wave_dispatch_context` in `services/director/api.py` enforces
+step 3. It calls `runtime.mission_context(...)` from PR #859 and fails closed:
+
+- missing builder -> `503 worker_wave_context_unavailable:phase4_not_deployed`;
+- builder raises -> `503 worker_wave_context_unavailable:assembly_failed`;
+- builder returns `None` -> `503 worker_wave_context_unavailable:no_derivable_route`;
+- `dispatch_permitted` false -> `409 worker_wave_context_blocked:<reason codes>`.
+
+A `None` context is not treated as "no guard". The wave cannot dispatch without
+a route decision, because the 2026-12-17 incident was exactly an undecidable
+route (75s adapter budget against a 90s+30s fallback chain).
+
+Dependency and merge order:
+
+- #859 adds `MissionOrchestrationRuntime.mission_context`, `MissionContext` and
+  `GET /missions/{id}/orchestration/context`. This branch does not re-implement
+  them.
+- Both PRs edit the same block in `run_mission_worker_wave`, immediately after
+  `derived_inputs[agent_id]` is populated and before the wave is dispatched.
+  The merge conflict is one hunk. Resolve it by keeping the guard call above
+  and `run_coordinated_wave` below; drop #859's inline `wave_context` block.
+- Merge #859 first, or rebase this branch onto #859. If this branch is merged
+  alone, the route returns `worker_wave_context_unavailable:phase4_not_deployed`
+  rather than silently dispatching without the context blockers.
+
+The colony remains coordination-only. The context decision can block dispatch
+and publishing, but it cannot approve tasks, create objectives, grant
+permissions, exceed budgets or bypass the Action Kernel.

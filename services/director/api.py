@@ -22,7 +22,7 @@ import logging
 import math
 import os
 import re
-from typing import Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 # FastAPI's dependency injection recognizes starlette.requests.Request.
 # Importing it at module scope (not inside create_app) ensures every
@@ -668,6 +668,59 @@ def _publication_projection(
         outbox_states=outbox_states,
         task_statuses=task_statuses,
     )
+
+
+async def _require_worker_wave_dispatch_context(
+    runtime: Any,
+    *,
+    mission_id: str,
+    workspace_id: str,
+    agent_ids: list[str],
+    wave_budget_seconds: float | None,
+    brief: str,
+) -> Any:
+    """Fail closed unless Phase 4 mission context permits this wave.
+
+    ``runtime.mission_context`` is the Phase 4 join between role planning,
+    route-aware deadlines and precedent retrieval. It must run after the
+    task-derived objectives/inputs are assembled and before any durable colony
+    claim is acquired, so a refused or unavailable context leaves no state.
+
+    Any assembly failure, missing builder, or undecidable route is an explicit
+    unavailable state. A ``None`` context is never treated as "no guard": the
+    wave cannot be dispatched without a route decision.
+    """
+    from fastapi import HTTPException
+
+    build_context = getattr(runtime, "mission_context", None)
+    if not callable(build_context):
+        raise HTTPException(503, "worker_wave_context_unavailable:phase4_not_deployed")
+    try:
+        context = await build_context(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            agent_ids=agent_ids,
+            wave_budget_seconds=wave_budget_seconds,
+            brief=brief,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning(
+            "Director worker wave context assembly failed: %s", type(exc).__name__
+        )
+        raise HTTPException(
+            503, "worker_wave_context_unavailable:assembly_failed"
+        ) from exc
+    if context is None:
+        raise HTTPException(503, "worker_wave_context_unavailable:no_derivable_route")
+    if not bool(getattr(context, "dispatch_permitted", False)):
+        blockers = tuple(str(item) for item in (getattr(context, "dispatch_blockers", ()) or ()))
+        raise HTTPException(
+            409,
+            "worker_wave_context_blocked:" + ",".join(blockers),
+        )
+    return context
 
 
 def create_app(director: Director, *, redis_client=None):
@@ -4279,6 +4332,16 @@ def create_app(director: Director, *, redis_client=None):
                     "depends_on": depends_on,
                     **safe_preview,
                 }
+            # Phase 4 context guard: run after task-derived objectives/inputs
+            # are assembled and before any durable colony claim is acquired.
+            await _require_worker_wave_dispatch_context(
+                runtime,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                agent_ids=body.agent_ids,
+                wave_budget_seconds=body.timeout_seconds,
+                brief=next(iter(derived_objectives.values()), mission_id),
+            )
             from .orchestration.colony import run_coordinated_wave
             result = await run_coordinated_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
                 agent_ids=body.agent_ids, objectives=derived_objectives, inputs_by_agent=derived_inputs,

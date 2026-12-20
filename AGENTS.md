@@ -317,3 +317,24 @@ Branch `feat/director-bounded-swarm-colony` (from `staging`). Contract:
   broad director subset (1945 passed) with no new failures versus `staging`.
 - Open: revision path per task, full artifact bodies (currently bounded summary
   plus `content_ref`), automatic blocker resolution (operator-only today).
+
+## Bounded swarm colony Phase 2 (2026-12-20, branch `feat/director-bounded-swarm-colony`, PR #862)
+
+- Durable colony substrate: migration 234 (`director_colony_artifacts`,
+  `director_colony_signals`, `director_colony_claims` + atomic RPCs),
+  `orchestration/colony.py` (`run_coordinated_wave`), and store wrappers.
+- The live `POST /missions/{id}/orchestration/worker-wave` route now calls
+  `_require_worker_wave_dispatch_context` after task-derived objectives/inputs
+  and before any colony claim. It requires Phase 4 PR #859's
+  `MissionOrchestrationRuntime.mission_context` and fails closed:
+  503 `worker_wave_context_unavailable:*` for missing builder/exception/None,
+  409 `worker_wave_context_blocked:<codes>` for blockers.
+- Do not merge #862 before #859. Both edit the same `run_mission_worker_wave`
+  block; resolve by keeping the guard call and `run_coordinated_wave`, dropping
+  #859's inline `wave_context` block.
+- Tests: `tests/test_director_colony.py` (31), `tests/test_director_colony_api.py` (3),
+  `tests/test_director_colony_dispatch_integration.py` (6),
+  `tests/test_director_colony_claims_postgres.py` (8, opt-in),
+  `tests/director/test_worker_wave_task_binding_contract.py` (13 incl. 2 guard contracts).
+- CI: colony tests added to `director-swarm-focused-tests.yml` (`swarm-focused` and
+  `worker-wave-postgres-concurrency`).
