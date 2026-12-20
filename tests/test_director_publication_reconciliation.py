@@ -495,3 +495,32 @@ def test_outbox_record_loader_is_tenant_scoped(monkeypatch):
         [{"outbox_id": OUTBOX_ID}], workspace_id="workspace-other"
     )
     assert cross_tenant == {}
+
+
+def test_outbox_record_loader_preserves_lookup_failure_as_unavailable(monkeypatch):
+    from services.director import api
+    import core.publish_outbox as outbox_module
+
+    def unavailable(item_id, workspace_id=None):
+        raise RuntimeError("temporary database read failure")
+
+    monkeypatch.setattr(outbox_module.publish_outbox, "get", unavailable)
+
+    with pytest.raises(api.PublicationOutboxLookupUnavailable, match="outbox_lookup_unavailable"):
+        api._load_publication_outbox_records(
+            [{"outbox_id": OUTBOX_ID}], workspace_id=WORKSPACE_ID
+        )
+
+
+def test_outbox_record_loader_keeps_confirmed_absence_distinct(monkeypatch):
+    from services.director import api
+    import core.publish_outbox as outbox_module
+
+    monkeypatch.setattr(
+        outbox_module.publish_outbox, "get", lambda item_id, workspace_id=None: None
+    )
+
+    records = api._load_publication_outbox_records(
+        [{"outbox_id": OUTBOX_ID}], workspace_id=WORKSPACE_ID
+    )
+    assert records == {}
