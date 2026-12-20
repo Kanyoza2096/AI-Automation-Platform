@@ -43,6 +43,7 @@ from .publication_receipts import (
     receipt_idempotency_key,
 )
 from .context_assembly import (
+    ROUTE_BLOCKER_AGENT_UNAVAILABLE,
     MissionContext,
     MissionContextRequest,
     ReviewerVeto,
@@ -3672,9 +3673,11 @@ class MissionOrchestrationRuntime:
         a pure read: it spawns nothing, invokes no provider and grants no
         authority. ``publish_permitted`` is always ``False``.
 
-        Returns ``None`` for platform scope or when no agent route can be
-        derived, so callers keep their existing dispatch guards instead of
-        inventing a route.
+        Returns ``None`` only when nothing is selected (no route to derive), so
+        callers keep their own empty-selection guard. Once agents are selected,
+        an executable agent whose engine route cannot be resolved is a hard
+        dispatch blocker: the wave fails closed instead of routing only the
+        agents that happened to resolve.
         """
         if not str(workspace_id or "").strip():
             return None
@@ -3688,11 +3691,22 @@ class MissionOrchestrationRuntime:
             for agent_id in (agent_ids if agent_ids is not None else agents.keys())
             if str(agent_id).strip()
         ]
+        if not selected:
+            return None
+
         entries: list[RolePlanEntry] = []
         engine_timeouts: dict[str, float] = {}
+        route_blockers: set[str] = set()
+
+        def _block_route(agent_id: str) -> None:
+            route_blockers.add(ROUTE_BLOCKER_AGENT_UNAVAILABLE)
+            route_blockers.add(f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:{agent_id}")
+
         for agent_id in selected:
             agent = agents.get(agent_id)
             if not isinstance(agent, Mapping):
+                # A selected agent with no persisted record cannot be routed.
+                _block_route(agent_id)
                 continue
             capability = str(agent.get("capability") or "").strip()
             entries.append(
@@ -3703,34 +3717,58 @@ class MissionOrchestrationRuntime:
                 )
             )
             engine_id = str(agent.get("engine_id") or "").strip()
-            if engine_id and engine_id not in engine_timeouts:
-                seconds = self._adapter_route_seconds(engine_id)
-                if seconds is not None:
-                    engine_timeouts[engine_id] = seconds
-        if not entries or not engine_timeouts:
-            return None
+            if not engine_id:
+                # No engine means no route. Never drop the agent silently.
+                _block_route(agent_id)
+                continue
+            if engine_id in engine_timeouts:
+                continue
+            seconds = self._adapter_route_seconds(engine_id)
+            if seconds is None:
+                # Missing / malformed / non-finite / <=0 route, or the adapter
+                # lookup failed. Fail closed rather than route the rest.
+                _block_route(agent_id)
+            else:
+                engine_timeouts[engine_id] = seconds
+
         # Agents in one wave run in parallel, so the wave budget must cover the
         # slowest single route, not the sum of every agent's route.
-        slowest_engine = max(engine_timeouts, key=lambda item: engine_timeouts[item])
-        required_seconds = engine_timeouts[slowest_engine]
-        budget = (
-            float(wave_budget_seconds)
-            if wave_budget_seconds is not None
-            else required_seconds
-        )
-        role_plan = RolePlan(
-            mission_id=mission_id,
-            workspace_id=str(workspace_id),
-            entries=tuple(entries),
+        route_attempts: tuple[RouteAttempt, ...] = ()
+        required_seconds = 0.0
+        if engine_timeouts:
+            slowest_engine = max(
+                engine_timeouts, key=lambda item: engine_timeouts[item]
+            )
+            required_seconds = engine_timeouts[slowest_engine]
+            route_attempts = (
+                RouteAttempt(
+                    provider=slowest_engine, timeout_seconds=required_seconds
+                ),
+            )
+        if wave_budget_seconds is not None:
+            budget = float(wave_budget_seconds)
+        elif route_attempts:
+            budget = required_seconds
+        else:
+            # No resolvable route: the route blockers already fail the wave, so
+            # the budget is only a placeholder that never reaches dispatch.
+            budget = float(self.default_timeout_seconds)
+        role_plan = (
+            RolePlan(
+                mission_id=mission_id,
+                workspace_id=str(workspace_id),
+                entries=tuple(entries),
+            )
+            if entries
+            else None
         )
         request = MissionContextRequest(
             mission_id=mission_id,
             workspace_id=str(workspace_id),
             brief=str(brief or f"Mission {mission_id}")[:4000],
-            route_attempts=(
-                RouteAttempt(provider=slowest_engine, timeout_seconds=required_seconds),
-            ),
+            route_attempts=route_attempts,
             wave_budget_seconds=budget,
+            route_blockers=tuple(sorted(route_blockers)),
             sector=str(sector or ""),
             capabilities=tuple(
                 sorted({entry.capability_ref for entry in entries if entry.capability_ref})

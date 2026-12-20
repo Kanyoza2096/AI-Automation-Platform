@@ -20,7 +20,7 @@ authority.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -28,7 +28,7 @@ from services.director.evidence_verification import (
     build_verification_record,
     evidence_hashes_for_refs,
 )
-from services.director.ooda_learning import OODALearner
+from services.director.ooda_learning import OODALearner, OODALearningError
 from services.director.orchestration import (
     AdapterRegistry,
     MissionOrchestrationRuntime,
@@ -241,7 +241,7 @@ async def test_full_lifecycle_wave_to_verified_outcome_to_ooda_signal():
         idempotency_key="p4-assign-1",
         correlation_id="corr-p4",
     )
-    approved_at = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)
+    approved_at = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
     await runtime.approve_task(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -292,7 +292,7 @@ async def test_full_lifecycle_wave_to_verified_outcome_to_ooda_signal():
         signal_id=signals[0].signal_id, change="Prefer evidence-dense research prompts."
     )
     assert proposal.status == "PROPOSED"
-    with pytest.raises(Exception):
+    with pytest.raises(OODALearningError):
         runtime.ooda_learner.activate(proposal_id=proposal.proposal_id, activated_by="director")
 
 
@@ -349,7 +349,7 @@ async def test_self_attested_verification_is_rejected_and_produces_no_signal():
         idempotency_key="p4-assign-1",
         correlation_id="corr-p4",
     )
-    approved_at = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)
+    approved_at = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
     await runtime.approve_task(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -422,7 +422,7 @@ async def test_cross_workspace_verification_is_rejected():
         idempotency_key="p4-assign-1",
         correlation_id="corr-p4",
     )
-    approved_at = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)
+    approved_at = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
     await runtime.approve_task(
         mission_id=store.mission_id, workspace_id=store.workspace_id,
         task_id=store.task_id, operator_id="operator-1", approved_at=approved_at,
@@ -524,7 +524,7 @@ async def test_canonical_verified_task_feeds_ooda_signal_via_verify_task():
         idempotency_key="p4c-assign",
         correlation_id="corr-p4c",
     )
-    approved_at = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)
+    approved_at = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
     await runtime.approve_task(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -586,3 +586,201 @@ async def test_canonical_verified_task_feeds_ooda_signal_via_verify_task():
     assert len(signals) == 1
     assert signals[0].value == 1.0
     assert signals[0].capability == CAPABILITY
+
+
+
+# --- Fail-closed route derivation regression tests -------------------------
+#
+# The real AdapterRegistry rejects malformed timeouts at registration time, so
+# these tests inject a controlled stub registry to exercise the route
+# derivation unit directly. Every branch must fail closed: a selected agent
+# whose engine route cannot be resolved is never silently dropped.
+
+from services.director.orchestration.context_assembly import (
+    ROUTE_BLOCKER_AGENT_UNAVAILABLE,
+)
+
+
+class _RouteAdapter:
+    def __init__(self, *, timeout_seconds=5.0, route_chain=None):
+        self.timeout_seconds = timeout_seconds
+        if route_chain is not None:
+            self.route_chain = route_chain
+
+
+class _StubAdapters:
+    def __init__(self, mapping, *, raising=()):
+        self._mapping = mapping
+        self._raising = set(raising)
+
+    def get(self, engine_id):
+        if engine_id in self._raising:
+            raise RuntimeError("adapter_lookup_failed")
+        return self._mapping[engine_id]
+
+
+def _agent_record(task_id, engine_id, capability="research.analyze"):
+    return {
+        "task_id": task_id,
+        "engine_id": engine_id,
+        "capability": capability,
+        "status": "spawned",
+    }
+
+
+def _seed_agents(store, mapping):
+    store.row["state_snapshot"]["agents"].update(mapping)
+
+
+async def _context(store, runtime, budget=120.0):
+    return await runtime.mission_context(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        wave_budget_seconds=budget,
+    )
+
+
+@pytest.mark.asyncio
+async def test_mission_context_all_valid_routes_uses_slowest_not_sum():
+    store = _store(mission_id="mission-phase4-maxroute")
+    runtime = _runtime(store)
+    _seed_agents(
+        store,
+        {
+            "agent-fast": _agent_record(store.task_id, "engine-fast"),
+            "agent-slow": _agent_record(store.task_id, "engine-slow"),
+        },
+    )
+    runtime.adapters = _StubAdapters(
+        {
+            "engine-fast": _RouteAdapter(timeout_seconds=5.0),
+            "engine-slow": _RouteAdapter(timeout_seconds=12.0),
+        }
+    )
+
+    context = await _context(store, runtime)
+    assert context is not None
+    assert context.dispatch_permitted is True
+    assert context.publish_permitted is False
+    plan = context.deadline_plan
+    assert plan is not None
+    # Parallel wave: the budget must cover the slowest route, not the 5+12 sum.
+    assert plan.total_required_seconds == 12.0
+    assert len(plan.attempts) == 1
+    assert plan.attempts[0].provider == "engine-slow"
+
+
+@pytest.mark.asyncio
+async def test_mission_context_mixed_valid_and_unknown_engine_fails_closed():
+    store = _store(mission_id="mission-phase4-mixed")
+    runtime = _runtime(store)
+    _seed_agents(
+        store,
+        {
+            "agent-ok": _agent_record(store.task_id, "engine-ok"),
+            "agent-missing": _agent_record(store.task_id, "engine-missing"),
+        },
+    )
+    runtime.adapters = _StubAdapters(
+        {"engine-ok": _RouteAdapter(timeout_seconds=5.0)}
+    )
+
+    context = await _context(store, runtime)
+    assert context is not None
+    assert context.dispatch_permitted is False
+    assert context.publish_permitted is False
+    assert ROUTE_BLOCKER_AGENT_UNAVAILABLE in context.dispatch_blockers
+    assert (
+        f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:agent-missing"
+        in context.dispatch_blockers
+    )
+    # The resolvable agent still contributes its route; it is not dropped.
+    assert context.deadline_plan is not None
+    assert context.deadline_plan.total_required_seconds == 5.0
+
+
+@pytest.mark.asyncio
+async def test_mission_context_executable_agent_without_engine_fails_closed():
+    store = _store(mission_id="mission-phase4-noengine")
+    runtime = _runtime(store)
+    _seed_agents(store, {"agent-noengine": _agent_record(store.task_id, "")})
+    runtime.adapters = _StubAdapters({})
+
+    context = await _context(store, runtime)
+    assert context is not None
+    assert context.dispatch_permitted is False
+    assert ROUTE_BLOCKER_AGENT_UNAVAILABLE in context.dispatch_blockers
+    assert (
+        f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:agent-noengine"
+        in context.dispatch_blockers
+    )
+    assert context.deadline_plan is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "adapter",
+    [
+        _RouteAdapter(timeout_seconds="not-a-number"),
+        _RouteAdapter(timeout_seconds=0),
+        _RouteAdapter(timeout_seconds=-3.0),
+        _RouteAdapter(timeout_seconds=float("nan")),
+        _RouteAdapter(timeout_seconds=float("inf")),
+        _RouteAdapter(route_chain=[{"timeout_seconds": "bad"}]),
+        _RouteAdapter(route_chain=[10.0, -1.0]),
+        _RouteAdapter(route_chain=[float("inf")]),
+        _RouteAdapter(route_chain=["not-a-number"]),
+    ],
+)
+async def test_mission_context_malformed_route_fails_closed(adapter):
+    store = _store(mission_id="mission-phase4-malformed")
+    runtime = _runtime(store)
+    _seed_agents(store, {"agent-bad": _agent_record(store.task_id, "engine-bad")})
+    runtime.adapters = _StubAdapters({"engine-bad": adapter})
+
+    context = await _context(store, runtime)
+    assert context is not None
+    assert context.dispatch_permitted is False
+    assert ROUTE_BLOCKER_AGENT_UNAVAILABLE in context.dispatch_blockers
+    assert (
+        f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:agent-bad"
+        in context.dispatch_blockers
+    )
+    assert context.deadline_plan is None
+
+
+@pytest.mark.asyncio
+async def test_mission_context_adapter_lookup_exception_fails_closed():
+    store = _store(mission_id="mission-phase4-lookup")
+    runtime = _runtime(store)
+    _seed_agents(store, {"agent-boom": _agent_record(store.task_id, "engine-boom")})
+    runtime.adapters = _StubAdapters({}, raising={"engine-boom"})
+
+    context = await _context(store, runtime)
+    assert context is not None
+    assert context.dispatch_permitted is False
+    assert ROUTE_BLOCKER_AGENT_UNAVAILABLE in context.dispatch_blockers
+    assert (
+        f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:agent-boom"
+        in context.dispatch_blockers
+    )
+
+
+@pytest.mark.asyncio
+async def test_mission_context_missing_agent_record_fails_closed():
+    store = _store(mission_id="mission-phase4-missing-record")
+    runtime = _runtime(store)
+    runtime.adapters = _StubAdapters({})
+
+    context = await runtime.mission_context(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_ids=["agent-ghost"],
+        wave_budget_seconds=120.0,
+    )
+    assert context is not None
+    assert context.dispatch_permitted is False
+    assert (
+        f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:agent-ghost"
+        in context.dispatch_blockers
+    )

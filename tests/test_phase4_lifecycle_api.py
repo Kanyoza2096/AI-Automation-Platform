@@ -61,6 +61,8 @@ def _build_app(monkeypatch, runtime):
         request.state.request_context = SimpleNamespace(
             workspace_id="workspace-1",
             principal_id="trusted-user-123",
+            principal_type="human",
+            auth_method="supabase_jwt",
             role="owner",
             species_privileges=False,
         )
@@ -124,3 +126,77 @@ def test_learning_signals_endpoint_reports_unconfigured_learner(monkeypatch):
     payload = response.json()
     assert payload["configured"] is False
     assert payload["signals"] == []
+
+
+class _WaveRuntime:
+    """Runtime fake for the worker-wave dispatch gate."""
+
+    def __init__(self, *, fail_closed: bool):
+        self.ooda_learner = _Learner()
+        self._fail_closed = fail_closed
+        self._snapshot = SimpleNamespace(
+            mission_id="mission-1",
+            scope_type="workspace",
+            workspace_id="workspace-1",
+            version=1,
+            status="running",
+            phase="collaboration",
+            task_ids=("task-1",),
+            state_snapshot={
+                "agents": {
+                    "agent-1": {
+                        "task_id": "task-1",
+                        "capability": "research.analyze",
+                        "engine_id": "engine-x",
+                    }
+                }
+            },
+        )
+        self.store = SimpleNamespace(get_workspace_task=self._get_task)
+
+    async def _get_task(self, **kwargs):
+        return {
+            "id": "task-1",
+            "status": "approval_required",
+            "payload": {
+                "id": "task-1",
+                "description": "Research the admitted topic.",
+                "capability": "research.analyze",
+                "success_criteria": ["be right"],
+                "depends_on": [],
+            },
+        }
+
+    async def load_snapshot(self, **kwargs):
+        return self._snapshot
+
+    async def mission_context(self, **kwargs):
+        blockers = ("agent_route_unavailable",) if self._fail_closed else ()
+        return MissionContext(
+            mission_id="mission-1",
+            workspace_id="workspace-1",
+            dispatch_blockers=blockers,
+            publish_blockers=("publish_requires_action_kernel_and_approval",),
+        )
+
+
+def _wave_body():
+    return {
+        "agent_ids": ["agent-1"],
+        "idempotency_prefix": "wave-12345678",
+        "correlation_id": "corr-12345678",
+        "timeout_seconds": 60.0,
+    }
+
+
+def test_worker_wave_dispatch_gate_blocks_on_fail_closed_context(monkeypatch):
+    app = _build_app(monkeypatch, _WaveRuntime(fail_closed=True))
+    response = TestClient(app).post(
+        "/missions/mission-1/orchestration/worker-wave",
+        json=_wave_body(),
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == (
+        "worker_wave_context_blocked:agent_route_unavailable"
+    )
