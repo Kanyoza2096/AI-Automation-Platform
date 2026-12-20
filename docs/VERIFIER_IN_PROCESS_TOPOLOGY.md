@@ -35,6 +35,7 @@ Render service: kdo app container (512 MiB)
 Render service: kdo app container (512 MiB)
 └── root supervisor (honcho)
     ├── web -> kdo_process_launcher web -> gunicorn main:app (UID 1000)
+    │          ├── canonical LLMGateway / AIOrchestrator (booted once)
     │          ├── /internal/verification/* served in-process by main:app
     │          └── /health/* unchanged
     └── worker -> kdo_process_launcher worker (UID 1003)   [separate deployment owns the real worker]
@@ -43,6 +44,37 @@ Render service: kdo app container (512 MiB)
 There is exactly one Python interpreter and one Uvicorn/Gunicorn worker serving
 both the platform API and the verifier routes. No subprocess, background
 thread server, loopback proxy or second interpreter is started.
+
+## Gateway ownership and startup timing
+
+The verifier does **not** construct an `LLMGateway`. `build_verification_components`
+installs a lazy `CanonicalLLMGateway` handle that resolves
+`ai.gateway.get_llm_gateway()` on first review or readiness probe. That object is
+the process singleton the Director container boots and binds to its
+`AIOrchestrator`; there is no second gateway, provider client set or orchestrator.
+
+The verifier is composed during `lifespan` startup, immediately after
+`boot_infrastructure` has booted the canonical gateway/orchestrator and after
+the Director routes are mounted, but before the application yields to serve
+traffic. Composition therefore imports no provider stack at module import time,
+and a route cannot be served before it is registered. If composition or
+configuration fails, the application still boots with the verifier paths
+answering an explicit `503` and readiness reporting the reason; no verification
+is fabricated.
+
+Because the gateway is shared, the verifier shares its provider circuit breaker
+and daily token budget with platform traffic. An open circuit makes review
+unavailable and verification fails closed (`503`); it never relaxes verification.
+Readiness depends on provider configuration and caller policy, not on circuit
+state. Deployments that require independent verifier capacity should keep using
+the standalone two-process path.
+
+Caller policy: the gateway's default `LLM_ALLOWED_CALLERS` already contains
+`verification_reviewer`. When a deployment overrides that variable, the root
+launcher appends `verification_reviewer` for the web process while preserving
+every existing entry (and leaves `*`/`all` untouched). This matches the caller
+the former standalone verifier process used; it grants no verification or
+publishing authority by itself.
 
 ## What is unchanged
 
@@ -136,8 +168,12 @@ It is a transport optimisation, not an authority shortcut. The existing
 - The verifier adapters (signing key object, reviewer, evidence source, task
   reader, record store, DPoP replay client) are allocated once at composition.
   Per-request database connections are opened and closed inside the adapters.
+- No second `LLMGateway`, orchestrator or provider client set is created. The
+  reviewer resolves the existing process gateway lazily, so the residual
+  duplicate-client footprint is zero provider clients.
 - The single process-lifetime DPoP replay client is closed once during app
-  shutdown.
+  shutdown. The canonical gateway is owned by the application, not the verifier,
+  and is not closed by verifier shutdown.
 - No subprocess fork, no second Uvicorn server socket, no proxy connection pool.
 
 ## Verification performed
@@ -153,8 +189,16 @@ The tests assert, among other things:
 - missing/invalid configuration returns 503 and `not_configured`;
 - a forged or cross-workspace record can never return a success;
 - installation adds no lifespan handlers and a second install is rejected;
+- composition creates no second `LLMGateway` and resolves the canonical
+  singleton only on first use;
+- the verifier is composed after canonical boot and before serving;
+- closing verifier resources is idempotent;
+- composition failure registers an explicit fail-closed 503;
+- importing the integration module loads neither the verifier runtime nor
+  `ai.gateway`;
 - the Procfile no longer starts a verifier process;
-- only the web process receives verifier configuration.
+- only the web process receives verifier configuration, and its caller
+  allowlist gains `verification_reviewer` without losing existing entries.
 
 ## Rollback
 

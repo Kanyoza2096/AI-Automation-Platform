@@ -40,6 +40,7 @@ from services.verification.integration import (
     READY,
     VERIFICATION_ROUTE_PREFIX,
     VerificationIntegrationStatus,
+    close_in_process_verification,
     in_process_verification_client,
     install_in_process_verification,
     install_verification_components,
@@ -47,6 +48,7 @@ from services.verification.integration import (
 )
 from services.verification.key_provider import VerificationSigningKey
 from services.verification.runtime import (
+    CanonicalLLMGateway,
     VERIFIER_ID_ENV,
     SIGNING_KEY_ID_ENV,
     SIGNING_PRIVATE_KEY_ENV,
@@ -61,6 +63,8 @@ from services.verification.runtime import (
     DPOP_REDIS_URL_ENV,
     DPOP_REDIS_TOKEN_ENV,
     VerificationRuntimeComponents,
+    VerificationRuntimeConfig,
+    build_verification_components,
 )
 from services.verification.supervisor_health import (
     InProcessVerificationReadinessProbe,
@@ -591,8 +595,25 @@ def _procfile_lines() -> list[str]:
 def test_main_wires_in_process_verifier_and_not_the_loopback_proxy():
     source = _main_source()
     assert "install_in_process_verification(app)" in source
+    assert "close_in_process_verification(app)" in source
     assert "register_verification_proxy" not in source
     assert "services.verification.proxy" not in source
+
+
+def test_main_composes_verifier_after_boot_and_before_yield():
+    source = _main_source()
+    lifespan_start = source.index("async def lifespan(app: FastAPI):")
+    create_app_start = source.index("def create_app() -> FastAPI:")
+    install_at = source.index("install_in_process_verification(app)")
+    boot_at = source.index("await boot_infrastructure(app, container)")
+    yield_at = source.index("        yield", lifespan_start)
+
+    # Composition happens in lifespan, not during module-import-time app assembly.
+    assert lifespan_start < install_at < create_app_start
+    # The canonical gateway/orchestrator must be booted first.
+    assert boot_at < install_at
+    # Routes must exist before the app yields to serve traffic.
+    assert install_at < yield_at
 
 
 def test_procfile_no_longer_launches_a_separate_verifier_process():
@@ -669,3 +690,210 @@ def test_worker_process_never_receives_verifier_config(monkeypatch, tmp_path):
     env = captured["env"]
     assert not any(str(key).startswith("KDO_VERIFICATION_") for key in env)
     assert captured["uid"] == 1003
+
+
+class _CountingGateway:
+    """Minimal stand-in for the process-wide LLMGateway."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def complete_async_structured(self, prompt, **kwargs):
+        self.calls += 1
+        return SimpleNamespace(
+            ok=True, provider="gemini", model="test", request_id="req-1", data={}
+        )
+
+    def health(self) -> dict[str, bool]:
+        return {"providers_configured": True}
+
+    def caller_allowed(self, caller: str) -> bool:
+        return caller == "verification_reviewer"
+
+
+def _runtime_config() -> VerificationRuntimeConfig:
+    return VerificationRuntimeConfig.from_environment(_valid_environment())
+
+
+def test_canonical_gateway_resolves_the_process_singleton(monkeypatch):
+    import sys
+    import types
+
+    sentinel = _CountingGateway()
+    fake = types.ModuleType("ai.gateway")
+    fake.get_llm_gateway = lambda: sentinel
+    monkeypatch.setitem(sys.modules, "ai.gateway", fake)
+
+    adapter = CanonicalLLMGateway()
+    assert adapter.resolved is False
+    assert adapter.resolve() is sentinel
+    assert adapter.resolved is True
+    assert adapter.resolve() is sentinel
+    # A fallback to LLMGateway() would fail because the fake has no such class.
+    assert not hasattr(fake, "LLMGateway")
+
+
+def test_components_do_not_construct_a_second_gateway(monkeypatch):
+    import ai.gateway as gateway_module
+
+    constructed = []
+    real = gateway_module.LLMGateway
+
+    class Counting(real):
+        def __init__(self) -> None:
+            super().__init__()
+            constructed.append(self)
+
+    monkeypatch.setattr(gateway_module, "LLMGateway", Counting)
+    canonical = gateway_module.get_llm_gateway()
+
+    components = build_verification_components(_runtime_config(), gateway=None)
+    try:
+        assert constructed == []
+        assert isinstance(components.gateway, CanonicalLLMGateway)
+        assert components.gateway.resolved is False
+        assert components.gateway.resolve() is canonical
+        assert constructed == []
+    finally:
+        components.close()
+
+
+def test_components_reuse_an_injected_gateway_for_reviewer_and_probe():
+    gateway = _CountingGateway()
+    components = build_verification_components(_runtime_config(), gateway=gateway)
+    try:
+        assert components.gateway is gateway
+        components.readiness_probes["reviewer"]()
+        assert gateway.calls == 0
+    finally:
+        components.close()
+
+
+def test_gateway_resolution_is_deferred_until_first_use():
+    gateway = _CountingGateway()
+    resolver_calls = []
+
+    def resolve():
+        resolver_calls.append(1)
+        return gateway
+
+    adapter = CanonicalLLMGateway(resolver=resolve)
+    components = build_verification_components(_runtime_config(), gateway=adapter)
+    try:
+        assert resolver_calls == []
+        components.readiness_probes["reviewer"]()
+        assert resolver_calls == [1]
+        components.readiness_probes["reviewer"]()
+        assert resolver_calls == [1]
+    finally:
+        components.close()
+
+
+def test_close_in_process_verification_is_idempotent():
+    class Client:
+        def __init__(self) -> None:
+            self.closed = 0
+
+        def close(self) -> None:
+            self.closed += 1
+
+    client = Client()
+    components, _, _, _ = _components()
+    components.dpop_client = client
+
+    app = FastAPI()
+    install_verification_components(app, components)
+
+    assert close_in_process_verification(app) is True
+    assert close_in_process_verification(app) is False
+    assert client.closed == 1
+    assert app.state.verification_components is None
+
+
+def test_composition_failure_registers_fail_closed_route(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("provider stack unavailable")
+
+    monkeypatch.setattr(
+        "services.verification.runtime.build_verification_components", boom
+    )
+    app = FastAPI()
+    status = install_in_process_verification(app, environ=_valid_environment())
+
+    assert status.configured is False
+    assert "composition_failed:RuntimeError" in status.reason
+    assert isinstance(app.state.verification_readiness_probe, UnconfiguredVerificationProbe)
+
+    response = TestClient(app).post(
+        POST_TEMPLATE.format(workspace_id="ws-1", mission_id="m-1", task_id="t-1"),
+        json={"verification_id": "v-1"},
+    )
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Independent verification is unavailable"}
+
+
+def test_integration_import_does_not_load_runtime_or_gateway():
+    import subprocess
+
+    code = (
+        "import sys; import services.verification.integration; "
+        "print('runtime', 'services.verification.runtime' in sys.modules); "
+        "print('gateway', 'ai.gateway' in sys.modules)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "runtime False" in result.stdout
+    assert "gateway False" in result.stdout
+
+
+def test_launcher_adds_reviewer_caller_without_dropping_others(
+    monkeypatch, tmp_path, capsys
+):
+    from services.verification import process_launcher
+
+    secret_file = tmp_path / "kdo-verification.json"
+    secret_file.write_text(json.dumps(_valid_environment()), encoding="utf-8")
+    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
+    _mock_root_owned_secret_stat(monkeypatch, secret_file)
+    monkeypatch.setenv("LLM_ALLOWED_CALLERS", "content,director")
+    monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
+    captured = _capture_launch(monkeypatch)
+
+    kdo_process_launcher.main()
+
+    assert captured["env"]["LLM_ALLOWED_CALLERS"] == (
+        "content,director,verification_reviewer"
+    )
+    assert "added=verification_reviewer" in capsys.readouterr().out
+
+
+def test_launcher_does_not_duplicate_or_override_caller_policy(monkeypatch, tmp_path):
+    from services.verification import process_launcher
+
+    secret_file = tmp_path / "kdo-verification.json"
+    secret_file.write_text(json.dumps(_valid_environment()), encoding="utf-8")
+    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
+    _mock_root_owned_secret_stat(monkeypatch, secret_file)
+    monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
+    _capture_launch(monkeypatch)
+
+    monkeypatch.setenv("LLM_ALLOWED_CALLERS", "content,verification_reviewer")
+    kdo_process_launcher.main()
+    assert kdo_process_launcher.os.environ["LLM_ALLOWED_CALLERS"] == (
+        "content,verification_reviewer"
+    )
+
+    monkeypatch.setenv("LLM_ALLOWED_CALLERS", "all")
+    captured = _capture_launch(monkeypatch)
+    kdo_process_launcher.main()
+    assert captured["env"]["LLM_ALLOWED_CALLERS"] == "all"
+
+    monkeypatch.delenv("LLM_ALLOWED_CALLERS", raising=False)
+    captured = _capture_launch(monkeypatch)
+    kdo_process_launcher.main()
+    assert "LLM_ALLOWED_CALLERS" not in captured["env"]

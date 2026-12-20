@@ -301,15 +301,30 @@ Render service. It is composed into `main:app` in the same interpreter.
 - `services/verification/runtime.py::build_verification_components` builds the
   adapters once (no connections) for either deployment; `VerificationRuntimeComponents.close()`
   releases the single DPoP replay client.
+- The reviewer does not construct an `LLMGateway`. `CanonicalLLMGateway` lazily
+  resolves `ai.gateway.get_llm_gateway()` on first review/probe, so the verifier
+  reuses the process gateway and orchestrator. There is no second provider
+  client set. The shared gateway also shares its circuit breaker and token
+  budget with platform traffic; an open circuit makes review unavailable and
+  verification fails closed. Deployments needing independent verifier capacity
+  should use the standalone process.
 - `services/verification/integration.py::install_in_process_verification` is the
   only wiring point used by `main.py`. Missing/invalid config -> routes return
   503 and readiness says `not_configured`. `in_process_verification_client`
   gives internal callers an ASGI transport that still enforces auth/DPoP/scope.
-- `main.py` no longer uses `services/verification/proxy.py`. Health uses
+  `close_in_process_verification` is idempotent.
+- `main.py` composes the verifier during `lifespan`, after `boot_infrastructure`
+  has booted the canonical gateway/orchestrator and before yielding to serve
+  traffic. It no longer uses `services/verification/proxy.py`. Health uses
   `InProcessVerificationReadinessProbe` (sync probes run via `asyncio.to_thread`).
+  `services.verification.integration` is import-light: it does not load the
+  verifier runtime or `ai.gateway` at module import.
 - `services/kdo_process_launcher.py` now reads `/etc/secrets/kdo-verification.json`
   as root and injects it into the **web** process only; the worker still gets no
-  `KDO_VERIFICATION_*`.
+  `KDO_VERIFICATION_*`. If the deployment overrides `LLM_ALLOWED_CALLERS`, the
+  launcher appends `verification_reviewer` for the web process while preserving
+  existing entries (`*`/`all` untouched), matching the former standalone
+  verifier caller policy.
 - `Procfile` no longer has a `verifier:` entry. Standalone verifier code remains
   for rollback / process-isolated deployments.
 - Security note: the web process now holds the verifier signing key (inherent to

@@ -22,24 +22,18 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 import httpx
 from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
-from .runtime import (
-    REQUIRED_ENVIRONMENT,
-    VerificationRuntimeComponents,
-    VerificationRuntimeConfig,
-    VerificationRuntimeConfigurationError,
-    build_verification_components,
-)
-from .service import configure_verification_app
-from .supervisor_health import (
-    InProcessVerificationReadinessProbe,
-    UnconfiguredVerificationProbe,
-)
+if TYPE_CHECKING:
+    from .runtime import (
+        VerificationRuntimeComponents,
+        VerificationRuntimeConfig,
+        VerificationRuntimeConfigurationError,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +73,12 @@ def load_verification_config(
     valid. Otherwise it returns ``(None, reason)`` so callers fail closed. The
     reason lists variable names, never their values.
     """
+    from .runtime import (
+        REQUIRED_ENVIRONMENT,
+        VerificationRuntimeConfig,
+        VerificationRuntimeConfigurationError,
+    )
+
     source = os.environ if environ is None else environ
     present = [name for name in REQUIRED_ENVIRONMENT if str(source.get(name) or "").strip()]
     if not present:
@@ -127,6 +127,9 @@ def install_verification_components(
     tasks or servers are added. The verifier's per-request connections remain
     owned by the adapters.
     """
+    from .service import configure_verification_app
+    from .supervisor_health import InProcessVerificationReadinessProbe
+
     configure_verification_app(
         app,
         include_health_routes=False,
@@ -155,9 +158,12 @@ def install_in_process_verification(
 ) -> VerificationIntegrationStatus:
     """Install the verifier on the main app from environment or explicit config.
 
-    Safe to call once during application assembly. A second call is rejected so
+    Safe to call once during application startup. A second call is rejected so
     a process cannot double-register routes or double-initialize adapters.
     """
+    from .runtime import build_verification_components
+    from .supervisor_health import UnconfiguredVerificationProbe
+
     if getattr(app.state, "kdo_verification_engine", None) is not None:
         raise ValueError("verification_engine_already_configured")
 
@@ -196,6 +202,22 @@ def install_in_process_verification(
         raise
 
 
+def close_in_process_verification(app: FastAPI) -> bool:
+    """Close verifier resources attached to ``app`` exactly once.
+
+    Returns ``True`` only for the call that actually released components, so
+    repeated shutdown paths cannot double-close the DPoP replay client.
+    """
+    components = getattr(app.state, "verification_components", None)
+    if components is None:
+        return False
+    try:
+        components.close()
+    finally:
+        app.state.verification_components = None
+    return True
+
+
 def in_process_verification_client(
     app: FastAPI,
     *,
@@ -222,6 +244,7 @@ __all__ = [
     "READY",
     "VERIFICATION_ROUTE_PREFIX",
     "VerificationIntegrationStatus",
+    "close_in_process_verification",
     "in_process_verification_client",
     "install_in_process_verification",
     "install_verification_components",

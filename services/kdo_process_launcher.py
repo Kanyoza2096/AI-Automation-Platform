@@ -15,6 +15,8 @@ WORKER_UID = 1003
 APP_GID = 1002
 
 VERIFIER_ENV_PREFIX = "KDO_VERIFICATION_"
+LLM_ALLOWED_CALLERS_ENV = "LLM_ALLOWED_CALLERS"
+REVIEWER_CALLER = "verification_reviewer"
 
 COMMANDS = {
     "web": [
@@ -57,6 +59,26 @@ def _verifier_environment() -> dict[str, str]:
         return {}
 
 
+def _ensure_reviewer_caller(env: dict[str, str]) -> None:
+    """Permit the verifier's declared LLM caller without removing others.
+
+    The web process now hosts the verifier. If the deployment overrides
+    ``LLM_ALLOWED_CALLERS``, the verifier reviewer's policy tag must still be
+    accepted, exactly as the former standalone verifier process arranged.
+    Existing entries are preserved; wildcard policies are left untouched. An
+    unset variable keeps the gateway default, which already allows the caller.
+    """
+    raw = (env.get(LLM_ALLOWED_CALLERS_ENV) or "").strip()
+    if not raw:
+        return
+    entries = [item.strip() for item in raw.split(",") if item.strip()]
+    lowered = {item.lower() for item in entries}
+    if REVIEWER_CALLER in lowered or "*" in lowered or "all" in lowered:
+        return
+    env[LLM_ALLOWED_CALLERS_ENV] = ",".join([*entries, REVIEWER_CALLER])
+    print("kdo_verification_caller_policy: added=verification_reviewer", flush=True)
+
+
 def main() -> None:
     if os.geteuid() != 0:
         raise SystemExit("kdo_process_launcher_requires_root_supervisor")
@@ -73,7 +95,10 @@ def main() -> None:
         port = str(env.get("PORT") or "10000").strip()
         if not port.isdigit() or not 1 <= int(port) <= 65535:
             raise SystemExit("kdo_web_port_invalid")
-        env.update(_verifier_environment())
+        verifier_env = _verifier_environment()
+        if verifier_env:
+            env.update(verifier_env)
+            _ensure_reviewer_caller(env)
         command = [*COMMANDS[target], f"0.0.0.0:{port}"]
     else:
         command = COMMANDS[target]
