@@ -1,0 +1,54 @@
+name: Director Blackboard Coordination Tests
+
+on:
+  pull_request:
+    paths:
+      - "services/director/orchestration/blackboard_coordination.py"
+      - "services/director/orchestration/blackboard.py"
+      - "services/director/orchestration/worker_loop.py"
+      - "tests/test_blackboard_coordination.py"
+      - "tests/test_blackboard.py"
+      - "tests/test_director_governed_worker_loop.py"
+      - ".github/workflows/director-blackboard-coordination-tests.yml"
+  push:
+    branches:
+      - staging
+    paths:
+      - "services/director/orchestration/blackboard_coordination.py"
+      - "services/director/orchestration/blackboard.py"
+      - "services/director/orchestration/worker_loop.py"
+      - "tests/test_blackboard_coordination.py"
+      - ".github/workflows/director-blackboard-coordination-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: director-blackboard-coordination-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blackboard-coordination:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libcairo2-dev pkg-config python3-dev
+      - name: Install application and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+      - name: Run blackboard coordination contract and executor integration tests
+        run: |
+          python -m pytest -q tests/test_blackboard_coordination.py
+          python -m pytest -q tests/test_blackboard.py
+          python -m pytest -q tests/test_director_governed_worker_loop.py
+          python -m pytest -q tests/test_dispatch_gate.py
