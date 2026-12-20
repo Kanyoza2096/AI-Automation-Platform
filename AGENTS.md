@@ -289,3 +289,31 @@ single decision path, blackboard wiring into the worker runtime.
 - This AGENTS.md is untracked and uncommitted; it is NOT part of PR #818.
 - Running pytest in this repo mutates tracked `*.pyc` files; restore with
   `git checkout -- '*.pyc'` before committing.
+
+## Verifier process topology (2026-12-20, branch `feat/verifier-in-process`)
+
+The verifier no longer runs as a second Python/Uvicorn process in the main KDO
+Render service. It is composed into `main:app` in the same interpreter.
+
+- `services/verification/service.py::configure_verification_app` registers the
+  verifier router + `kdo_verification_*` state on any FastAPI app;
+  `create_verification_app` is the standalone wrapper.
+- `services/verification/runtime.py::build_verification_components` builds the
+  adapters once (no connections) for either deployment; `VerificationRuntimeComponents.close()`
+  releases the single DPoP replay client.
+- `services/verification/integration.py::install_in_process_verification` is the
+  only wiring point used by `main.py`. Missing/invalid config -> routes return
+  503 and readiness says `not_configured`. `in_process_verification_client`
+  gives internal callers an ASGI transport that still enforces auth/DPoP/scope.
+- `main.py` no longer uses `services/verification/proxy.py`. Health uses
+  `InProcessVerificationReadinessProbe` (sync probes run via `asyncio.to_thread`).
+- `services/kdo_process_launcher.py` now reads `/etc/secrets/kdo-verification.json`
+  as root and injects it into the **web** process only; the worker still gets no
+  `KDO_VERIFICATION_*`.
+- `Procfile` no longer has a `verifier:` entry. Standalone verifier code remains
+  for rollback / process-isolated deployments.
+- Security note: the web process now holds the verifier signing key (inherent to
+  same-process). Verification semantics are unchanged; see
+  `docs/VERIFIER_IN_PROCESS_TOPOLOGY.md`.
+
+Known baseline failure (pre-existing, unrelated): `tests/test_kdo_in_container_verifier_isolation.py::test_verifier_diagnostics_report_safe_validation_categories[error1-json_invalid]` expects `json_invalid` but `_safe_validation_reason` returns `json_invalid line=... column=... position=...`.

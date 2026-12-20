@@ -1,9 +1,14 @@
-"""Standalone FastAPI application factory for the isolated verifier workload.
+"""FastAPI composition for the KDO verification engine.
 
-Run this app in a separately identified KDO workload. It is deliberately not
-imported or mounted by the Director's main application. All evidence, reviewer,
-canonical task, identity and persistence adapters must be supplied explicitly;
-there is no permissive in-memory or environment-based fallback.
+Two deployments are supported from the same composition path:
+
+* the standalone verifier workload (``python -m services.verification``), and
+* the in-process verifier mounted on the main KDO application by
+  :mod:`services.verification.integration`.
+
+Either way, all evidence, reviewer, canonical task, identity and persistence
+adapters must be supplied explicitly; there is no permissive in-memory or
+environment-based fallback.
 """
 from __future__ import annotations
 
@@ -22,7 +27,8 @@ from .key_provider import (
 )
 
 
-def create_verification_app(
+def configure_verification_app(
+    app: FastAPI,
     *,
     signing_key: VerificationSigningKey | None = None,
     evidence_source: Any,
@@ -32,8 +38,18 @@ def create_verification_app(
     canonical_task_source: Any,
     expected_director_service_id: str,
     readiness_probes: Mapping[str, Any] | None = None,
+    include_health_routes: bool = True,
 ) -> FastAPI:
-    """Compose the verifier API from isolated, explicitly supplied dependencies.
+    """Register the verifier API onto an existing FastAPI application.
+
+    This is the single composition path shared by the standalone verifier
+    process and the main KDO application. The caller owns the application
+    object, so no second ASGI server, subprocess or lifespan is started.
+
+    ``include_health_routes`` defaults to True for the standalone workload. The
+    main KDO application passes False because it already serves ``/health/*``;
+    its readiness projection reads the same probes through an in-process
+    probe object instead of a loopback HTTP call.
 
     ``readiness_probes`` is opt-in. Each value is a zero-argument callable (sync
     or async) that must complete without raising. Probes must be non-mutating;
@@ -54,6 +70,8 @@ def create_verification_app(
     ):
         if dependency is None:
             raise ValueError(f"verification_{name}_required")
+    if getattr(app.state, "kdo_verification_engine", None) is not None:
+        raise ValueError("verification_engine_already_configured")
 
     authority = VerificationAuthority(
         trusted_verifiers={key.verifier_id: key.private_key.public_key()}
@@ -65,7 +83,7 @@ def create_verification_app(
         reviewer=reviewer,
         record_store=record_store,
     )
-    app = FastAPI(title="KDO Native Verification Engine", docs_url=None, redoc_url=None)
+
     app.state.kdo_verification_signing_key_id = key.key_id
     app.state.kdo_verification_authenticator = workload_authenticator
     app.state.kdo_verification_task_source = canonical_task_source
@@ -75,31 +93,61 @@ def create_verification_app(
     app.state.kdo_verification_director_service_id = expected_caller
     app.include_router(create_verification_router())
 
-    @app.get("/health/live", include_in_schema=False)
-    async def liveness() -> dict[str, str]:
-        return {"status": "alive", "service": "kdo-verification-engine"}
+    if include_health_routes:
 
-    if readiness_probes:
-        probes = dict(readiness_probes)
+        @app.get("/health/live", include_in_schema=False)
+        async def liveness() -> dict[str, str]:
+            return {"status": "alive", "service": "kdo-verification-engine"}
 
-        @app.get("/health/ready", include_in_schema=False)
-        async def readiness() -> JSONResponse:
-            checks: dict[str, str] = {}
-            for name, probe in probes.items():
-                try:
-                    result = probe()
-                    if inspect.isawaitable(result):
-                        await result
-                    checks[name] = "ok"
-                except Exception:
-                    checks[name] = "unavailable"
-            ready = all(value == "ok" for value in checks.values())
-            return JSONResponse(
-                {"status": "ready" if ready else "not_ready", "checks": checks},
-                status_code=200 if ready else 503,
-            )
+        if readiness_probes:
+            probes = dict(readiness_probes)
+
+            @app.get("/health/ready", include_in_schema=False)
+            async def readiness() -> JSONResponse:
+                checks: dict[str, str] = {}
+                for name, probe in probes.items():
+                    try:
+                        result = probe()
+                        if inspect.isawaitable(result):
+                            await result
+                        checks[name] = "ok"
+                    except Exception:
+                        checks[name] = "unavailable"
+                ready = all(value == "ok" for value in checks.values())
+                return JSONResponse(
+                    {"status": "ready" if ready else "not_ready", "checks": checks},
+                    status_code=200 if ready else 503,
+                )
 
     return app
 
 
-__all__ = ["create_verification_app"]
+def create_verification_app(
+    *,
+    signing_key: VerificationSigningKey | None = None,
+    evidence_source: Any,
+    reviewer: Any,
+    record_store: Any,
+    workload_authenticator: Any,
+    canonical_task_source: Any,
+    expected_director_service_id: str,
+    readiness_probes: Mapping[str, Any] | None = None,
+) -> FastAPI:
+    """Compose the verifier API into its own standalone application."""
+    app = FastAPI(
+        title="KDO Native Verification Engine", docs_url=None, redoc_url=None
+    )
+    return configure_verification_app(
+        app,
+        signing_key=signing_key,
+        evidence_source=evidence_source,
+        reviewer=reviewer,
+        record_store=record_store,
+        workload_authenticator=workload_authenticator,
+        canonical_task_source=canonical_task_source,
+        expected_director_service_id=expected_director_service_id,
+        readiness_probes=readiness_probes,
+    )
+
+
+__all__ = ["configure_verification_app", "create_verification_app"]

@@ -1,6 +1,15 @@
 """
 Kanyoza Systems AI Platform — FastAPI Entry Point.
 
+v15.5 (single-process verifier, 2026-12-20):
+  - The native KDO verifier is composed into THIS application process on
+    /internal/verification/*. Its DPoP workload auth, workspace scoping,
+    signed-record checks and fail-closed engine are unchanged. The separately
+    launched verifier process and the loopback proxy are no longer used.
+  - When verifier configuration is absent or invalid, the routes answer 503
+    and readiness reports not_configured. No verification is fabricated.
+  - The process-lifetime DPoP replay client is closed exactly once on shutdown.
+
 v15.4 (boot/shutdown polish, backward compatible):
   - Boot watchdog is cancelled on EVERY boot failure path, including
     settings validation and container build (previously it could outlive a
@@ -152,7 +161,8 @@ if LogBuffer is not None:
     _log_buffer_handler.setLevel(logging.INFO)
     logging.getLogger().addHandler(_log_buffer_handler)
 
-from services.verification.supervisor_health import VerificationReadinessProbe
+from services.verification.integration import install_in_process_verification
+from services.verification.supervisor_health import UnconfiguredVerificationProbe
 
 from service_container import ServiceContainer
 from dependency_registry import build_container
@@ -385,8 +395,28 @@ def _configure_cors(app: FastAPI) -> None:
 # ═══════════════════════════════════════════════════════════════════════════
 # HEALTH ENDPOINTS
 
-_verification_readiness_probe = VerificationReadinessProbe()
+_verification_readiness_probe = UnconfiguredVerificationProbe(
+    reason="verification_not_installed"
+)
 # ═══════════════════════════════════════════════════════════════════════════
+
+
+def _verification_probe_for(app: FastAPI):
+    """Return the readiness probe installed on this app, else the safe default."""
+    return getattr(app.state, "verification_readiness_probe", None) or _verification_readiness_probe
+
+
+def _verification_integration_payload(app: FastAPI) -> dict[str, Any]:
+    """Non-secret verifier topology diagnostics for the authenticated health view."""
+    status = getattr(app.state, "verification_integration", None)
+    return {
+        "configured": bool(getattr(status, "configured", False)),
+        "reason": getattr(status, "reason", "unknown"),
+        "signing_key_id": getattr(status, "signing_key_id", None),
+        "route_prefix": getattr(status, "route_prefix", "/internal/verification"),
+        "pid": os.getpid(),
+        "mode": "in_process",
+    }
 
 
 def _boot_meta(app: FastAPI) -> dict[str, Any]:
@@ -517,7 +547,7 @@ def _register_health_endpoints(app: FastAPI) -> None:
         snapshot = await _read_health_snapshot("readiness_check")
         readiness = _build_readiness(app, snapshot)
         boot_warnings = list(getattr(app.state, "boot_warnings", None) or _boot_warnings)
-        verification_engine = await _verification_readiness_probe.check()
+        verification_engine = await _verification_probe_for(app).check()
 
         if not readiness["api_ready"] or boot_warnings:
             reasons = list(readiness["reasons"])
@@ -578,7 +608,7 @@ async def _build_health_response(app: FastAPI) -> dict[str, Any]:
 
     service_health = await _read_health_snapshot("detailed_health")
     readiness = _build_readiness(app, service_health)
-    verification_engine = await _verification_readiness_probe.check()
+    verification_engine = await _verification_probe_for(app).check()
 
     if readiness["platform_state"] == "not_ready":
         overall = "unhealthy"
@@ -614,6 +644,7 @@ async def _build_health_response(app: FastAPI) -> dict[str, Any]:
         ),
         "services": {name: report.to_dict() for name, report in service_health.items()},
         "verification_engine": verification_engine,
+        "verification_integration": _verification_integration_payload(app),
         "readiness": {
             **{
                 key: readiness[key]
@@ -1543,6 +1574,17 @@ async def lifespan(app: FastAPI):
             summary = {}
             logger.exception("graceful_shutdown raised")
 
+        # Close the single process-lifetime verifier resource (the DPoP replay
+        # client) exactly once. Per-request verifier connections are already
+        # closed by their adapters.
+        try:
+            verification_components = getattr(app.state, "verification_components", None)
+            if verification_components is not None:
+                verification_components.close()
+                app.state.verification_components = None
+        except Exception:
+            logger.exception("In-process verification shutdown failed")
+
         app.state.boot_completed = False
 
         summary_dict = summary if isinstance(summary, dict) else {}
@@ -1585,6 +1627,11 @@ def create_app() -> FastAPI:
     app.state.boot_id = None
     app.state.service_mode = None
     app.state.python_version = None
+    # The in-process verifier installs its own readiness probe before the app
+    # starts serving. Until then the safe default reports "not_configured".
+    app.state.verification_readiness_probe = None
+    app.state.verification_components = None
+    app.state.verification_integration = None
 
     # Phase 16.9: configure the engineering console only when its dedicated
     # PostgreSQL DSN is explicitly supplied. No SQLite/demo fallback is allowed.
@@ -1643,9 +1690,13 @@ def create_app() -> FastAPI:
     _mount_routes(app)
     _mount_event_api(app)
     _mount_director_proxy(app)
-    # Native verifier stays a separate loopback process with a narrow HTTPS-origin proxy.
-    from services.verification.proxy import register_verification_proxy
-    register_verification_proxy(app)
+    # The verifier is composed into this same process. Its own DPoP workload
+    # auth, workspace scoping, signature checks and fail-closed engine are
+    # registered unchanged on /internal/verification/*. No subprocess, thread
+    # or second Uvicorn server is started. When configuration is missing the
+    # routes are present but answer 503 and readiness says not_configured.
+    verification_status = install_in_process_verification(app)
+    app.state.verification_integration = verification_status
 
     # Vendor-backed Daytona acceptance is opt-in and one-shot. It is only
     # exposed when a short-lived operator token is deliberately configured.

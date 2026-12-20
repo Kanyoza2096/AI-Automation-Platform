@@ -513,12 +513,54 @@ def _reviewer_probe(gateway: Any, caller: str) -> Any:
     return probe
 
 
-def create_app_from_environment(
+@dataclass
+class VerificationRuntimeComponents:
+    """Fully wired verifier adapters for one process.
+
+    The same object can be registered onto the standalone app or the main KDO
+    app. Construction opens no connection. ``close`` releases the single
+    process-lifetime DPoP replay client; per-request database connections are
+    opened and closed inside their adapters.
+    """
+
+    signing_key: VerificationSigningKey
+    evidence_source: Any
+    reviewer: Any
+    record_store: Any
+    workload_authenticator: Any
+    canonical_task_source: Any
+    expected_director_service_id: str
+    readiness_probes: dict[str, Any]
+    dpop_client: Any = field(default=None, repr=False)
+
+    def register_kwargs(self) -> dict[str, Any]:
+        return {
+            "signing_key": self.signing_key,
+            "evidence_source": self.evidence_source,
+            "reviewer": self.reviewer,
+            "record_store": self.record_store,
+            "workload_authenticator": self.workload_authenticator,
+            "canonical_task_source": self.canonical_task_source,
+            "expected_director_service_id": self.expected_director_service_id,
+            "readiness_probes": self.readiness_probes,
+        }
+
+    def close(self) -> None:
+        closer = getattr(self.dpop_client, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:
+                # Closing process-lifetime resources must never mask shutdown.
+                pass
+
+
+def build_verification_components(
     config: VerificationRuntimeConfig | None = None,
     *,
     gateway: Any = None,
-) -> Any:
-    """Compose the standalone verifier app. Opens no connection at import time."""
+) -> VerificationRuntimeComponents:
+    """Compose verifier adapters. Opens no connection and starts no server."""
     settings = config or VerificationRuntimeConfig.from_environment()
     signing_key = settings.signing_key()
 
@@ -560,8 +602,9 @@ def create_app_from_environment(
             )
         )
     )
+    dpop_client = _redis_client(settings.dpop_redis_url, settings.dpop_redis_token)
     dpop_verifier = DPoPVerifier(
-        RedisDPoPReplayStore(_redis_client(settings.dpop_redis_url, settings.dpop_redis_token)),
+        RedisDPoPReplayStore(dpop_client),
         token_verifier=token_verifier,
     )
     authenticator = DirectorVerificationWorkloadAuthenticator(
@@ -577,7 +620,7 @@ def create_app_from_environment(
     probes["dpop_redis"] = _redis_probe(settings.dpop_redis_url, settings.dpop_redis_token)
     probes["reviewer"] = _reviewer_probe(gateway, settings.reviewer_caller)
 
-    return create_verification_app(
+    return VerificationRuntimeComponents(
         signing_key=signing_key,
         evidence_source=evidence_source,
         reviewer=reviewer,
@@ -586,7 +629,18 @@ def create_app_from_environment(
         canonical_task_source=DirectorCanonicalTaskSource(task_reader),
         expected_director_service_id=settings.expected_director_service_id,
         readiness_probes=probes,
+        dpop_client=dpop_client,
     )
+
+
+def create_app_from_environment(
+    config: VerificationRuntimeConfig | None = None,
+    *,
+    gateway: Any = None,
+) -> Any:
+    """Compose the standalone verifier app. Opens no connection at import time."""
+    components = build_verification_components(config, gateway=gateway)
+    return create_verification_app(**components.register_kwargs())
 
 
 def main() -> None:
@@ -629,6 +683,8 @@ __all__ = [
     "VerificationRuntimeConfig",
     "VerificationRuntimeConfigurationError",
     "UpstashRESTDPoPClient",
+    "VerificationRuntimeComponents",
+    "build_verification_components",
     "create_app_from_environment",
     "main",
 ]

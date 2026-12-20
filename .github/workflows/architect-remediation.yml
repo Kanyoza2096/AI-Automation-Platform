@@ -118,6 +118,7 @@ jobs:
             tests/test_verification_canonical_task_source.py \
             tests/test_verification_runtime.py \
             tests/test_verification_adapter_integration.py \
+            tests/test_verification_in_process_integration.py \
             tests/test_director_native_verification_client.py
       - name: Validate structured whole-KDO evidence and reviewer v2 gates (all registry outcomes)
         run: |
