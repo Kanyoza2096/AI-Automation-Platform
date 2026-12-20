@@ -707,6 +707,10 @@ def _publication_outbox_record(item: Any) -> Dict[str, Any]:
     }
 
 
+class PublicationOutboxLookupUnavailable(RuntimeError):
+    """The durable outbox could not be read, so absence is not established."""
+
+
 def _load_publication_outbox_records(
     receipts: Any, *, workspace_id: str
 ) -> Dict[str, Dict[str, Any]]:
@@ -714,16 +718,17 @@ def _load_publication_outbox_records(
 
     Tenant-scoped: ``publish_outbox.get`` returns ``None`` for a row owned by a
     different workspace, so a cross-workspace id can never be reconciled into
-    this mission. A read failure omits the row (treated as missing) rather than
-    inventing a status.
+    this mission. A confirmed ``None` is a missing row; an import or read
+    exception raises ``PublicationOutboxLookupUnavailable`` so callers can
+    return an unavailable response without recording false missing evidence.
     """
     records: Dict[str, Dict[str, Any]] = {}
     if not isinstance(receipts, list) or not workspace_id:
         return records
     try:
         from core.publish_outbox import publish_outbox
-    except Exception:
-        return records
+    except Exception as exc:
+        raise PublicationOutboxLookupUnavailable("outbox_lookup_unavailable") from exc
     seen = set()
     for receipt in receipts:
         if not isinstance(receipt, Mapping):
@@ -734,8 +739,10 @@ def _load_publication_outbox_records(
         seen.add(outbox_id)
         try:
             item = publish_outbox.get(outbox_id, workspace_id)
-        except Exception:
-            item = None
+        except Exception as exc:
+            raise PublicationOutboxLookupUnavailable(
+                "outbox_lookup_unavailable"
+            ) from exc
         if item is None:
             continue
         records[outbox_id] = _publication_outbox_record(item)
@@ -2212,9 +2219,18 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(503, "Mission review data is temporarily unavailable") from exc
 
         state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
-        outbox_records = _load_publication_outbox_records(
-            state.get("publication_receipts"), workspace_id=workspace_id
-        )
+        try:
+            outbox_records = _load_publication_outbox_records(
+                state.get("publication_receipts"), workspace_id=workspace_id
+            )
+        except PublicationOutboxLookupUnavailable as exc:
+            log.warning(
+                "Director publication outbox lookup unavailable mission_id=%s",
+                mission_id,
+            )
+            raise HTTPException(
+                503, "Publication outbox is temporarily unavailable"
+            ) from exc
         correlation_id = (
             (body.correlation_id if body and body.correlation_id else None) or mission_id
         )
