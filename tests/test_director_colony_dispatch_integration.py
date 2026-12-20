@@ -51,6 +51,24 @@ class RecordingColonyStore:
     async def read_colony_board(self, **kwargs):
         return {"artifacts": [], "signals": [], "claims": []}
 
+    async def read_colony_artifact_stream(
+        self, *, workspace_id, mission_id, kind, author_role, task_id
+    ):
+        versions = [
+            row["version"]
+            for row in self.artifacts
+            if row.get("kind") == kind
+            and row.get("author_role") == author_role
+            and row.get("task_id") == task_id
+        ]
+        return {"max_version": max(versions) if versions else 0}
+
+    async def read_colony_artifact(self, *, workspace_id, mission_id, entry_id):
+        for row in self.artifacts:
+            if row.get("entry_id") == entry_id:
+                return {**row, "workspace_id": workspace_id, "mission_id": mission_id}
+        return None
+
     async def claim_colony_work(self, **kwargs):
         self.events.append(("claim", kwargs))
         self.claims.append(kwargs)

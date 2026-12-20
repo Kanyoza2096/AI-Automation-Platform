@@ -156,3 +156,29 @@ async def test_stale_worker_wave_assessment_can_filter_mission_and_never_retry()
     assert [item["wave_id"] for item in result] == ["a"]
     assert result[0]["recovery_classification"] == "not_dispatched"
     assert result[0]["automatic_retry_permitted"] is False
+
+
+@pytest.mark.asyncio
+async def test_worker_wave_detail_projects_objective_fingerprint_for_replay_guard():
+    # The colony replay guard compares the persisted objective fingerprint.
+    # If get_worker_wave does not project objective_sha256 the guard silently
+    # skips, so a reused idempotency key with a different objective replays.
+    wave = {"wave_id": "a", "workspace_id": "ws-a", "mission_id": "m-a"}
+    agents = [{
+        "wave_id": "a", "mission_id": "m-a", "agent_id": "agent-a",
+        "objective_sha256": "c" * 64,
+    }]
+    director_store = FakeDirectorStore({
+        "director_worker_waves": [wave],
+        "director_worker_wave_agents": agents,
+    })
+    store = MissionRuntimeStore(director_store)
+    result = await store.get_worker_wave(workspace_id="ws-a", mission_id="m-a", wave_id="a")
+
+    assert result["agents"][0]["objective_sha256"] == "c" * 64
+    agent_queries = [
+        query for name, query in director_store.supabase.queries
+        if name == "director_worker_wave_agents"
+    ]
+    assert agent_queries, "expected a worker-wave agent query"
+    assert "objective_sha256" in agent_queries[0].fields

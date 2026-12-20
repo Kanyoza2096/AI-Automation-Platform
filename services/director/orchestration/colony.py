@@ -39,7 +39,12 @@ from .blackboard_coordination import (
 )
 from .runtime import MissionOrchestrationRuntime
 from .state_machine import MissionTransitionRejected
-from .worker_loop import MAX_AGENTS_PER_RUN, MAX_RUN_SECONDS, run_spawned_wave
+from .worker_loop import (
+    MAX_AGENTS_PER_RUN,
+    MAX_RUN_SECONDS,
+    _sha256_json,
+    run_spawned_wave,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -348,9 +353,18 @@ def plan_colony_allocation(
 
 
 def _coordination_snapshot(
+    *,
+    mission_id: str,
+    workspace_id: str,
     signals: Sequence[ColonySignalView],
     artifacts: Sequence[ColonyArtifactView],
 ) -> CoordinationSnapshot:
+    mission = str(mission_id or "").strip()
+    workspace = str(workspace_id or "").strip()
+    if not mission or not workspace:
+        # A rendered peer snapshot must carry the scope it was read under; an
+        # empty scope would silently erase the boundary the store enforced.
+        raise MissionTransitionRejected("colony_context_scope_required")
     return CoordinationSnapshot(
         signals=tuple(
             CoordinationSignal(
@@ -366,8 +380,8 @@ def _coordination_snapshot(
         artifacts=tuple(
             CoordinationArtifact(
                 artifact_id=artifact.entry_id,
-                mission_id="",
-                workspace_id="",
+                mission_id=mission,
+                workspace_id=workspace,
                 kind=artifact.kind,
                 author_role=artifact.author_role,
                 task_id=artifact.task_id,
@@ -382,6 +396,8 @@ def _coordination_snapshot(
 
 def build_colony_context(
     *,
+    mission_id: str,
+    workspace_id: str,
     signals: Sequence[ColonySignalView],
     artifacts: Sequence[ColonyArtifactView],
     current_task_id: str,
@@ -391,10 +407,17 @@ def build_colony_context(
 
     Delegates to the durable blackboard coordination contract so discoveries and
     every shared artifact kind (finding/critique/verdict/revision/source) are
-    consumed, not just findings.
+    consumed, not just findings. The caller must pass the scope the rows were
+    read under; this helper is a pure renderer and does not itself read the
+    board, so it cannot re-verify per-row scope.
     """
     return build_peer_context(
-        _coordination_snapshot(signals, artifacts),
+        _coordination_snapshot(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            signals=signals,
+            artifacts=artifacts,
+        ),
         current_task_id=current_task_id,
         limit=limit,
         max_chars=MAX_COLONY_CONTEXT_CHARS,
@@ -739,7 +762,9 @@ async def run_coordinated_wave(
             )
             if not stored_hash:
                 continue
-            expected = _sha256(str(objectives.get(agent_id) or "").strip()[:4000])
+            # Same fingerprint the durable admission stored: a JSON hash of the
+            # bounded objective, not a raw-string hash.
+            expected = _sha256_json(str(objectives.get(agent_id) or "").strip()[:4000])
             if stored_hash != expected:
                 raise MissionTransitionRejected(
                     "colony_wave_replay_request_mismatch"
@@ -777,6 +802,7 @@ async def run_coordinated_wave(
             wave_id=str(persisted.get("wave_id") or existing_wave.get("wave_id") or ""),
             replay=True,
         )
+        degraded = bool(repair.get("persistence_degraded"))
         return {
             "mission_id": mission_id,
             "workspace_id": workspace_id,
@@ -788,6 +814,8 @@ async def run_coordinated_wave(
             "authority": "advisory_only",
             "external_actions_permitted": False,
             "task_approval_or_verification_performed": False,
+            "coordination_degraded": degraded,
+            "requires_operator_attention": degraded,
             "colony": {
                 "schema_version": COLONY_SCHEMA,
                 "replayed": True,
@@ -927,18 +955,23 @@ async def run_coordinated_wave(
             replay=bool(wave_result.get("replayed")),
         )
 
+        degraded = bool(publication.get("persistence_degraded"))
         wave_result["colony"] = {
             **colony_view,
             "claims": acquired,
             "published_artifacts": publication.get("published_artifacts", []),
             "published_signals": publication.get("published_signals", []),
             "publication_errors": publication.get("errors", []),
-            "persistence_degraded": bool(publication.get("persistence_degraded")),
+            "persistence_degraded": degraded,
             "automatic_retry_permitted": False,
             "authority": "advisory_only",
             "external_actions_permitted": False,
             "blackboard": publication,
         }
+        # The wave status is owned by the durable executor and is not rewritten
+        # here, but a lost coordination write must not look like a clean success.
+        wave_result["coordination_degraded"] = degraded
+        wave_result["requires_operator_attention"] = degraded
         return wave_result
     finally:
         await _release_claims_safely(
