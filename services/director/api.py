@@ -718,7 +718,7 @@ def _load_publication_outbox_records(
 
     Tenant-scoped: ``publish_outbox.get`` returns ``None`` for a row owned by a
     different workspace, so a cross-workspace id can never be reconciled into
-    this mission. A confirmed ``None` is a missing row; an import or read
+    this mission. A confirmed ``None`` is a missing row; an import or read
     exception raises ``PublicationOutboxLookupUnavailable`` so callers can
     return an unavailable response without recording false missing evidence.
     """
