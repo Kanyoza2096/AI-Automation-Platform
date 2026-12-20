@@ -581,7 +581,7 @@ class MissionRuntimeStore:
             raise ValueError("worker_wave_detail_scope_required")
         query = (
             self._store.supabase.table("director_worker_waves")
-            .select("wave_id,mission_id,workspace_id,status,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
+            .select("wave_id,mission_id,workspace_id,status,request_fingerprint,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
             .eq("workspace_id", workspace_id)
             .eq("mission_id", mission_id)
             .eq("wave_id", wave_id)
@@ -596,7 +596,7 @@ class MissionRuntimeStore:
         wave = dict(rows[0])
         agent_query = (
             self._store.supabase.table("director_worker_wave_agents")
-            .select("wave_id,mission_id,agent_id,task_id,engine_id,capability,objective_sha256,estimated_tokens,status,result_summary,stop_reason,claimed_at,finished_at,created_at,updated_at")
+            .select("wave_id,mission_id,agent_id,task_id,engine_id,capability,objective_sha256,input_sha256,estimated_tokens,status,result_summary,stop_reason,claimed_at,finished_at,created_at,updated_at")
             .eq("mission_id", mission_id)
             .eq("wave_id", wave_id)
             .order("created_at")

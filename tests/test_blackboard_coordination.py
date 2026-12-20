@@ -684,6 +684,104 @@ async def test_wrapper_replay_returns_receipt_and_repairs_lost_publication():
 
 
 @pytest.mark.asyncio
+async def test_wrapper_replay_rejects_changed_inputs_against_real_projection():
+    from services.director.orchestration.worker_loop import _sha256_json
+
+    store = WaveStore()
+    runtime = WaveRuntime(store)
+    inputs = {"agent-a": {"task_id": "task-1", "brief": "own brief"}}
+    await run_blackboard_coordinated_wave(
+        runtime,
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        agent_ids=["agent-a"],
+        objectives={"agent-a": "investigate"},
+        inputs_by_agent=inputs,
+        idempotency_prefix="wave-blackboard-0005",
+        correlation_id="corr-blackboard-0005",
+    )
+    assert len(runtime.calls) == 1
+    store.existing_wave = {"wave_id": "wave-1", "status": "completed"}
+    store.wave_detail = {
+        "wave_id": "wave-1",
+        "status": "completed",
+        "selected_agent_ids": ["agent-a"],
+        "agents": [{
+            "agent_id": "agent-a",
+            "task_id": "task-1",
+            "capability": "research",
+            "objective_sha256": _sha256_json("investigate"),
+            "input_sha256": _sha256_json({"task_id": "task-1", "brief": "different"}),
+        }],
+        "result_summary": {"results": [], "mission_version": 4},
+    }
+
+    with pytest.raises(
+        MissionTransitionRejected, match="blackboard_wave_replay_request_mismatch"
+    ):
+        await run_blackboard_coordinated_wave(
+            runtime,
+            mission_id="mission-a",
+            workspace_id="workspace-a",
+            agent_ids=["agent-a"],
+            objectives={"agent-a": "investigate"},
+            inputs_by_agent=inputs,
+            idempotency_prefix="wave-blackboard-0005",
+            correlation_id="corr-blackboard-0005",
+        )
+    assert len(runtime.calls) == 1, "a mismatched replay must not dispatch"
+
+
+@pytest.mark.asyncio
+async def test_wrapper_replay_accepts_matching_inputs_against_real_projection():
+    from services.director.orchestration.worker_loop import _sha256_json
+
+    store = WaveStore()
+    runtime = WaveRuntime(store)
+    inputs = {"agent-a": {"task_id": "task-1", "brief": "own brief"}}
+    await run_blackboard_coordinated_wave(
+        runtime,
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        agent_ids=["agent-a"],
+        objectives={"agent-a": "investigate"},
+        inputs_by_agent=inputs,
+        idempotency_prefix="wave-blackboard-0006",
+        correlation_id="corr-blackboard-0006",
+    )
+    store.existing_wave = {"wave_id": "wave-1", "status": "completed"}
+    store.wave_detail = {
+        "wave_id": "wave-1",
+        "status": "completed",
+        "selected_agent_ids": ["agent-a"],
+        "agents": [{
+            "agent_id": "agent-a",
+            "task_id": "task-1",
+            "capability": "research",
+            "objective_sha256": _sha256_json("investigate"),
+            "input_sha256": _sha256_json(inputs["agent-a"]),
+        }],
+        "result_summary": {"results": [], "mission_version": 4},
+    }
+
+    replay = await run_blackboard_coordinated_wave(
+        runtime,
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        agent_ids=["agent-a"],
+        objectives={"agent-a": "investigate"},
+        inputs_by_agent=inputs,
+        idempotency_prefix="wave-blackboard-0006",
+        correlation_id="corr-blackboard-0006",
+    )
+
+    assert replay["replayed"] is True
+    assert len(runtime.calls) == 1
+
+    assert replay["blackboard"]["persistence_degraded"] is False
+
+
+@pytest.mark.asyncio
 async def test_wrapper_fails_closed_when_durable_port_is_absent():
     class StoreWithoutBoard:
         async def find_worker_wave_by_idempotency_key(self, **kwargs):

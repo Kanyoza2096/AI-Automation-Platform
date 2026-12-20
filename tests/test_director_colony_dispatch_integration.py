@@ -275,6 +275,35 @@ def test_permitted_context_proceeds_into_colony_after_guard(monkeypatch, wave_sp
     assert "Canonical persisted task brief" in context_call["brief"]
 
 
+def test_publication_failure_is_surfaced_without_relabeling_execution(monkeypatch, wave_spy):
+    store = RecordingColonyStore()
+
+    async def board_write_down(**kwargs):
+        raise RuntimeError("board write down")
+
+    store.publish_colony_artifact = board_write_down
+    runtime = RecordingRuntime(
+        store,
+        context_result=SimpleNamespace(dispatch_permitted=True, dispatch_blockers=()),
+    )
+    client = TestClient(_app(monkeypatch, runtime))
+
+    response = client.post(PATH, headers=HEADERS, json=BODY)
+
+    assert response.status_code == 200
+    body = response.json()
+    # The durable executor's terminal status is authoritative and must not be
+    # rewritten because an advisory coordination write failed.
+    assert body["status"] == "completed"
+    assert body["coordination_degraded"] is True
+    assert body["requires_operator_attention"] is True
+    assert body["colony"]["persistence_degraded"] is True
+    assert any(
+        "artifact_publish_failed" in error
+        for error in body["colony"]["publication_errors"]
+    )
+
+
 def test_caller_supplied_objectives_and_inputs_are_never_trusted(monkeypatch, wave_spy):
     store = RecordingColonyStore()
     runtime = RecordingRuntime(

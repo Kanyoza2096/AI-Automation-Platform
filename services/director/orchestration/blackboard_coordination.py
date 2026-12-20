@@ -976,8 +976,9 @@ async def run_blackboard_coordinated_wave(
 
     * returns the persisted receipt early on replay and repairs any coordination
       publication that was lost after the receipt was written;
-    * injects peer notes into the per-agent inputs *before* dispatch, so the
-      durable request fingerprint covers what was actually dispatched;
+    * delivers peer notes to the adapter as derived context that is excluded
+      from the durable request fingerprint, so a replay after the board changes
+      still matches the original request;
     * publishes findings/discoveries/blockers after a first execution.
 
     It never admits a mission, acquires a lease, changes a status, approves or
@@ -1024,20 +1025,35 @@ async def run_blackboard_coordinated_wave(
             for item in (persisted.get("agents") or [])
             if isinstance(item, Mapping)
         }
-        for agent_id in requested:
-            stored_hash = str(
-                (persisted_rows.get(agent_id) or {}).get("objective_sha256") or ""
-            )
-            if not stored_hash:
-                continue
-            expected = _sha256_json(str(objectives.get(agent_id) or "").strip()[:4000])
-            if stored_hash != expected:
-                raise MissionTransitionRejected("blackboard_wave_replay_request_mismatch")
         agents = _agents_from_wave(persisted, agent_ids=requested)
         if agents is None:
             # A persisted wave always carries its task/capability binding; a
             # snapshot fallback keeps replay working on older receipts.
             agents = _agents_from_snapshot(snapshot, agent_ids=requested)
+        for agent_id in requested:
+            row = persisted_rows.get(agent_id) or {}
+            stored_objective = str(row.get("objective_sha256") or "")
+            if stored_objective:
+                expected_objective = _sha256_json(
+                    str(objectives.get(agent_id) or "").strip()[:4000]
+                )
+                if stored_objective != expected_objective:
+                    raise MissionTransitionRejected(
+                        "blackboard_wave_replay_request_mismatch"
+                    )
+            stored_input = str(row.get("input_sha256") or "")
+            if stored_input:
+                # ``input_sha256`` covers the durable request inputs, never the
+                # derived peer context, so a replay after the board changes
+                # still matches and can repair publications.
+                stable_inputs = dict((inputs_by_agent or {}).get(agent_id) or {})
+                expected_input = _sha256_json(
+                    runtime._bounded_input_mapping(stable_inputs)
+                )
+                if stored_input != expected_input:
+                    raise MissionTransitionRejected(
+                        "blackboard_wave_replay_request_mismatch"
+                    )
         summary = persisted.get("result_summary")
         summary = summary if isinstance(summary, Mapping) else {}
         stored_results = summary.get("results")
@@ -1078,14 +1094,19 @@ async def run_blackboard_coordinated_wave(
 
     agents = _agents_from_snapshot(snapshot, agent_ids=requested)
     await coordinator.rehydrate()
-    prepared_inputs = coordinator.prepare_inputs(inputs_by_agent, agents)
+    stable_inputs = {
+        agent_id: dict((inputs_by_agent or {}).get(agent_id) or {})
+        for agent_id in requested
+    }
+    dispatch_inputs = coordinator.prepare_inputs(stable_inputs, agents)
     result = await run_spawned_wave(
         runtime,
         mission_id=mission_id,
         workspace_id=workspace_id,
         agent_ids=requested,
         objectives=objectives,
-        inputs_by_agent=prepared_inputs,
+        inputs_by_agent=stable_inputs,
+        dispatch_inputs_by_agent=dispatch_inputs,
         idempotency_prefix=idempotency_prefix,
         correlation_id=correlation_id,
         timeout_seconds=timeout_seconds,

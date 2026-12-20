@@ -682,28 +682,80 @@ async def test_coordinated_wave_rejects_replay_with_a_different_objective():
         await _run(runtime, agent_ids=("a",))
 
 
-@pytest.mark.asyncio
-async def test_coordinated_wave_replays_when_objective_fingerprint_matches():
-    # get_worker_wave now projects objective_sha256. A replay with the same
-    # objective must pass the guard, proving the guard is effective and uses
-    # the same JSON fingerprint the durable admission stored.
+def _expected_replay_fingerprints(agent_id="a"):
     from services.director.orchestration.worker_loop import _sha256_json
 
-    store = FakeColonyStore(
+    inputs = _inputs()[agent_id]
+    stable_inputs = {**inputs, "colony_work_key": work_key(inputs["task_id"], inputs["capability"])}
+    return {
+        "objective_sha256": _sha256_json(f"do {agent_id}"),
+        "input_sha256": _sha256_json(stable_inputs),
+    }
+
+
+def _replay_store(*, objective_sha256, input_sha256, agent_id="a"):
+    return FakeColonyStore(
         existing_wave={"wave_id": "wave-9", "status": "completed"},
         wave_detail={
             "wave_id": "wave-9",
             "status": "completed",
-            "selected_agent_ids": ["a"],
-            "agents": [{"agent_id": "a", "objective_sha256": _sha256_json("do a")}],
+            "selected_agent_ids": [agent_id],
+            "agents": [{
+                "agent_id": agent_id,
+                "task_id": _inputs()[agent_id]["task_id"],
+                "capability": _inputs()[agent_id]["capability"],
+                "objective_sha256": objective_sha256,
+                "input_sha256": input_sha256,
+            }],
             "result_summary": {"results": [], "mission_version": 7},
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_coordinated_wave_replays_when_both_fingerprints_match():
+    # get_worker_wave projects objective_sha256 and input_sha256. A replay with
+    # the same objective and the same durable inputs must pass the guard.
+    expected = _expected_replay_fingerprints()
+    store = _replay_store(**expected)
     runtime = FakeRuntime(store=store)
 
     result = await _run(runtime, agent_ids=("a",))
 
     assert result["replayed"] is True
+    assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_coordinated_wave_rejects_replay_with_changed_inputs():
+    from services.director.orchestration.worker_loop import _sha256_json
+
+    expected = _expected_replay_fingerprints()
+    changed_inputs = {**(_inputs()["a"]), "brief": "different"}
+    store = _replay_store(
+        objective_sha256=expected["objective_sha256"],
+        input_sha256=_sha256_json(changed_inputs),
+    )
+    runtime = FakeRuntime(store=store)
+
+    with pytest.raises(MissionTransitionRejected, match="colony_wave_replay_request_mismatch"):
+        await _run(runtime, agent_ids=("a",))
+    assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_coordinated_wave_rejects_replay_with_changed_objective():
+    from services.director.orchestration.worker_loop import _sha256_json
+
+    expected = _expected_replay_fingerprints()
+    store = _replay_store(
+        objective_sha256=_sha256_json("a different objective"),
+        input_sha256=expected["input_sha256"],
+    )
+    runtime = FakeRuntime(store=store)
+
+    with pytest.raises(MissionTransitionRejected, match="colony_wave_replay_request_mismatch"):
+        await _run(runtime, agent_ids=("a",))
     assert runtime.calls == []
 
 

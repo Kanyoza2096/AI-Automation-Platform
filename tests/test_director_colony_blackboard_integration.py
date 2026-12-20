@@ -467,8 +467,8 @@ async def test_live_wave_reads_discoveries_and_all_shared_kinds_before_dispatch(
 
 
 @pytest.mark.asyncio
-async def test_peer_context_is_read_before_fingerprint_and_is_deterministic():
-    async def fingerprint(discovery: str) -> str:
+async def test_peer_context_is_delivered_but_excluded_from_the_durable_fingerprint():
+    async def fingerprint(discovery: str):
         port = DurableColonyPort()
         coordinator = await _seed(port)
         await coordinator.publish_signal(
@@ -477,14 +477,20 @@ async def test_peer_context_is_read_before_fingerprint_and_is_deterministic():
         runtime = DurableColonyRuntime(port)
         await _run(runtime)
         assert runtime.calls[0]["inputs"]["source_material"].count(discovery) == 1
-        return port.admissions[0]["request_fingerprint"]
+        return (
+            port.admissions[0]["request_fingerprint"],
+            port.admissions[0]["agents"][0]["input_sha256"],
+        )
 
     first = await fingerprint("stable discovery")
     second = await fingerprint("stable discovery")
     different = await fingerprint("different discovery")
 
     assert first == second
-    assert first != different, "peer context must be inside the dispatched fingerprint"
+    # Derived peer context must reach the adapter but must not change the
+    # durable request identity, or a replay after the board changes is rejected.
+    assert first[0] == different[0]
+    assert first[1] == different[1]
 
 
 # --- crash / replay repair --------------------------------------------------

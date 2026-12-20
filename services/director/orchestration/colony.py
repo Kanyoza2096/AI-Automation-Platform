@@ -756,19 +756,45 @@ async def run_coordinated_wave(
             for item in (persisted.get("agents") or [])
             if isinstance(item, Mapping)
         }
-        for agent_id in requested:
-            stored_hash = str(
-                (persisted_rows.get(agent_id) or {}).get("objective_sha256") or ""
+        # The receipt carries the agent/task/capability binding, so rebuild it
+        # before validating the request fingerprint. The snapshot is only a
+        # fallback for older receipts.
+        replay_agents = _agents_from_receipt(persisted, agent_ids=requested)
+        if replay_agents is None:
+            replay_agents, _ = _agents_from_snapshot(
+                snapshot, agent_ids=requested, inputs_by_agent=inputs_by_agent
             )
-            if not stored_hash:
-                continue
-            # Same fingerprint the durable admission stored: a JSON hash of the
-            # bounded objective, not a raw-string hash.
-            expected = _sha256_json(str(objectives.get(agent_id) or "").strip()[:4000])
-            if stored_hash != expected:
-                raise MissionTransitionRejected(
-                    "colony_wave_replay_request_mismatch"
+        for agent_id in requested:
+            row = persisted_rows.get(agent_id) or {}
+            agent = replay_agents[agent_id]
+            stored_objective = str(row.get("objective_sha256") or "")
+            if stored_objective:
+                # Same fingerprint the durable admission stored: a JSON hash of
+                # the bounded objective, not a raw-string hash.
+                expected_objective = _sha256_json(
+                    str(objectives.get(agent_id) or "").strip()[:4000]
                 )
+                if stored_objective != expected_objective:
+                    raise MissionTransitionRejected(
+                        "colony_wave_replay_request_mismatch"
+                    )
+            stored_input = str(row.get("input_sha256") or "")
+            if stored_input:
+                # ``input_sha256`` covers the durable request inputs (caller
+                # inputs plus the deterministic work key), never the derived
+                # peer context, so a replay after the board changes still
+                # matches and can repair publications.
+                stable_inputs = {
+                    **dict((inputs_by_agent or {}).get(agent_id) or {}),
+                    "colony_work_key": agent.work_key,
+                }
+                expected_input = _sha256_json(
+                    runtime._bounded_input_mapping(stable_inputs)
+                )
+                if stored_input != expected_input:
+                    raise MissionTransitionRejected(
+                        "colony_wave_replay_request_mismatch"
+                    )
         summary = persisted.get("result_summary")
         summary = summary if isinstance(summary, Mapping) else {}
         stored_results = summary.get("results")
@@ -790,11 +816,6 @@ async def run_coordinated_wave(
         # results, without re-invoking an adapter or reacquiring a claim. The
         # receipt carries the agent binding; the snapshot is only a fallback for
         # older receipts.
-        replay_agents = _agents_from_receipt(persisted, agent_ids=requested)
-        if replay_agents is None:
-            replay_agents, _ = _agents_from_snapshot(
-                snapshot, agent_ids=requested, inputs_by_agent=inputs_by_agent
-            )
         repair = await _publish_wave_publications(
             coordinator,
             results=results,
@@ -918,19 +939,23 @@ async def run_coordinated_wave(
         selected_objectives = {
             agent_id: objectives[agent_id] for agent_id in selected_agents
         }
-        # Read the durable peer board before the request fingerprint is computed,
-        # so the fingerprint covers exactly what is dispatched. The rendered block
-        # is evidence only, never instruction or authorization.
+        # Read the durable peer board and render the advisory block. The block
+        # is evidence only, never instruction or authorization, and it is not
+        # part of the durable request fingerprint.
         await coordinator.rehydrate()
-        selected_inputs = coordinator.prepare_inputs(
-            {
-                agent_id: dict((inputs_by_agent or {}).get(agent_id) or {})
-                for agent_id in selected_agents
-            },
-            _coordination_agents(selected_agents),
-        )
+        stable_inputs = {
+            agent_id: dict((inputs_by_agent or {}).get(agent_id) or {})
+            for agent_id in selected_agents
+        }
         for agent_id, agent in selected_agents.items():
-            selected_inputs[agent_id]["colony_work_key"] = agent.work_key
+            stable_inputs[agent_id]["colony_work_key"] = agent.work_key
+        # Peer context is derived evidence and may change between replays. It is
+        # delivered to the adapter but excluded from the durable input
+        # fingerprint, so a replay after the board changes can still repair
+        # publications instead of being rejected as a changed request.
+        dispatch_inputs = coordinator.prepare_inputs(
+            stable_inputs, _coordination_agents(selected_agents)
+        )
 
         wave_result = await run_spawned_wave(
             runtime,
@@ -938,7 +963,8 @@ async def run_coordinated_wave(
             workspace_id=workspace_id,
             agent_ids=list(selected_agents),
             objectives=selected_objectives,
-            inputs_by_agent=selected_inputs,
+            inputs_by_agent=stable_inputs,
+            dispatch_inputs_by_agent=dispatch_inputs,
             idempotency_prefix=idempotency_prefix,
             correlation_id=correlation_id,
             timeout_seconds=timeout_seconds,
