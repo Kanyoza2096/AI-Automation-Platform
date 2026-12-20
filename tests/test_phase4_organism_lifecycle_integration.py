@@ -784,3 +784,69 @@ async def test_mission_context_missing_agent_record_fails_closed():
         f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:agent-ghost"
         in context.dispatch_blockers
     )
+
+
+@pytest.mark.asyncio
+async def test_mission_context_partial_routes_with_engine_less_agent_fails_closed():
+    """A partial adapter-route set must not yield dispatch_permitted=True.
+
+    Two agents resolve routes; one selected executable agent has no engine.
+    The resolvable routes still contribute (slowest wins) but the wave is
+    blocked because coverage is incomplete.
+    """
+    store = _store(mission_id="mission-phase4-partial-routes")
+    runtime = _runtime(store)
+    _seed_agents(
+        store,
+        {
+            "agent-fast": _agent_record(store.task_id, "engine-fast"),
+            "agent-slow": _agent_record(store.task_id, "engine-slow"),
+            "agent-noengine": _agent_record(store.task_id, ""),
+        },
+    )
+    runtime.adapters = _StubAdapters(
+        {
+            "engine-fast": _RouteAdapter(timeout_seconds=5.0),
+            "engine-slow": _RouteAdapter(timeout_seconds=12.0),
+        }
+    )
+
+    context = await _context(store, runtime)
+    assert context is not None
+    assert context.dispatch_permitted is False
+    assert context.publish_permitted is False
+    assert ROUTE_BLOCKER_AGENT_UNAVAILABLE in context.dispatch_blockers
+    assert (
+        f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:agent-noengine"
+        in context.dispatch_blockers
+    )
+    # Both resolvable routes still contribute; the slowest route wins.
+    assert context.deadline_plan is not None
+    assert context.deadline_plan.total_required_seconds == 12.0
+
+
+@pytest.mark.asyncio
+async def test_mission_context_checks_only_selected_agents_for_routes():
+    """An unselected agent without a route must not block a valid wave."""
+    store = _store(mission_id="mission-phase4-selected-only")
+    runtime = _runtime(store)
+    _seed_agents(
+        store,
+        {
+            "agent-selected": _agent_record(store.task_id, "engine-ok"),
+            "agent-unselected": _agent_record(store.task_id, "engine-missing"),
+        },
+    )
+    runtime.adapters = _StubAdapters(
+        {"engine-ok": _RouteAdapter(timeout_seconds=5.0)}
+    )
+
+    context = await runtime.mission_context(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_ids=["agent-selected"],
+        wave_budget_seconds=120.0,
+    )
+    assert context is not None
+    assert context.dispatch_permitted is True
+    assert ROUTE_BLOCKER_AGENT_UNAVAILABLE not in context.dispatch_blockers

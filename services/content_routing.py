@@ -12,8 +12,10 @@ remain independent gates.
 
 The global feature control is a kill switch, not a per-brand rollout list.
 Content routing is enabled by default. Setting
-``KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false`` explicitly restores
-the legacy Scheduler workflow and is logged as a deliberate operator action.
+``KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false`` is an explicit
+operator safe hold: every scheduled, queued, manual, retry and API content
+entry point holds without publishing. It never restores the legacy direct
+publish workflow.
 """
 from __future__ import annotations
 

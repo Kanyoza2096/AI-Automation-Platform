@@ -76,7 +76,7 @@ def test_job_service_refuses_published_without_provider_post_id():
     with pytest.raises(ValueError, match="confirmed provider post ID"):
         asyncio.run(service.mark_published(job, post_id=None))
 
-def test_manual_publish_fails_closed_without_durable_job_service(monkeypatch):
+def test_manual_publish_holds_when_routing_is_disabled(monkeypatch):
     monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
     scheduler = BrandScheduler.__new__(BrandScheduler)
     scheduler._job_service = None
@@ -84,9 +84,7 @@ def test_manual_publish_fails_closed_without_durable_job_service(monkeypatch):
     result = scheduler.trigger_manual()
 
     assert result["ok"] is False
-    assert result["error"] == (
-        "Manual publishing requires durable JobService persistence"
-    )
+    assert result["reason_code"] == "content_routing_disabled_globally"
 
 
 def test_manual_publish_is_fenced_before_legacy_job_creation(monkeypatch):

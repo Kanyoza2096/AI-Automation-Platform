@@ -10,7 +10,7 @@ The implemented path now includes durable request intake, workspace-scoped plann
 
 1. The brand scheduler obtains or reuses the existing durable `automation_jobs` row for the scheduled slot.
 2. For every active brand in its owning workspace, and for scheduled slot sources (`scheduled`, `queued_retry`, `dead_letter_retry`), it creates the deterministic `kdo.director.scheduled-content-mission-request.v1` envelope. No brand-ID allowlist is consulted.
-3. The request event is persisted in the existing durable `events` table before the Scheduler acknowledges the slot. The global content-routing control defaults to enabled; setting `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false` is an explicit operator kill switch that restores the legacy workflow and is logged as such.
+3. The request event is persisted in the existing durable `events` table before the Scheduler acknowledges the slot. The global content-routing control defaults to enabled; setting `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false` is an explicit operator **safe hold**. A disabled control holds every scheduled, queued, manual, retry and API content entry point without publishing; it never restores the legacy direct-publish workflow.
 4. EventConsumer validates the request and calls the service-role-only `record_director_scheduled_mission_request` RPC. This receipt is not mission admission.
 5. Director claims the received request with a bounded processing lease. A second consumer cannot process the same live claim concurrently; failed processing releases the lease, and abandoned claims become available after expiry.
 6. Director reads the brand through the exact `workspace_id + brand_id` scope and projects only approved editorial fields. Credentials, social-account tokens, and unrelated metadata are not passed to the planner.
@@ -29,7 +29,7 @@ The `proposal_scope_id` used during roster assessment is an ephemeral correlatio
 
 ## Tenant, replay, and governance controls
 
-- Content routing is enabled by default for every active brand in its owning workspace. The global flag is a kill switch, not a per-brand rollout list. When explicitly disabled, the legacy Scheduler workflow is used and the decision is logged.
+- Content routing is enabled by default for every active brand in its owning workspace. The global flag is a kill switch, not a per-brand rollout list. When explicitly disabled, every content entry point enters an explicit safe hold and logs a bounded reason; the legacy Scheduler workflow is never re-enabled. The scheduler's legacy direct-publish fence is unconditional: it does not depend on the kill-switch flag.
 - The inbox is idempotent per workspace and existing automation-job slot key. Request fingerprints detect request mutation.
 - Proposal creation uses a separate service-role-only claim/save/release RPC contract and a durable lease. A duplicate event returns the already persisted proposal instead of regenerating it.
 - Brand identity is rechecked against the exact workspace when a reviewable proposal is committed. A missing or inactive brand creates a blocked record where the request can still be safely archived.
@@ -37,6 +37,18 @@ The `proposal_scope_id` used during roster assessment is an ephemeral correlatio
 - The persisted candidate roster contains assignments only; it does not grant execution authority. The separate workload client is the only dispatch path, and it rechecks the workspace-scoped active brand, live workload grant, task scope, budget, and dependency constraints before running worker waves.
 - Specialist execution is advisory and text/KB scoped. The planner excludes internet research; the text-drafting adapter does not render images, mutate publishing history, or call social providers. Any publication handoff is separately authorised and must pass the backend's Guardian/Governance/Action Kernel/outbox checks.
 - No Scheduler recommendation or Director proposal grants approval or execution authority.
+
+## Kill-switch safe-hold semantics
+
+`KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false` is a global safe hold, not a legacy fallback. When it is disabled:
+
+- `BrandScheduler._trigger_workflow` returns before acquiring the distributed lock or publish semaphore, before creating or transitioning any automation job, and before starting any workflow. This applies to every source (`scheduled`, `queued_retry`, `dead_letter_retry`, `manual`).
+- `_check_schedule`, `_check_scheduled_posts` and `_retry_dead_letter_queue` return before claiming a slot, a `scheduled_posts` row or a dead-letter entry.
+- `_process_queued_manual_jobs` and `trigger_manual` never read, create or execute a legacy manual job.
+- The manual API endpoints (`POST /workflow/trigger`, `POST /bot/post`) return `409` with `content_routing_disabled_globally`; they never call `BrandSchedulerManager.trigger_for_brand`.
+- The legacy `PostScheduler` publish entry points (`run_content_now`, `force_post`, `_publish_content`) return a held result.
+
+The scheduler's legacy direct-publish fence is unconditional: even when routing is enabled, the scheduler never publishes directly. All content either delegates to Director or holds. A safe hold is observable (a bounded reason code is logged/returned) and never grants publish authority.
 
 ## Why mission admission remains separate
 
@@ -55,7 +67,7 @@ The proposal processor performs the explicit policy-based admission described be
 
 ## Rollout sequence
 
-1. Review and merge the code. The global content-routing control defaults to enabled; keep the explicit kill switch available for rollback.
+1. Review and merge the code. The global content-routing control defaults to enabled; keep the explicit kill switch available as a **safe-hold** rollback. Disabling it stops all content publishing (scheduled, queued, manual, retry and API entry points) without restoring any legacy direct publisher.
 2. If separately authorised, apply migrations in order:
    - `212_director_scheduled_mission_request_inbox.sql`
    - `213_director_scheduled_mission_proposals.sql`

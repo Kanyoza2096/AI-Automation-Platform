@@ -1340,6 +1340,16 @@ class BrandScheduler:
         `hour` to an int) before passing it to _trigger_workflow, which
         calls `today.isoformat()`.
         """
+        if not director_content_routing_enabled():
+            _director_content_route_decision(
+                getattr(self, "brand", None),
+                entry_point="scheduler.dead_letter_retry",
+            )
+            logger.warning(
+                "[%s] Content routing disabled; dead-letter retries held",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
+            return
         retryable = self._dead_letter_queue.pop_retryable(
             limit=3,
             brand_id=str(self.brand.id),
@@ -1658,56 +1668,37 @@ class BrandScheduler:
         return archived_count
 
     def _process_queued_manual_jobs(self, limit: int = 25) -> int:
-        """Execute persisted manual jobs outside the HTTP request lifecycle."""
-        if director_content_routing_enabled():
-            _director_content_route_decision(
-                getattr(self, "brand", None),
-                entry_point="scheduler.queued_manual_jobs",
+        """Legacy manual execution is permanently fenced.
+
+        Manual content must enter through the shared Director mission intake.
+        A disabled global content-routing control is a safe hold, never a signal
+        to run the legacy publish workflow, so this consumer never executes a
+        queued manual job and never reads or mutates the job queue.
+        """
+        _director_content_route_decision(
+            getattr(self, "brand", None),
+            entry_point="scheduler.queued_manual_jobs",
+        )
+        if not director_content_routing_enabled():
+            logger.warning(
+                "[%s] Content routing disabled; queued manual jobs held",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
             )
+        else:
             logger.info(
                 "[%s] Manual publishing uses the shared Director content route; "
                 "queued manual jobs remain held",
                 getattr(getattr(self, "brand", None), "name", "unknown"),
             )
-            return 0
-        if not self._job_service or not self.ai_profile:
-            return 0
-        workspace_id = str(getattr(self.brand, "workspace_id", "") or "")
-        try:
-            jobs = _job_call(
-                self._job_service, "find_by_brand", self.brand.id,
-                JobStatus.QUEUED, limit=limit, oldest_first=True,
-                workflow_type=WorkflowType.MANUAL_PUBLISH, source="manual",
-                workspace_id=workspace_id,
-            )
-        except Exception as exc:
-            logger.error("[%s] Could not load queued manual jobs: %s", self.brand.name, exc)
-            return 0
-
-        processed = 0
-        for job in jobs or []:
-            status = getattr(getattr(job, "status", None), "value", getattr(job, "status", None))
-            workflow_type = getattr(getattr(job, "workflow_type", None), "value", getattr(job, "workflow_type", None))
-            if status != JobStatus.QUEUED.value:
-                continue
-            if workflow_type != WorkflowType.MANUAL_PUBLISH.value or getattr(job, "source", None) != "manual":
-                continue
-            if getattr(job, "brand_id", None) != self.brand.id:
-                continue
-            if str(getattr(job, "workspace_id", "") or "") != workspace_id:
-                logger.warning("[%s] Skipping manual job %s: workspace scope mismatch", self.brand.name, getattr(job, "job_id", "?"))
-                continue
-            scheduled_for = getattr(job, "scheduled_for", None)
-            if isinstance(scheduled_for, datetime):
-                if scheduled_for.tzinfo is None:
-                    scheduled_for = scheduled_for.replace(tzinfo=timezone.utc)
-                if scheduled_for > datetime.now(timezone.utc):
-                    continue
-            if self._trigger_workflow(source="manual", existing_job=job):
-                processed += 1
-        return processed
+        return 0
 
     def _check_schedule(self) -> None:
+        if not director_content_routing_enabled():
+            _director_content_route_decision(
+                self.brand,
+                entry_point="scheduler.schedule_tick",
+            )
+            return
         status = _brand_status_value(self.brand)
         if status != "active" or not self.ai_profile:
             return
@@ -1731,6 +1722,16 @@ class BrandScheduler:
             self._trigger_news()
 
     def _check_scheduled_posts(self) -> None:
+        if not director_content_routing_enabled():
+            _director_content_route_decision(
+                self.brand,
+                entry_point="scheduler.scheduled_posts",
+            )
+            logger.warning(
+                "[%s] Content routing disabled; scheduled posts held",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
+            return
         if not self._job_service:
             return
 
@@ -2297,6 +2298,17 @@ class BrandScheduler:
         )
         manual_request = resolved_source == "manual" or job_source == "manual"
 
+        if not routing_enabled:
+            # Kill switch: hold every source before any lock, job creation or
+            # workflow start. A disabled global control must never re-enable
+            # the legacy direct-publish path.
+            logger.error(
+                "[%s] Content routing disabled; holding %s before any lock, job or workflow",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+                resolved_source,
+            )
+            return False
+
         if routing_enabled and manual_request:
             logger.warning(
                 "[%s] Manual publish request fenced; manual content must enter "
@@ -2333,13 +2345,6 @@ class BrandScheduler:
                 getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return False
-
-        if not routing_enabled:
-            logger.warning(
-                "[%s] Director content routing is explicitly disabled; the legacy "
-                "scheduler workflow is active by operator choice",
-                getattr(getattr(self, "brand", None), "name", "unknown"),
-            )
 
         job_id = str(getattr(existing_job, "job_id", "") or f"pub_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:8]}")
         agent_name = self.ai_profile.name if self.ai_profile else "Gemini"
@@ -2545,13 +2550,15 @@ class BrandScheduler:
                     logger.error("[%s] job=%s — manual job claim failed: %s", self.brand.name, job_id, e)
                     return False
 
-            if director_content_routing_enabled():
-                logger.error(
-                    "[%s] job=%s — refusing legacy direct publish: Director content routing is enabled",
-                    self.brand.name, job_id,
-                )
-                _release_publish_resources()
-                return False
+            # Unconditional fence: the Scheduler never publishes directly. All
+            # content must route through the Director pipeline or be held. This
+            # guard does not depend on the kill-switch flag.
+            logger.error(
+                "[%s] job=%s — refusing legacy direct publish: content must route through the Director pipeline",
+                self.brand.name, job_id,
+            )
+            _release_publish_resources()
+            return False
 
             logger.info(
                 "[%s] job=%s START | brand=%s | source=%s | agent=%s",
@@ -2939,48 +2946,36 @@ class BrandScheduler:
         return
 
     def trigger_manual(self, idempotency_key: Optional[str] = None) -> dict:
-        """Persist a manual publishing job and return without running the workflow."""
-        if director_content_routing_enabled():
-            _director_content_route_decision(
-                getattr(self, "brand", None),
-                entry_point="scheduler.manual_job_intake",
-            )
+        """Hold manual publishing; a legacy job is never created.
+
+        Manual content must use the shared Director mission intake. When the
+        global content-routing control is disabled, the entry point enters an
+        explicit safe hold rather than creating a job that the legacy workflow
+        could later publish.
+        """
+        _director_content_route_decision(
+            getattr(self, "brand", None),
+            entry_point="scheduler.manual_job_intake",
+        )
+        if not director_content_routing_enabled():
             return {
                 "ok": False,
                 "error": (
-                    "Manual content must use the shared Director mission intake; "
-                    "a legacy manual publish job was not created"
+                    "Content publishing is disabled by the global content-routing "
+                    "control; no manual publish job was created"
                 ),
-                "reason_code": "manual_requires_director_intake",
+                "reason_code": "content_routing_disabled_globally",
                 "brand": getattr(getattr(self, "brand", None), "name", ""),
             }
-        if not self._job_service:
-            return {"ok": False, "error": "Manual publishing requires durable JobService persistence"}
-        if not self.ai_profile:
-            return {"ok": False, "error": "Brand has no AI profile"}
-
-        job_id = f"pub_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:8]}"
-        workspace_id = str(getattr(self.brand, "workspace_id", "") or "")
-        try:
-            automation_job = _job_call(
-                self._job_service, "create_manual_job",
-                brand_id=self.brand.id, workspace_id=workspace_id, job_id=job_id,
-                idempotency_key=idempotency_key,
-            )
-            if not automation_job:
-                raise RuntimeError("Manual publishing job was not durably created")
-            status = getattr(getattr(automation_job, "status", None), "value", getattr(automation_job, "status", None))
-            return {
-                "ok": True,
-                "queued": status in {JobStatus.CREATED.value, JobStatus.QUEUED.value, JobStatus.RETRY_PENDING.value},
-                "published": status == JobStatus.PUBLISHED.value,
-                "status": status,
-                "brand": self.brand.name,
-                "job_id": automation_job.job_id,
-            }
-        except Exception as exc:
-            logger.exception("[%s] Failed to enqueue manual publish", self.brand.name)
-            return {"ok": False, "error": str(exc), "brand": self.brand.name}
+        return {
+            "ok": False,
+            "error": (
+                "Manual content must use the shared Director mission intake; "
+                "a legacy manual publish job was not created"
+            ),
+            "reason_code": "manual_requires_director_intake",
+            "brand": getattr(getattr(self, "brand", None), "name", ""),
+        }
 
     def get_status(self) -> dict:
         today = datetime.now(self.timezone).date()

@@ -221,7 +221,6 @@ async def workflow_trigger(
 ):
     """Trigger a workflow run for a specific brand."""
     try:
-        from scheduler.brand_scheduler import BrandSchedulerManager
         from repositories.brand_repository import BrandRepository
 
         brand_id = body.get("brand_id", "") if body else ""
@@ -257,6 +256,12 @@ async def workflow_trigger(
             phase="intake",
         )
         record_content_route_decision(route_decision)
+        if not director_content_routing_enabled():
+            return _err(
+                "Content publishing is disabled by the global content-routing control "
+                f"({route_decision.reason_code}); no publishing job was created",
+                409,
+            )
         if director_content_routing_enabled():
             if not route_decision.eligible:
                 return _err(
@@ -360,32 +365,13 @@ async def workflow_trigger(
                 "agents_spawned": False,
                 "external_actions_authorized": False,
             }, status_code=202)
-        # Manual publishing must use the manager-owned scheduler so the
-        # durable JobService and distributed lock dependencies are retained.
-        # Constructing a one-off scheduler here would bypass that composition.
-        import logging as _logging
-        _logging.getLogger("kanyoza.api.workflows").warning(
-            "content.routing.legacy_manual_trigger brand_id=%s reason=content_routing_disabled_globally",
-            brand_id,
+        # Unreachable by construction: a disabled control returns above, and an
+        # enabled control always takes the Director-intake branch. Never fall
+        # through to a legacy scheduler trigger.
+        return _err(
+            "Content publishing is disabled by the global content-routing control",
+            409,
         )
-        manager = container.try_resolve(BrandSchedulerManager)
-        if manager is None or not hasattr(manager, "trigger_for_brand"):
-            return _err("Workspace scheduler is unavailable; manual trigger was not started", 503)
-
-        result = await manager.trigger_for_brand(brand_id)
-
-        response = {
-            "ok": result.get("ok", False),
-            "brand": result.get("brand", getattr(brand, "name", "")),
-            "topic": result.get("topic", ""),
-            "platforms": result.get("platforms", []),
-            "duration_ms": result.get("duration_ms"),
-            "job_id": result.get("job_id"),
-        }
-        if not result.get("ok"):
-            response["error"] = result.get("error", "Unknown error")
-
-        return _ok(response)
 
     except Exception as exc:
         return _safe_err(exc, "POST /api/v1/workflow/trigger")

@@ -4141,24 +4141,39 @@ def create_app(director: Director, *, redis_client=None):
             # Context assembly is the join between role planning, route-aware
             # deadlines and precedent retrieval. It is enforced here, before the
             # wave claims any durable slot, so a refused wave leaves no state.
-            wave_context = None
             build_context = getattr(runtime, "mission_context", None)
-            if callable(build_context):
-                try:
-                    wave_context = await build_context(
-                        mission_id=mission_id,
-                        workspace_id=workspace_id,
-                        agent_ids=body.agent_ids,
-                        wave_budget_seconds=body.timeout_seconds,
-                        brief=next(iter(derived_objectives.values()), mission_id),
-                    )
-                except Exception:
-                    wave_context = None
-            if wave_context is not None and not wave_context.dispatch_permitted:
+            if not callable(build_context):
                 raise HTTPException(
                     409,
-                    "worker_wave_context_blocked:"
-                    + ",".join(wave_context.dispatch_blockers),
+                    "worker_wave_context_blocked:context_builder_unavailable",
+                )
+            try:
+                wave_context = await build_context(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    agent_ids=body.agent_ids,
+                    wave_budget_seconds=body.timeout_seconds,
+                    brief=next(iter(derived_objectives.values()), mission_id),
+                )
+            except HTTPException:
+                raise
+            except Exception:
+                # Partial or failed route resolution must fail closed; never
+                # fall through to a wave with unverified route coverage.
+                raise HTTPException(
+                    409,
+                    "worker_wave_context_blocked:context_builder_failed",
+                ) from None
+            if wave_context is None:
+                raise HTTPException(
+                    409,
+                    "worker_wave_context_blocked:context_unavailable_no_agent_route",
+                )
+            if not wave_context.dispatch_permitted:
+                blockers = tuple(wave_context.dispatch_blockers) or ("dispatch_blocked",)
+                raise HTTPException(
+                    409,
+                    "worker_wave_context_blocked:" + ",".join(blockers),
                 )
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,

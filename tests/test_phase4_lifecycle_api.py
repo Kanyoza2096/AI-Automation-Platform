@@ -200,3 +200,50 @@ def test_worker_wave_dispatch_gate_blocks_on_fail_closed_context(monkeypatch):
     assert response.json()["detail"] == (
         "worker_wave_context_blocked:agent_route_unavailable"
     )
+
+
+class _NoneContextWaveRuntime(_WaveRuntime):
+    async def mission_context(self, **kwargs):
+        return None
+
+
+class _RaisingContextWaveRuntime(_WaveRuntime):
+    async def mission_context(self, **kwargs):
+        raise RuntimeError("route registry unavailable")
+
+
+class _AbsentContextWaveRuntime(_WaveRuntime):
+    mission_context = None
+
+
+def _post_wave(monkeypatch, runtime):
+    app = _build_app(monkeypatch, runtime)
+    return TestClient(app).post(
+        "/missions/mission-1/orchestration/worker-wave",
+        json=_wave_body(),
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+
+
+def test_worker_wave_gate_fails_closed_when_context_is_none(monkeypatch):
+    response = _post_wave(monkeypatch, _NoneContextWaveRuntime(fail_closed=False))
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == (
+        "worker_wave_context_blocked:context_unavailable_no_agent_route"
+    )
+
+
+def test_worker_wave_gate_fails_closed_when_context_raises(monkeypatch):
+    response = _post_wave(monkeypatch, _RaisingContextWaveRuntime(fail_closed=False))
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == (
+        "worker_wave_context_blocked:context_builder_failed"
+    )
+
+
+def test_worker_wave_gate_fails_closed_when_context_builder_absent(monkeypatch):
+    response = _post_wave(monkeypatch, _AbsentContextWaveRuntime(fail_closed=False))
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == (
+        "worker_wave_context_blocked:context_builder_unavailable"
+    )

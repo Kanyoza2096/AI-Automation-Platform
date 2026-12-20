@@ -154,7 +154,7 @@ def test_missing_job_service_is_a_noop():
 
 
 
-def test_workflow_is_not_executed_when_job_transition_to_running_fails(monkeypatch):
+def test_workflow_is_not_executed_when_routing_is_disabled(monkeypatch):
     monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
     job = make_job()
     scheduler, service = make_scheduler([job])
@@ -174,10 +174,12 @@ def test_workflow_is_not_executed_when_job_transition_to_running_fails(monkeypat
     scheduler._container = Mock()
 
     assert scheduler._trigger_workflow(source="manual", existing_job=job) is False
-    service.transition.assert_called_once()
+    service.transition.assert_not_called()
+    scheduler._distributed_lock.acquire.assert_not_called()
+    scheduler._publish_semaphore.acquire.assert_not_called()
     scheduler._container.resolve.assert_not_called()
 
-def test_global_publish_lock_released_before_optional_notifications(monkeypatch):
+def test_disabled_routing_holds_before_publish_lock_and_notifications(monkeypatch):
     monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
     job = make_job()
     scheduler, _ = make_scheduler([job])
@@ -196,42 +198,22 @@ def test_global_publish_lock_released_before_optional_notifications(monkeypatch)
     scheduler._distributed_lock = lock
     scheduler._publish_semaphore = semaphore
     scheduler._container = Mock()
-    scheduler._container.resolve.return_value = lambda **kwargs: object()
-    scheduler._execute_workflow = Mock(return_value=SimpleNamespace(steps=[
-        SimpleNamespace(step_name="select_topic", ok=True, output={"topic": "Test"}),
-        SimpleNamespace(
-            step_name="publish", ok=True,
-            output={"ok": True, "status": "published", "platform_post_id": "provider-post-1"},
-        ),
-    ]))
+    scheduler._execute_workflow = Mock()
     scheduler._emit = Mock()
-
-    def assert_resources_released():
-        assert lock.release.call_count == 1
-        assert semaphore.release.call_count == 1
-
     job_service = SimpleNamespace(
         transition=Mock(return_value=job),
-        mark_published=Mock(side_effect=lambda *args, **kwargs: assert_resources_released()),
+        mark_published=Mock(),
     )
     scheduler._job_service = job_service
 
-    def assert_released(*args, **kwargs):
-        payload = args[1] if len(args) > 1 else kwargs
-        if payload.get("stage") == "Complete":
-            assert_resources_released()
+    assert scheduler._trigger_workflow(source="manual", existing_job=job) is False
+    lock.acquire.assert_not_called()
+    semaphore.acquire.assert_not_called()
+    scheduler._execute_workflow.assert_not_called()
+    job_service.transition.assert_not_called()
+    job_service.mark_published.assert_not_called()
 
-    scheduler._emit_dashboard = Mock(side_effect=assert_released)
-    scheduler._notify_webhooks = Mock(side_effect=assert_released)
-    scheduler._metrics.record_publish_success = Mock()
-
-    assert scheduler._trigger_workflow(source="manual", existing_job=job) is True
-    job_service.mark_published.assert_called_once()
-    assert_resources_released()
-
-
-
-def test_due_manual_job_query_is_workspace_scoped(monkeypatch):
+def test_due_manual_jobs_are_held_without_a_legacy_query(monkeypatch):
     monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
     job = make_job(
         job_id="manual-job",
@@ -240,10 +222,8 @@ def test_due_manual_job_query_is_workspace_scoped(monkeypatch):
     )
     scheduler, service = make_scheduler([job])
 
-    assert scheduler._process_queued_manual_jobs() == 1
-    assert service.calls[0]["workspace_id"] == "workspace-a"
-    assert service.calls[0]["workflow_type"] == WorkflowType.MANUAL_PUBLISH
-    assert service.calls[0]["source"] == "manual"
+    assert scheduler._process_queued_manual_jobs() == 0
+    assert service.calls == []
 
 def test_delegated_slot_is_not_recreated_or_retried():
     delegated = make_job(status=JobStatus.DELEGATED)

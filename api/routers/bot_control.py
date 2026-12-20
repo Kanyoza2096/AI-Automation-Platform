@@ -88,7 +88,7 @@ async def force_post(
         if profile_workspace_id and str(profile_workspace_id) != workspace_id:
             return _err("Brand AI profile is not owned by the authenticated workspace", 404)
 
-        from scheduler.brand_scheduler import BrandSchedulerManager, _brand_publish_platform
+        from scheduler.brand_scheduler import _brand_publish_platform
         from services.content_routing import (
             director_content_routing_enabled,
             evaluate_brand_content_eligibility,
@@ -102,6 +102,13 @@ async def force_post(
             phase="intake",
         )
         record_content_route_decision(route_decision)
+
+        if not director_content_routing_enabled():
+            return _err(
+                "Content publishing is disabled by the global content-routing control "
+                f"({route_decision.reason_code}); no publishing job was created",
+                409,
+            )
 
         if director_content_routing_enabled():
             if not route_decision.eligible:
@@ -138,34 +145,13 @@ async def force_post(
                 return _err(str(exc), exc.status_code)
             return _ok(intake, 202 if intake.get("ok") else 503)
 
-        manager = await _async_wrap(container.resolve, BrandSchedulerManager)
-        # Ensure the manager and all existing brand schedulers use the live,
-        # container-owned JobService and Upstash client. Never create an
-        # isolated scheduler that bypasses durable persistence or Redis locks.
-        manager.set_container(container)
-        idempotency_key = (
-            request.headers.get("Idempotency-Key")
-            or (body.get("idempotency_key") if isinstance(body, dict) else None)
+        # Unreachable by construction: a disabled control returns above, and an
+        # enabled control always takes the Director-intake branch. Never fall
+        # through to a legacy scheduler trigger.
+        return _err(
+            "Content publishing is disabled by the global content-routing control",
+            409,
         )
-        result = await manager.trigger_for_brand(brand_id, idempotency_key=idempotency_key)
-
-        if not result.get("ok"):
-            return _err(result.get("error", "Manual publish job could not be durably queued"), 503)
-
-        # Include job_id in response for traceability
-        response = {
-            "ok": result.get("ok", False),
-            "brand_id": brand_id,
-            "brand": result.get("brand", brand.name),
-            "queued": result.get("queued", False),
-            "published": result.get("published", False),
-            "topic": result.get("topic", ""),
-            "platforms": result.get("platforms", []),
-            "duration_ms": result.get("duration_ms"),
-            "job_id": result.get("job_id"),
-        }
-        response["status"] = result.get("status", "QUEUED")
-        return _ok(response, 202)
     except Exception as exc:
         return _safe_err(exc, "POST /api/v1/bot/post")
 
