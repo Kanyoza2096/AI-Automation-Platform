@@ -1661,13 +1661,13 @@ class BrandScheduler:
         """Execute persisted manual jobs outside the HTTP request lifecycle."""
         if director_content_routing_enabled():
             _director_content_route_decision(
-                self.brand,
+                getattr(self, "brand", None),
                 entry_point="scheduler.queued_manual_jobs",
             )
             logger.info(
                 "[%s] Manual publishing uses the shared Director content route; "
                 "queued manual jobs remain held",
-                self.brand.name,
+                getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return 0
         if not self._job_service or not self.ai_profile:
@@ -2942,7 +2942,7 @@ class BrandScheduler:
         """Persist a manual publishing job and return without running the workflow."""
         if director_content_routing_enabled():
             _director_content_route_decision(
-                self.brand,
+                getattr(self, "brand", None),
                 entry_point="scheduler.manual_job_intake",
             )
             return {
@@ -2952,7 +2952,7 @@ class BrandScheduler:
                     "a legacy manual publish job was not created"
                 ),
                 "reason_code": "manual_requires_director_intake",
-                "brand": getattr(self.brand, "name", ""),
+                "brand": getattr(getattr(self, "brand", None), "name", ""),
             }
         if not self._job_service:
             return {"ok": False, "error": "Manual publishing requires durable JobService persistence"}
