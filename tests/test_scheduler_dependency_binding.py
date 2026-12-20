@@ -69,6 +69,8 @@ def test_manager_does_not_erase_existing_dependencies_when_resolution_is_empty(m
 def test_scheduler_selects_article_factory_for_website_and_social_factory_otherwise(monkeypatch):
     from scheduler.brand_scheduler import BrandScheduler
 
+    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
+
     class Lock:
         mode = "DISTRIBUTED"
 
@@ -106,6 +108,7 @@ def test_scheduler_selects_article_factory_for_website_and_social_factory_otherw
             name=f"Brand {platform}",
             workspace_id="workspace-1",
             platform=platform,
+            status="active",
         )
         scheduler.ai_profile = None
         scheduler._container = Container()
