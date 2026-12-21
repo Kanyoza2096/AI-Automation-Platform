@@ -326,8 +326,29 @@ the signed record, so the verifier captures it in a signed append-only projectio
 row bound by `record_hash`. Production transport (verifier internal API -> Director
 reader) is NOT wired; adaptive allocation stays default-off.
 
-Tests: 34 verifier + 16 provider + 6 wiring + 8 migration = 64 new. Pre-existing
-#860 time-dependent failures: `test_director_adaptive_allocation_runtime.py` uses a
-fixed `2026-12-20T10:00` observation with a 24h TTL and fails after that TTL. Not
-caused by this increment and not modified.
+Tests: 34 verifier + 16 provider + 6 wiring + 8 migration = 64 unit, plus 11 real
+`postgres:16` path tests in `tests/test_verification_verified_outcomes_postgres.py`.
+The pre-existing #860 TTL rot (`test_director_adaptive_allocation_runtime.py`
+hard-coded `2026-12-20T10:00` against a 24h TTL) is fixed in `4f88860d` by
+deriving the observation from wall-clock; both allocation modules are now gated
+in `director-swarm-focused-tests.yml`.
+
+### Consolidation with #888 (2026-12-21)
+
+#888 (`feat/director-verified-engine-outcome-attribution`, head `0fb5545`) was a
+competing, standalone `staging` implementation on a *different* table
+(`kdo_verified_engine_outcomes`, migration `241_...`). It is CLOSED and must not
+be merged. #889 is canonical because it is a strict superset in trust terms:
+FK to the signed ledger, an Ed25519-signed projection row bound by `record_hash`,
+the verifier-side writer wiring, and the Director-side default-off provider.
+Unique real-Postgres coverage from #888 was ported onto #889's single table:
+FK binding to a persisted signed record and a real-DB producer-mismatch refusal
+(`f404ca25`), plus workflow gating of the provider/wiring suites. No second
+table or schema exists; `tests/test_verification_verified_outcomes_postgres.py`
+asserts `kdo_verified_engine_outcomes` is absent.
+
+Neither #888 nor #889 contains a `SECURITY DEFINER` function: RLS is enforced by
+`FORCE ROW LEVEL SECURITY` + workspace-binding policies, not by definer RPCs.
+The provider stays default-off because the authenticated verifier→Director
+transport is still unimplemented.
 

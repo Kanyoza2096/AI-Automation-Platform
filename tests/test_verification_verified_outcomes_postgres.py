@@ -28,6 +28,7 @@ from services.director.evidence_verification import (
 )
 from services.verification.postgres_store import PostgresVerificationRecordStore
 from services.verification.verified_outcomes import (
+    REASON_PRODUCER_MISMATCH,
     AttributionResolution,
     PostgresAttributionResolver,
     PostgresVerifiedOutcomeReader,
@@ -231,6 +232,33 @@ def test_end_to_end_projection_from_real_record_and_resolver():
     )
     assert any(row.verification_id == "verify-e2e" for row in rows)
     assert verify_verified_outcome_signature(outcome, {VERIFIER: key.public_key()}) is True
+
+
+def test_projection_requires_a_persisted_signed_record():
+    """A row cannot exist without the signed record it is derived from."""
+    record, key = _signed_record("verify-no-parent-record")
+    outcome = project_verified_outcome(
+        record=record,
+        resolution=AttributionResolution.ok(engine_id=PRODUCER, capability=CAPABILITY),
+        private_key=key,
+    )
+    assert outcome is not None
+    store = PostgresVerifiedOutcomeStore(connection_factory=_verifier_connect)
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        store.persist(outcome)
+    with psycopg.connect(DSN) as conn:
+        count = conn.execute(
+            "SELECT count(*) FROM public.kdo_verified_outcomes"
+            " WHERE verification_id='verify-no-parent-record'"
+        ).fetchone()[0]
+    assert count == 0
+
+
+def test_resolver_refuses_producer_mismatch_against_real_state():
+    record, _ = _signed_record("verify-producer-mismatch", producer="some-other-engine")
+    resolution = PostgresAttributionResolver(connection_factory=_verifier_connect).resolve(record)
+    assert resolution.resolved is False
+    assert resolution.reason == REASON_PRODUCER_MISMATCH
 
 
 def test_replay_is_idempotent_and_changed_content_conflicts():

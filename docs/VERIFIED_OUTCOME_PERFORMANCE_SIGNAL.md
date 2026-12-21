@@ -157,6 +157,13 @@ allocation stays default-off.
 - `tests/test_director_verified_outcomes_migration.py` — migration contract (FK,
   RLS, append-only, canonical constraints, no Director/service_role grant, DDL
   only, not applied).
+- `tests/test_verification_verified_outcomes_postgres.py` — real `postgres:16`
+  path: applies the native ledger and projection migrations for real, then
+  proves FK binding to a persisted signed record, forced workspace RLS
+  (cross-workspace insert → SQLSTATE 42501), append-only UPDATE/DELETE rejection,
+  idempotent replay + changed-content conflict, real-DB producer-mismatch
+  refusal, workspace-bound reader, `service_role`/`anon`/`authenticated` denial,
+  and the absence of a second outcome table.
 
 ## 9. Unresolved risks
 
@@ -171,7 +178,9 @@ allocation stays default-off.
   and retention bound the provider's influence regardless.
 - **Multi-agent tasks contribute no performance evidence** by design until a
   per-contribution verified-outcome model exists.
-- **Pre-existing #860 test fragility:** `tests/test_director_adaptive_allocation_runtime.py`
-  uses a fixed `2026-12-20T10:00` observation with the default 24h signal TTL, so
-  it fails once wall-clock time passes that TTL (observed 2026-12-21). This is not
-  caused by this increment and is not modified here (no changes to #860).
+- **Pre-existing #860 test fragility (fixed in `4f88860d`).**
+  `tests/test_director_adaptive_allocation_runtime.py` used a fixed
+  `2026-12-20T10:00` observation against the default 24h signal TTL, so it rotted
+  into a false failure once wall-clock passed that window. The test now derives
+  its observation from wall-clock and both allocation modules are gated in the
+  Director swarm focused workflow. No allocation behaviour changed.
