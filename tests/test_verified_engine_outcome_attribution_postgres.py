@@ -296,6 +296,8 @@ def test_cross_workspace_insert_is_blocked_by_rls():
 
 
 def test_update_and_delete_are_blocked_even_for_owner():
+    # Ensure the table is non-empty so the row-level trigger has work to do.
+    _store().persist(_attribution("verify-append-only"))
     with psycopg.connect(DSN) as conn:
         with pytest.raises(psycopg.Error, match="append-only"):
             conn.execute(

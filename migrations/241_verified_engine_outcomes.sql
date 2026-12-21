@@ -133,6 +133,7 @@ END
 $$;
 REVOKE ALL ON TABLE public.kdo_verification_workspace_bindings FROM PUBLIC;
 
+GRANT USAGE ON SCHEMA public TO kdo_verification_writer;
 GRANT SELECT ON TABLE public.kdo_verification_workspace_bindings
   TO kdo_verification_writer;
 GRANT SELECT, INSERT ON TABLE public.kdo_verified_engine_outcomes
