@@ -6,6 +6,7 @@ only a proposal consumed by the Director's deterministic review state machine.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -121,7 +122,8 @@ class IndependentReviewMissionAdapter:
             ref = _bounded_text(row.get("ref"), 500)
             text = _bounded_text(row.get("snippet") or row.get("content"), 2000)
             digest = _bounded_text(row.get("evidence_sha256"), 64).lower()
-            if not ref or not text or len(digest) != 64:
+            actual_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            if not ref or not text or len(digest) != 64 or digest != actual_digest:
                 continue
             bounded_evidence.append({
                 "ref": ref,
@@ -218,6 +220,76 @@ class IndependentReviewMissionAdapter:
 
         provider = _bounded_text(getattr(result, "provider", ""), 120)
         model = _bounded_text(getattr(result, "model", ""), 160)
+        allowed_refs = {item["ref"] for item in bounded_evidence}
+        expected_digest = _bounded_text(inputs.get("reviewed_result_digest"), 64)
+        expected_round = inputs.get("review_round")
+        raw_refs = raw_review.get("evidence_refs")
+        raw_findings = raw_review.get("findings")
+        raw_criteria = raw_review.get("criteria")
+        raw_reason_codes = raw_review.get("reason_codes")
+        invalid_result = (
+            raw_review.get("verdict") not in {"passed", "challenged"}
+            or raw_review.get("reviewed_result_digest") != expected_digest
+            or raw_review.get("review_round") != expected_round
+            or not isinstance(raw_refs, list)
+            or not raw_refs
+            or any(not isinstance(ref, str) or ref not in allowed_refs for ref in raw_refs)
+            or not isinstance(raw_findings, list)
+            or not isinstance(raw_reason_codes, list)
+            or not raw_reason_codes
+            or any(not isinstance(code, str) or not code.strip() or len(code) > 120 for code in raw_reason_codes)
+            or not isinstance(raw_criteria, list)
+        )
+        if not invalid_result:
+            normalized_criteria = [
+                _bounded_text(value, 500)
+                for value in list(inputs.get("success_criteria") or [])[:10]
+            ]
+            received_criteria = [
+                _bounded_text(item.get("criterion"), 500)
+                for item in raw_criteria
+                if isinstance(item, Mapping)
+            ]
+            invalid_result = (
+                len(received_criteria) != len(raw_criteria)
+                or sorted(received_criteria) != sorted(normalized_criteria)
+                or any(
+                    not isinstance(item.get("met"), bool)
+                    or not isinstance(item.get("evidence_refs"), list)
+                    or any(
+                        not isinstance(ref, str) or ref not in allowed_refs
+                        for ref in item.get("evidence_refs", [])
+                    )
+                    for item in raw_criteria
+                    if isinstance(item, Mapping)
+                )
+            )
+        if not invalid_result and raw_review.get("verdict") == "passed":
+            invalid_result = any(
+                item.get("met") is not True or not item.get("evidence_refs")
+                for item in raw_criteria
+                if isinstance(item, Mapping)
+            )
+        if not invalid_result and raw_review.get("verdict") == "challenged":
+            invalid_result = not any(
+                isinstance(item, str) and item.strip()
+                for item in raw_findings
+            )
+        if invalid_result:
+            return EngineContribution(
+                engine_id=self.engine_id, capability=context.capability,
+                task_id=context.task_id, mission_id=context.mission_id,
+                workspace_id=context.workspace_id, status="failed",
+                summary="Independent reviewer returned a malformed or unsupported result.",
+                limitations=["The result did not bind to the current review round, result digest, and materialized evidence set."],
+                source_metadata={
+                    "review_only": True, "caller": caller, "provider": provider,
+                    "model": model, "review_result_validated": False,
+                },
+                correlation_id=context.correlation_id, started_at=started,
+                finished_at=datetime.now(timezone.utc), authority="none",
+                side_effect_class="advisory_only",
+            )
         if producer_provider and producer_model and (
             producer_provider == provider.lower() and producer_model == model.lower()
         ):
