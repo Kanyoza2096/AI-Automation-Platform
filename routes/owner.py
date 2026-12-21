@@ -134,35 +134,37 @@ class OwnerCommands:
             facebook.send_message(sender_id, f"❌ Error: {str(e)[:100]}")
 
     def cmd_news(self, sender_id: str):
-        facebook.send_message(sender_id, "📰 Fetching news...")
+        facebook.send_message(sender_id, "📰 Checking governed news intake...")
         submit_task(self._do_force_news, sender_id, None)
 
     def cmd_technews(self, sender_id: str):
-        facebook.send_message(sender_id, "💻 Fetching tech news...")
+        facebook.send_message(sender_id, "💻 Checking governed news intake...")
         submit_task(self._do_force_news, sender_id, "technology")
 
     def cmd_malawinews(self, sender_id: str):
-        facebook.send_message(sender_id, "🇲🇼 Fetching Malawi news...")
+        facebook.send_message(sender_id, "🇲🇼 Checking governed news intake...")
         submit_task(self._do_force_news, sender_id, "malawi")
 
     def cmd_trending(self, sender_id: str):
-        facebook.send_message(sender_id, "🔥 Fetching trending...")
+        facebook.send_message(sender_id, "🔥 Checking governed trending intake...")
         submit_task(self._do_force_trending, sender_id)
 
     def _do_force_news(self, sender_id: str, category: str = None):
         try:
-            success = scheduler.force_news(category)
-            facebook.send_message(sender_id, f"{'✅' if success else '❌'} {category or 'News'} {'queued' if success else 'failed'}.")
+            result = scheduler.hold_legacy_news("owner_command_news")
+            facebook.send_message(
+                sender_id,
+                f"⏸️ {category or 'News'} request held: {result['error']}",
+            )
         except Exception as e:
-            logger.error("Force news error: %s", e)
+            logger.error("Force news safe-hold error: %s", e)
 
     def _do_force_trending(self, sender_id: str):
         try:
-            from services.news_scraper import news_scraper
-            success = news_scraper.post_trending()
-            facebook.send_message(sender_id, f"{'✅' if success else '❌'} Trending.")
+            result = scheduler.hold_legacy_news("owner_command_trending")
+            facebook.send_message(sender_id, f"⏸️ Trending request held: {result['error']}")
         except Exception as e:
-            logger.error("Force trending error: %s", e)
+            logger.error("Force trending safe-hold error: %s", e)
 
     def cmd_engage(self, sender_id: str):
         facebook.send_message(sender_id, "💬 Checking comments...")

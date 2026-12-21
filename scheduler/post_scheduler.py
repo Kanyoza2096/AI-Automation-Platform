@@ -356,9 +356,39 @@ class PostScheduler:
         # or enqueue a legacy content job.
         self._hold_legacy_content("scheduled_producer")
 
+    def hold_legacy_news(self, entry_point: str) -> dict:
+        """Record a safe hold for news requests lacking a workspace-bound Director mission."""
+        result = {
+            "ok": False,
+            "held": True,
+            "reason_code": "director_news_intake_required",
+            "error": (
+                "Legacy news publication is held; submit a workspace-scoped "
+                "news request through Director intake"
+            ),
+        }
+        self._current_pipeline_status = {
+            "status": "held",
+            "current_step": "director_intake_required",
+            "progress": 0,
+            "topic": "",
+            "platforms": [],
+            "reason_code": result["reason_code"],
+            "entry_point": entry_point,
+        }
+        logger.debug(
+            "PostScheduler news held entry_point=%s reason=%s",
+            entry_point,
+            result["reason_code"],
+        )
+        return result
+
     def _enqueue_job(self, job_type: str, **kwargs):
         if job_type == "content":
             self._hold_legacy_content("queue_enqueue")
+            return
+        if job_type == "news":
+            self.hold_legacy_news("news_queue_enqueue")
             return
         try:
             self._job_queue.put((job_type, kwargs), timeout=10)
@@ -511,19 +541,8 @@ class PostScheduler:
         self._hold_legacy_content("do_publish_content")
 
     def _publish_news(self, category: str = None):
-        # V71.15: legacy direct news publication has no canonical governed capability.
-        logger.warning(
-            "PostScheduler news publication fenced reason=scheduled_news_safe_hold: "
-            "canonical V70/V71 path required"
-        )
-        return
-        if self.last_news_post_time and datetime.now(timezone.utc) - self.last_news_post_time < timedelta(hours=3):
-            return
-        if news_scraper.post_news(category):
-            self.last_post_time = datetime.now(timezone.utc)
-            self.last_news_post_time = datetime.now(timezone.utc)
-            self._save_state('last_post_time', self.last_post_time.isoformat())
-            self._save_state('last_news_post_time', self.last_news_post_time.isoformat())
+        """Legacy news worker: hold until a workspace-scoped Director capability exists."""
+        return self.hold_legacy_news("scheduled_news_worker")
 
     # ═══════════════════════════════════════════════════════════════════════
     # Manual controls
@@ -542,15 +561,12 @@ class PostScheduler:
         return self._hold_legacy_content("run_content_now")
 
     def post_news_now(self) -> str:
-        queued = self.force_news()
-        return "news post queued" if queued else "queue full — try again shortly"
+        result = self.hold_legacy_news("post_news_now")
+        return f"held: {result['error']}"
 
     def force_news(self, category=None) -> bool:
-        try:
-            self._job_queue.put(("news", {"category": category}), timeout=5)
-            return True
-        except queue.Full:
-            return False
+        self.hold_legacy_news("force_news")
+        return False
 
     def force_engagement(self) -> bool:
         try:
