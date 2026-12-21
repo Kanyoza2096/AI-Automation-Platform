@@ -42,6 +42,7 @@ async def run_spawned_wave(
     agent_ids: Sequence[str],
     objectives: Mapping[str, str],
     inputs_by_agent: Mapping[str, Mapping[str, Any]] | None = None,
+    dispatch_inputs_by_agent: Mapping[str, Mapping[str, Any]] | None = None,
     idempotency_prefix: str,
     correlation_id: str,
     timeout_seconds: float = MAX_RUN_SECONDS,
@@ -52,6 +53,13 @@ async def run_spawned_wave(
     The authenticated caller must establish workspace scope before invoking
     this helper. Every agent is re-read from the durable mission snapshot;
     only its persisted task/engine/capability assignment is trusted.
+
+    ``inputs_by_agent`` is the durable request identity: it is fingerprinted and
+    stored as ``input_sha256`` so a replay can be validated. Derived advisory
+    context that may change between replays (for example peer blackboard notes)
+    must be passed separately in ``dispatch_inputs_by_agent``. It is delivered
+    to the adapter but excluded from the fingerprint, so a replay after the
+    board changes still matches the original request.
     """
     if not workspace_id or not mission_id:
         raise MissionTransitionRejected("workspace_mission_identity_required")
@@ -74,6 +82,10 @@ async def run_spawned_wave(
         raise MissionTransitionRejected("worker_run_objectives_must_match_selected_agents")
     if set(inputs_by_agent or {}) - set(selected):
         raise MissionTransitionRejected("worker_run_inputs_outside_selected_agents")
+    if set(dispatch_inputs_by_agent or {}) - set(selected):
+        raise MissionTransitionRejected(
+            "worker_run_dispatch_inputs_outside_selected_agents"
+        )
 
     lock = _mission_wave_lock(workspace_id, mission_id)
     if lock.locked():
@@ -82,6 +94,7 @@ async def run_spawned_wave(
         return await _run_wave_locked(
             runtime, mission_id=mission_id, workspace_id=workspace_id,
             selected=selected, objectives=objectives, inputs_by_agent=inputs_by_agent,
+            dispatch_inputs_by_agent=dispatch_inputs_by_agent,
             idempotency_prefix=idempotency_prefix, correlation_id=correlation_id,
             timeout=timeout, director_id=director_id,
         )
@@ -96,12 +109,14 @@ async def _run_wave_locked(
     runtime: MissionOrchestrationRuntime, *, mission_id: str, workspace_id: str,
     selected: list[str], objectives: Mapping[str, str],
     inputs_by_agent: Mapping[str, Mapping[str, Any]] | None,
+    dispatch_inputs_by_agent: Mapping[str, Mapping[str, Any]] | None,
     idempotency_prefix: str, correlation_id: str, timeout: float, director_id: str,
 ) -> dict[str, Any]:
     snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
     agents = snapshot.state_snapshot.get("agents") or {}
     normalized_objectives: dict[str, str] = {}
     normalized_inputs: dict[str, Mapping[str, Any]] = {}
+    dispatch_inputs: dict[str, Mapping[str, Any]] = {}
     reservations: list[dict[str, Any]] = []
 
     for agent_id in selected:
@@ -116,6 +131,12 @@ async def _run_wave_locked(
             raise MissionTransitionRejected("worker_run_objective_required_per_agent")
         raw_inputs = (inputs_by_agent or {}).get(agent_id) or {}
         bounded_inputs = runtime._bounded_input_mapping(raw_inputs)
+        raw_dispatch = (dispatch_inputs_by_agent or {}).get(agent_id)
+        dispatch_inputs[agent_id] = (
+            bounded_inputs
+            if raw_dispatch is None
+            else runtime._bounded_input_mapping(raw_dispatch)
+        )
         estimated_tokens = int(agent.get("estimated_tokens", 0) or 0)
         normalized_objectives[agent_id] = objective
         normalized_inputs[agent_id] = bounded_inputs
@@ -238,7 +259,7 @@ async def _run_wave_locked(
                     workspace_id=workspace_id,
                     agent_id=agent_id,
                     objective=normalized_objectives[agent_id],
-                    inputs=normalized_inputs[agent_id],
+                    inputs=dispatch_inputs[agent_id],
                     idempotency_prefix=f"wave:{wave_id}:{hashlib.sha256(agent_id.encode('utf-8')).hexdigest()[:32]}",
                     correlation_id=correlation_id,
                     timeout_seconds=timeout,
