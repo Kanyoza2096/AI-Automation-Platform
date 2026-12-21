@@ -671,3 +671,47 @@ def test_explicit_testing_service_scope_is_not_expanded_to_role_authority(engine
 
     with pytest.raises(SystemTestingAuthorizationError):
         engine.certify(principal)
+
+
+def test_recover_records_no_evidence_when_nothing_is_recovered(engine):
+    """Production accumulated 28,131 empty queue_recovered events this way."""
+    principal = operator()
+    before = engine.evidence.head(
+        tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
+    )
+    first = engine.recover(principal)
+    second = engine.recover(principal)
+    after = engine.evidence.head(
+        tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
+    )
+    assert first["count"] == 0
+    assert second["count"] == 0
+    assert first["evidence_id"] is None
+    assert second["evidence_id"] is None
+    assert first["evidence_recorded"] is False
+    assert after == before
+
+
+def test_recover_records_evidence_for_an_actual_recovery(engine):
+    principal = operator()
+    run = engine.queue.enqueue(
+        tenant_id=principal.tenant_id,
+        workspace_id=principal.workspace_id,
+        mode=MODE_READ_ONLY,
+        test_ids=["catalog.uniqueness"],
+        idempotency_key="recovery-evidence",
+        actor_id=principal.actor_id,
+    )
+    engine.queue.claim(
+        tenant_id=principal.tenant_id,
+        workspace_id=principal.workspace_id,
+        worker_id="worker-1",
+        lease_seconds=1,
+        run_id=run["run_id"],
+    )
+    time.sleep(1.2)
+    result = engine.recover(principal)
+    assert result["count"] == 1
+    assert result["evidence_recorded"] is True
+    assert result["evidence_id"]
+    assert [item["status"] for item in result["recovered"]] == ["retry_due"]

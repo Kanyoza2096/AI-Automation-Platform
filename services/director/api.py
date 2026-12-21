@@ -88,6 +88,7 @@ from .orchestration.publication_receipts import (
     summarize_publication_receipts,
 )
 from .orchestration.recovery_summary import summarize_recovery
+from .orchestration.source_job_delegation import evaluate_source_job_delegation
 from .orchestration.swarm_summary import summarize_swarm
 from .observation_bridge import read_meta_health_evidence, reconcile_supervisor_evidence
 log = logging.getLogger("kanyoza.director")
@@ -1742,15 +1743,21 @@ def create_app(director: Director, *, redis_client=None):
                 )
             except Exception as exc:
                 raise HTTPException(503, "Scheduled source-job receipt is temporarily unavailable") from exc
-            source_result = source_record.get("result") if isinstance(source_record, Mapping) else None
-            source_result = source_result if isinstance(source_result, Mapping) else {}
-            delegation = source_result.get("director_delegation")
-            if (not isinstance(source_record, Mapping) or source_record.get("status") != "DELEGATED"
-                or str(source_record.get("id") or "") != source_job["automation_job_id"]
-                or str(source_record.get("job_id") or "") != source_job["scheduler_job_id"]
-                or not isinstance(delegation, Mapping)
-                or delegation.get("request_id") != source_job["request_id"]):
-                raise HTTPException(409, "Scheduled source job is not durably delegated to this mission")
+            delegation_ok, delegation_reason = evaluate_source_job_delegation(
+                source_record, source_job
+            )
+            if not delegation_ok:
+                log.warning(
+                    "Director publish handoff rejected: mission=%s automation_job=%s reason=%s",
+                    mission_id,
+                    source_job.get("automation_job_id"),
+                    delegation_reason,
+                )
+                raise HTTPException(
+                    409,
+                    "Scheduled source job is not durably delegated to this mission",
+                    headers={"X-KDO-Rejection-Reason": delegation_reason},
+                )
             automation_job_id = source_job["automation_job_id"]
         elif trigger_source == "manual":
             required_manual_fields = {
@@ -2385,6 +2392,13 @@ def create_app(director: Director, *, redis_client=None):
                         "platform_post_id_present": isinstance(post_id, str) and bool(post_id.strip()),
                         "director_delegation": dict(delegation) if delegation else None,
                         "updated_at": source_record.get("updated_at"),
+                    }
+                    delegation_ok, delegation_reason = evaluate_source_job_delegation(
+                        source_record, source_job
+                    )
+                    source_job_state["delegation_check"] = {
+                        "ok": delegation_ok,
+                        "reason": delegation_reason,
                     }
                     if job_status == "DELEGATED":
                         if task_execution and task_execution.get("state") == "tasks_completed":
