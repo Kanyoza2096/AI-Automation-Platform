@@ -501,7 +501,12 @@ async def test_complex_task_adds_independent_specialist_review():
     assert contribution["execution_provenance"] == "advisory_adapter_invocation"
     assert contribution["adapter_invoked"] is True
     assert contribution["execution_attempt_id"]
-    assert contribution["evidence"] == [{"ref": REVIEW_REF, "title": "", "url": ""}]
+    assert contribution["evidence"][0]["ref"] == REVIEW_REF
+    assert contribution["evidence"][0]["snippet"] == f"Canonical witness for the task: {CORRECT_EXPRESSION}"
+    assert len(contribution["evidence"][0]["evidence_sha256"]) == 64
+    assert reviewer.calls[0].inputs["review_evidence"][0]["snippet"] == (
+        f"Canonical witness for the task: {CORRECT_EXPRESSION}"
+    )
     assert review["authority"] == "none"
     assert review["side_effect_class"] == "advisory_only"
     lifecycle = summarize_review_lifecycle(state)
