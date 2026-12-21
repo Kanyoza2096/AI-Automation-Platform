@@ -4853,7 +4853,7 @@ def create_app(director: Director, *, redis_client=None):
                 "limitations": list(contribution.limitations),
                 "task_status": (state.get("task_status") or {}).get(task_id),
                 "review_dispatch": {
-                    "review_required": bool(latest_review),
+                    "review_required": bool(latest_review) or review_error is not None,
                     "review_error": review_error,
                     "review_status": latest_review.get("status"),
                     "reviewer_agent_id": reviewer_ids[0] if reviewer_ids else None,
