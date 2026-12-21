@@ -178,7 +178,7 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
         }
         self.assertIn("inputs_preview", constants)
-        for field in ("topic", "brief", "brand_name", "audience", "voice", "platform", "source_material"):
+        for field in ("topic", "brief", "brand_name", "brand_slug", "audience", "voice", "platform", "source_material"):
             self.assertIn(field, constants)
         self.assertIn("safe_preview", {
             node.id for node in ast.walk(route) if isinstance(node, ast.Name)
