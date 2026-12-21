@@ -691,6 +691,8 @@ class MissionStateMachine:
                     "confidence": float(confidence) if confidence is not None else None,
                     "completed_at": str(payload.get("completed_at") or "")[:64],
                     "execution_attempt_id": str(payload.get("execution_attempt_id") or "")[:150],
+                    "source_provider": str(payload.get("source_provider") or "")[:120],
+                    "source_model": str(payload.get("source_model") or "")[:160],
                     "agent_contributions": list(
                         (task_results.get(task_id) or {}).get("agent_contributions") or []
                     ),
