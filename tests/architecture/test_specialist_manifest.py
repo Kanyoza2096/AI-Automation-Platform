@@ -165,11 +165,16 @@ def test_default_adapter_registry_has_validated_manifests_for_every_adapter() ->
 
     registry = build_default_adapter_registry(director_store=Store())
     descriptions = registry.describe()
-    assert len(descriptions) == 5
+    assert len(descriptions) == 6
     assert {item['engine_id'] for item in descriptions} == {
         'condition_engine', 'content_drafting', 'content_intelligence',
-        'knowledge_base', 'meta_engine',
+        'independent_reviewer', 'knowledge_base', 'meta_engine',
     }
+    reviewer = next(item for item in descriptions if item["engine_id"] == "independent_reviewer")
+    assert reviewer["capabilities"] == ["review.evaluate"]
+    assert reviewer["review_capabilities"] == ["review.evaluate"]
+    assert reviewer["scope_type"] == "workspace"
+    assert reviewer["authority"] == "none"
     for description in descriptions:
         manifest_record = registry.manifest_for(description["engine_id"])
         assert manifest_record.lifecycle == "REGISTERED"

@@ -81,6 +81,7 @@ from .orchestration.mission_control_projection import (
     summarize_mission_admission,
     summarize_recommendation,
     summarize_recovery_history,
+    summarize_review_lifecycle,
     summarize_task_graph,
 )
 from .orchestration.publication_receipts import (
@@ -307,6 +308,12 @@ class MissionTaskReconciliationBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionAcceptanceCriterionBody(BaseModel):
+    criterion: str = Field(..., min_length=1, max_length=500)
+    met: bool = Field(default=True)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=5)
+
+
 class MissionTaskVerificationBody(BaseModel):
     verification_ref: str = Field(..., min_length=1, max_length=500)
     verification: Optional[Dict[str, object]] = Field(
@@ -318,6 +325,7 @@ class MissionTaskVerificationBody(BaseModel):
     )
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
+    acceptance_evidence: list[MissionAcceptanceCriterionBody] = Field(default_factory=list, max_length=20)
     auto_complete: bool = Field(
         default=False,
         description=(
@@ -325,6 +333,33 @@ class MissionTaskVerificationBody(BaseModel):
             "verification leaves the mission HEALTHY. Never executes work."
         ),
     )
+
+
+class MissionTaskReviewRequestBody(BaseModel):
+    # Review depth is server-derived from canonical task facts. Callers may
+    # request stricter review, but cannot supply or downgrade risk/complexity.
+    explicit_required: bool = Field(default=False)
+    reviewer_estimated_tokens: int = Field(default=1500, ge=100, le=3000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionTaskReviewRecordBody(BaseModel):
+    reviewer_agent_id: str = Field(..., min_length=1, max_length=128)
+    verdict: str = Field(..., pattern="^(passed|challenged)$")
+    reason_codes: list[str] = Field(..., min_length=1, max_length=8)
+    findings: list[str] = Field(default_factory=list, max_length=5)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=5)
+    challenge_id: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionTaskRevisionRequestBody(BaseModel):
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+    estimated_tokens: int = Field(default=1800, ge=100, le=3000)
+    timeout_seconds: Optional[float] = Field(default=None, gt=0, le=120)
 
 
 class MissionTaskHandoffBody(BaseModel):
@@ -3043,6 +3078,7 @@ def create_app(director: Director, *, redis_client=None):
                 "agents": state.get("agents", {}),
                 "task_results": state.get("task_results", {}),
                 "swarm": summarize_swarm(state),
+                "review": summarize_review_lifecycle(state),
                 "consultations": summarize_consultations(state),
                 "collaboration": summarize_collaboration(state),
                 "recommendation": summarize_recommendation(state),
@@ -4776,23 +4812,62 @@ def create_app(director: Director, *, redis_client=None):
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
         try:
-            contribution = await runtime.execute_approved_task(
-                mission_id=mission_id,
-                workspace_id=workspace_id,
-                task_id=task_id,
-                engine_id=body.engine_id,
-                objective=body.objective,
-                inputs=body.inputs,
-                idempotency_prefix=body.idempotency_prefix,
-                correlation_id=body.correlation_id,
-                estimated_tokens=body.estimated_tokens,
-                timeout_seconds=body.timeout_seconds,
-                operator_id=_trusted_actor(request),
+            snapshot, contribution, review_error = (
+                await runtime.execute_approved_task_with_review(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    task_id=task_id,
+                    engine_id=body.engine_id,
+                    objective=body.objective,
+                    inputs=body.inputs,
+                    idempotency_prefix=body.idempotency_prefix,
+                    correlation_id=body.correlation_id,
+                    estimated_tokens=body.estimated_tokens,
+                    timeout_seconds=body.timeout_seconds,
+                    operator_id=_trusted_actor(request),
+                )
             )
-            return {"accepted": True, "mission_id": mission_id, "task_id": task_id,
-                    "engine_id": contribution.engine_id, "status": contribution.status,
-                    "summary": contribution.summary, "confidence": contribution.confidence,
-                    "evidence": list(contribution.evidence), "limitations": list(contribution.limitations)}
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            reviews = (state.get("task_reviews") or {}).get(task_id) or []
+            latest_review = reviews[-1] if reviews else {}
+            reviewer_ids = list(latest_review.get("reviewer_agent_ids") or [])
+            reviewer = (
+                (state.get("agents") or {}).get(reviewer_ids[0]) if reviewer_ids else {}
+            )
+            reviewer = reviewer if isinstance(reviewer, Mapping) else {}
+            reviewer_contribution = reviewer.get("contribution")
+            reviewer_contribution = (
+                reviewer_contribution
+                if isinstance(reviewer_contribution, Mapping)
+                else {}
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "engine_id": contribution.engine_id,
+                "status": contribution.status,
+                "summary": contribution.summary,
+                "confidence": contribution.confidence,
+                "evidence": list(contribution.evidence),
+                "limitations": list(contribution.limitations),
+                "task_status": (state.get("task_status") or {}).get(task_id),
+                "review_dispatch": {
+                    "review_required": bool(latest_review) or review_error is not None,
+                    "review_error": review_error,
+                    "review_status": latest_review.get("status"),
+                    "reviewer_agent_id": reviewer_ids[0] if reviewer_ids else None,
+                    "reviewer_wave_id": latest_review.get("reviewer_wave_id"),
+                    "review_execution_complete": (
+                        bool(latest_review.get("reviewer_wave_id"))
+                        and reviewer_contribution.get("adapter_invoked") is True
+                    ),
+                    "review_verdict_recorded": str(latest_review.get("status") or "")
+                    in {"passed", "challenged"},
+                },
+                "authority": "none",
+                "external_actions_permitted": False,
+            }
         except (MissionTaskNotReady, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -4859,17 +4934,27 @@ def create_app(director: Director, *, redis_client=None):
                     task_id=task_id,
                     verification=body.verification,
                 )
-            snapshot = await runtime.verify_task(
-                mission_id=mission_id,
-                workspace_id=workspace_id,
-                task_id=task_id,
-                verification_ref=body.verification_ref,
-                actor_id=actor_id,
-                idempotency_key=body.idempotency_key,
-                correlation_id=body.correlation_id,
-                auto_complete=body.auto_complete,
-                verification=body.verification,
-            )
+            verify_kwargs = {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "task_id": task_id,
+                "verification_ref": body.verification_ref,
+                "actor_id": actor_id,
+                "idempotency_key": body.idempotency_key,
+                "correlation_id": body.correlation_id,
+                "auto_complete": body.auto_complete,
+                "verification": body.verification,
+            }
+            if body.acceptance_evidence:
+                verify_kwargs["acceptance_evidence"] = [
+                    {
+                        "criterion": item.criterion,
+                        "met": item.met,
+                        "evidence_refs": list(item.evidence_refs),
+                    }
+                    for item in body.acceptance_evidence
+                ]
+            snapshot = await runtime.verify_task(**verify_kwargs)
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
             task_status = (state.get("task_status") or {}).get(task_id)
             # The state machine rejects operator verification unless the committed
@@ -4922,6 +5007,230 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             log.warning("Director mission task verification failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task verification could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/review/request")
+    async def request_mission_task_review(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskReviewRequestBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Derive review depth, execute the reviewer through the worker wave, and record its verdict."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionTaskNotReady
+        try:
+            snapshot = await runtime.request_task_review(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                explicit_required=body.explicit_required,
+                reviewer_estimated_tokens=body.reviewer_estimated_tokens,
+                director_id=_trusted_actor(request),
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            records = (state.get("task_reviews") or {}).get(task_id) or []
+            latest = records[-1] if records else {}
+            reviewer_ids = list(latest.get("reviewer_agent_ids") or [])
+            reviewer = (
+                (state.get("agents") or {}).get(reviewer_ids[0]) if reviewer_ids else {}
+            )
+            reviewer = reviewer if isinstance(reviewer, Mapping) else {}
+            contribution = reviewer.get("contribution")
+            contribution = contribution if isinstance(contribution, Mapping) else {}
+            review_status = str(latest.get("status") or "")
+            review_execution_complete = (
+                bool(latest.get("reviewer_wave_id"))
+                and contribution.get("adapter_invoked") is True
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": (state.get("task_status") or {}).get(task_id),
+                "review_required": bool(latest),
+                "review": latest,
+                "review_verdict": latest.get("verdict") or latest.get("status"),
+                "review_execution_complete": review_execution_complete,
+                "review_verdict_recorded": review_status in {"passed", "challenged"},
+                "reviewer_agent_id": reviewer_ids[0] if reviewer_ids else None,
+                "reviewer_wave_id": latest.get("reviewer_wave_id"),
+                "reviewer_execution": {
+                    "engine_id": reviewer.get("engine_id"),
+                    "capability": reviewer.get("capability"),
+                    "status": reviewer.get("status"),
+                    "adapter_invoked": contribution.get("adapter_invoked") is True,
+                    "execution_provenance": contribution.get("execution_provenance"),
+                    "execution_attempt_id": contribution.get("execution_attempt_id"),
+                    "evidence_refs": [
+                        item.get("ref")
+                        for item in (contribution.get("evidence") or [])
+                        if isinstance(item, Mapping) and item.get("ref")
+                    ][:8],
+                },
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": contribution.get("adapter_invoked") is True,
+                "external_actions_permitted": False,
+            }
+        except HTTPException:
+            raise
+        except (MissionTaskNotReady, ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task review request failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task review request could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/review/record")
+    async def record_mission_task_review(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskReviewRecordBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record an operator-attested verdict backed by reviewer execution evidence."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to record a review")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.record_task_review(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                reviewer_agent_id=body.reviewer_agent_id,
+                verdict=body.verdict,
+                reason_codes=body.reason_codes,
+                findings=body.findings,
+                evidence_refs=body.evidence_refs,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                challenge_id=body.challenge_id,
+                actor_type="operator",
+                actor_id=actor_id,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            records = (state.get("task_reviews") or {}).get(task_id) or []
+            latest = records[-1] if records else {}
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": (state.get("task_status") or {}).get(task_id),
+                "review": latest,
+                "review_provenance": "operator_attested_review",
+                "review_attested_by": actor_id,
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task review record failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task review could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/revision/request")
+    async def request_mission_task_revision(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskRevisionRequestBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record and dispatch one bounded revision through the original executor."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to request a revision")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot, contribution = await runtime.execute_task_revision(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                operator_id=actor_id,
+                approved_at=datetime.now(timezone.utc),
+                estimated_tokens=body.estimated_tokens,
+                timeout_seconds=body.timeout_seconds,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            revisions = (state.get("task_revisions") or {}).get(task_id) or []
+            latest = revisions[-1] if revisions else {}
+            reviews = (state.get("task_reviews") or {}).get(task_id) or []
+            latest_review = reviews[-1] if reviews else {}
+            reviewer_ids = list(latest_review.get("reviewer_agent_ids") or [])
+            reviewer = (
+                (state.get("agents") or {}).get(reviewer_ids[0]) if reviewer_ids else {}
+            )
+            reviewer = reviewer if isinstance(reviewer, Mapping) else {}
+            reviewer_contribution = reviewer.get("contribution")
+            reviewer_contribution = (
+                reviewer_contribution
+                if isinstance(reviewer_contribution, Mapping)
+                else {}
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": (state.get("task_status") or {}).get(task_id),
+                "revision_rounds_used": int((state.get("task_revision_rounds") or {}).get(task_id) or 0),
+                "revision": latest,
+                "revision_executed": contribution is not None,
+                "revision_contribution": {
+                    "status": getattr(contribution, "status", None),
+                    "engine_id": getattr(contribution, "engine_id", None),
+                    "capability": getattr(contribution, "capability", None),
+                    "summary": getattr(contribution, "summary", None),
+                } if contribution is not None else None,
+                "re_review": latest_review or None,
+                "review_execution_complete": (
+                    bool(latest_review.get("reviewer_wave_id"))
+                    and reviewer_contribution.get("adapter_invoked") is True
+                ),
+                "review_verdict_recorded": str(latest_review.get("status") or "") in {
+                    "passed", "challenged"
+                },
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": contribution is not None,
+                "external_actions_permitted": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task revision request failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task revision could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/handoff")
     async def request_mission_task_handoff(

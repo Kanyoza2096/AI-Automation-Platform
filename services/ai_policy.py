@@ -39,6 +39,15 @@ _DIRECTOR_REASONING_CALLERS = frozenset({
     "council",
 })
 
+# Independent review is complex reasoning on a separately selected model route.
+# The adapter records provider/model identity and rejects same-model reviews.
+_VERIFICATION_REVIEW_CALLERS = frozenset({
+    "verification_reviewer",
+    "verification_reviewer_cloudflare",
+})
+_VERIFICATION_REVIEW_NVIDIA = (_NVIDIA_NEMOTRON, _CLOUDFLARE_CONTENT)
+_VERIFICATION_REVIEW_CLOUDFLARE = (_CLOUDFLARE_CONTENT, _NVIDIA_NEMOTRON)
+
 _CONTENT_DRAFTING_CALLERS = frozenset({"content_drafting"})
 
 _ROUTINE_ROUTES = (
@@ -78,6 +87,8 @@ DEFAULT_AI_POLICY: Mapping[str, tuple[AIModelRoute, ...]] = {
     "strategic_analysis": _COMPLEX_REASONING_ROUTES,
     "complex_reasoning": _COMPLEX_REASONING_ROUTES,
     "document_generation": _COMPLEX_REASONING_ROUTES,
+    "independent_review": _VERIFICATION_REVIEW_NVIDIA,
+    "independent_review_cloudflare": _VERIFICATION_REVIEW_CLOUDFLARE,
 }
 
 
@@ -108,6 +119,12 @@ def classify_ai_workload(
 
     if normalized_caller in _CONTENT_DRAFTING_CALLERS:
         return "content_generation"
+
+    if normalized_caller == "verification_reviewer_cloudflare":
+        return "independent_review_cloudflare"
+
+    if normalized_caller in _VERIFICATION_REVIEW_CALLERS:
+        return "independent_review"
 
     if normalized_caller in _DIRECTOR_REASONING_CALLERS:
         return "director_synthesis"
@@ -146,6 +163,10 @@ def select_ai_route(task: str, caller: Optional[str] = None) -> tuple[AIModelRou
     normalized_caller = str(caller or "").strip().lower()
     if normalized_caller in _SOFTWARE_ENGINEERING_CALLERS:
         return _SOFTWARE_ENGINEERING_ROUTES
+    if normalized_caller == "verification_reviewer_cloudflare":
+        return _VERIFICATION_REVIEW_CLOUDFLARE
+    if normalized_caller in _VERIFICATION_REVIEW_CALLERS:
+        return _VERIFICATION_REVIEW_NVIDIA
     if normalized_caller in _DIRECTOR_REASONING_CALLERS:
         return _COMPLEX_REASONING_ROUTES
     try:

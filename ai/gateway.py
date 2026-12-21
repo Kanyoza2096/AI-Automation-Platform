@@ -174,6 +174,7 @@ _DEFAULT_ALLOWED_CALLERS = frozenset({
     # a structured, schema-checked review call; it grants no verification,
     # execution or publishing authority by itself.
     "verification_reviewer",
+    "verification_reviewer_cloudflare",
 })
 
 

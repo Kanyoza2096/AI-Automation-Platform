@@ -109,6 +109,8 @@ class MemoryMissionStore:
         self.idempotency = {}
         self.extra_tasks: dict[str, dict] = {}
         self.fail_atomic_approval = False
+        self.worker_waves: dict[str, dict] = {}
+        self.worker_wave_agents: dict[str, dict[str, dict]] = {}
         self.workspace_admission_policy = {
             "schema_version": "kdo.director.mission-admission-policy.v1",
             "enabled": True,
@@ -120,6 +122,7 @@ class MemoryMissionStore:
                 {"engine_id": "content_intelligence", "capability": "research.analyze"},
                 {"engine_id": "meta_engine", "capability": "research.analyze"},
                 {"engine_id": "meta_engine", "capability": "review.analyze"},
+                {"engine_id": "independent_reviewer", "capability": "review.evaluate"},
                 {"engine_id": "condition_engine", "capability": "research.analyze"},
                 {"engine_id": "condition_engine", "capability": "calculate_brand_health"},
                 {"engine_id": "content_drafting", "capability": "content.draft_text"},
@@ -367,6 +370,124 @@ class MemoryMissionStore:
         ]
         rows.sort(key=lambda event: int(event.get("sequence_number", 0)))
         return rows[:limit]
+
+    async def find_worker_wave_by_idempotency_key(
+        self, *, workspace_id, mission_id, idempotency_key
+    ):
+        if workspace_id != self.workspace_id or mission_id != self.mission_id:
+            return None
+        for wave in self.worker_waves.values():
+            if wave.get("idempotency_key") == idempotency_key:
+                return copy.deepcopy({
+                    "wave_id": wave["wave_id"],
+                    "mission_id": wave["mission_id"],
+                    "workspace_id": wave["workspace_id"],
+                    "status": wave["status"],
+                    "request_fingerprint": wave["request_fingerprint"],
+                })
+        return None
+
+    async def admit_worker_wave(
+        self, *, workspace_id, mission_id, idempotency_key, request_fingerprint,
+        correlation_id, agents,
+    ):
+        if workspace_id != self.workspace_id or mission_id != self.mission_id:
+            raise ValueError("worker_wave_scope_mismatch")
+        existing = await self.find_worker_wave_by_idempotency_key(
+            workspace_id=workspace_id, mission_id=mission_id,
+            idempotency_key=idempotency_key,
+        )
+        if existing:
+            if existing["request_fingerprint"] != request_fingerprint:
+                raise ValueError("director_worker_wave_idempotency_conflict")
+            return {**existing, "replayed": True}
+        wave_id = f"wave-{len(self.worker_waves) + 1}"
+        self.worker_waves[wave_id] = {
+            "wave_id": wave_id,
+            "mission_id": mission_id,
+            "workspace_id": workspace_id,
+            "idempotency_key": idempotency_key,
+            "request_fingerprint": request_fingerprint,
+            "correlation_id": correlation_id,
+            "status": "admitted",
+            "selected_agent_ids": [item["agent_id"] for item in agents],
+            "estimated_tokens": sum(int(item.get("estimated_tokens") or 0) for item in agents),
+            "result_summary": {},
+            "stop_reason": None,
+        }
+        self.worker_wave_agents[wave_id] = {
+            item["agent_id"]: {
+                **copy.deepcopy(dict(item)),
+                "wave_id": wave_id,
+                "mission_id": mission_id,
+                "status": "reserved",
+                "result_summary": {},
+                "stop_reason": None,
+            }
+            for item in agents
+        }
+        return {"wave_id": wave_id, "status": "admitted", "replayed": False}
+
+    async def claim_worker_wave_agent(self, *, workspace_id, mission_id, wave_id, agent_id):
+        wave = self.worker_waves.get(wave_id)
+        agent = (self.worker_wave_agents.get(wave_id) or {}).get(agent_id)
+        if (
+            wave is None or agent is None
+            or wave["workspace_id"] != workspace_id or wave["mission_id"] != mission_id
+        ):
+            return {"claimed": False, "reason": "wave_agent_not_found"}
+        if agent["status"] != "reserved":
+            return {"claimed": False, "reason": "wave_agent_already_claimed"}
+        agent["status"] = "running"
+        wave["status"] = "running"
+        return {"claimed": True, "wave_id": wave_id, "agent_id": agent_id}
+
+    async def finish_worker_wave_agent(
+        self, *, workspace_id, mission_id, wave_id, agent_id, status,
+        result_summary=None, stop_reason=None,
+    ):
+        wave = self.worker_waves.get(wave_id)
+        agent = (self.worker_wave_agents.get(wave_id) or {}).get(agent_id)
+        if (
+            wave is None or agent is None
+            or wave["workspace_id"] != workspace_id or wave["mission_id"] != mission_id
+        ):
+            return {"acknowledged": False}
+        agent["status"] = status
+        agent["result_summary"] = copy.deepcopy(dict(result_summary or {}))
+        agent["stop_reason"] = stop_reason
+        return {"acknowledged": True, "status": status}
+
+    async def finalize_worker_wave(
+        self, *, workspace_id, mission_id, wave_id, result_summary=None, stop_reason=None
+    ):
+        wave = self.worker_waves.get(wave_id)
+        if wave is None or wave["workspace_id"] != workspace_id or wave["mission_id"] != mission_id:
+            return {"status": "unknown"}
+        statuses = [item["status"] for item in (self.worker_wave_agents.get(wave_id) or {}).values()]
+        if any(status == "outcome_unknown" for status in statuses):
+            status = "needs_reconciliation"
+        elif any(status in {"failed", "not_started"} for status in statuses):
+            status = "failed"
+        elif statuses and all(status == "completed" for status in statuses):
+            status = "completed"
+        else:
+            status = "partial"
+        wave["status"] = status
+        wave["result_summary"] = copy.deepcopy(dict(result_summary or {}))
+        wave["stop_reason"] = stop_reason
+        return {"status": status, "wave_id": wave_id}
+
+    async def get_worker_wave(self, *, workspace_id, mission_id, wave_id):
+        wave = self.worker_waves.get(wave_id)
+        if wave is None or wave["workspace_id"] != workspace_id or wave["mission_id"] != mission_id:
+            return None
+        output = copy.deepcopy(wave)
+        output["agents"] = [
+            copy.deepcopy(item)
+            for item in (self.worker_wave_agents.get(wave_id) or {}).values()
+        ]
+        return output
 
 
 class FakeNativeAdapter:
@@ -1591,8 +1712,11 @@ def test_default_registry_requires_explicit_workspace_brand_verifier():
     descriptions = {item["engine_id"]: item for item in registry.describe()}
     assert set(descriptions) == {
         "content_intelligence", "content_drafting", "condition_engine",
-        "knowledge_base", "meta_engine",
+        "independent_reviewer", "knowledge_base", "meta_engine",
     }
+    assert descriptions["independent_reviewer"]["scope_type"] == "workspace"
+    assert descriptions["independent_reviewer"]["authority"] == "none"
+    assert descriptions["independent_reviewer"]["review_capabilities"] == ["review.evaluate"]
     assert descriptions["knowledge_base"]["scope_type"] == "workspace"
     assert descriptions["knowledge_base"]["authority"] == "none"
     assert "knowledge.retrieve_brand_material" in descriptions["knowledge_base"]["capabilities"]
