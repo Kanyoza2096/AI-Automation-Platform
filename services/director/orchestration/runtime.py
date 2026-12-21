@@ -1501,6 +1501,11 @@ class MissionOrchestrationRuntime:
                     value = item.get(field)
                     if isinstance(value, str) and value.strip():
                         evidence[field] = value.strip()[:limit]
+                persisted_body = str(evidence.get("snippet") or evidence.get("content") or "").strip()
+                if persisted_body:
+                    evidence["snippet_sha256"] = hashlib.sha256(
+                        persisted_body.encode("utf-8")
+                    ).hexdigest()
                 refs.append(evidence)
                 seen.add(ref)
             if len(refs) >= 50:
@@ -3079,7 +3084,7 @@ class MissionOrchestrationRuntime:
                 raise MissionTransitionRejected("review_evidence_content_missing")
             body = body[:2000]
             digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-            declared = str(row.get("content_sha256") or row.get("sha256") or "").strip().lower()
+            declared = str(row.get("snippet_sha256") or "").strip().lower()
             if declared and declared not in {digest, f"sha256:{digest}"}:
                 raise MissionTransitionRejected("review_evidence_content_hash_mismatch")
             materialized.append({
