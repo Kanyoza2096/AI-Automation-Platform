@@ -98,7 +98,7 @@ class EngineContribution:
             raise ValueError("invalid_contribution_status")
         if self.authority != "none":
             raise ValueError("engine_contribution_cannot_grant_authority")
-        if self.side_effect_class not in {"read_only", "external_read_only", "internal_record"}:
+        if self.side_effect_class not in {"read_only", "external_read_only", "internal_record", "advisory_only"}:
             raise ValueError("native_adapter_side_effect_class_not_advisory_safe")
         if self.confidence is not None and not 0.0 <= float(self.confidence) <= 1.0:
             raise ValueError("confidence_out_of_range")
