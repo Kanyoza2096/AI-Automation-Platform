@@ -1578,6 +1578,8 @@ class MissionStateMachine:
             contribution_status = self._require_text(payload, "contribution_status")
             if contribution_status not in {"completed", "partial", "unavailable", "failed"}:
                 raise MissionTransitionRejected("agent_contribution_status_invalid")
+            if payload.get("authority") != "none" or payload.get("side_effect_class") != "advisory_only":
+                raise MissionTransitionRejected("agent_contribution_must_remain_advisory_only")
             summary = self._require_text(payload, "summary")
             usage_tokens = payload.get("usage_tokens", 0)
             provider_calls = payload.get("provider_calls", 1)
@@ -1624,6 +1626,7 @@ class MissionStateMachine:
                         "ref": str(item.get("ref") or "")[:500],
                         "title": str(item.get("title") or "")[:200],
                         "url": str(item.get("url") or "")[:1000],
+                        "snippet_sha256": str(item.get("snippet_sha256") or "")[:64],
                     }
                     for item in (payload.get("evidence") or [])[:8]
                     if isinstance(item, Mapping) and item.get("ref")
@@ -1634,6 +1637,11 @@ class MissionStateMachine:
                 "execution_provenance": str(payload.get("execution_provenance") or "")[:64],
                 "adapter_invoked": payload.get("adapter_invoked") is True,
                 "execution_attempt_id": str(payload.get("execution_attempt_id") or "")[:120],
+                "authority": "none",
+                "side_effect_class": "advisory_only",
+                "native_side_effect_class": str(payload.get("native_side_effect_class") or "")[:64],
+                "source_provider": str(payload.get("source_provider") or "")[:120],
+                "source_model": str(payload.get("source_model") or "")[:160],
                 "review_result": normalize_review_result(payload.get("review_result")),
                 **(token_breakdown or {}),
                 "recorded_at": str(payload.get("recorded_at") or "")[:64],
