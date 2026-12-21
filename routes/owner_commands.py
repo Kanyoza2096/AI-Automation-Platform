@@ -129,7 +129,7 @@ class OwnerCommands:
         if not self._post_scheduler:
             self._reply(sender_id, "Post scheduler not configured.")
             return
-        self._reply(sender_id, "🚀 Publishing post now...")
+        self._reply(sender_id, "🚀 Checking governed content intake...")
         submit_task(self._run_post_now, sender_id)
 
     def _run_post_now(self, sender_id: str) -> None:
@@ -149,9 +149,12 @@ class OwnerCommands:
                         f"📤 Platform(s): {platforms or 'none'}\n"
                         f"⏱ {duration}ms",
                     )
+                elif result.get("held"):
+                    reason = result.get("error") or result.get("reason_code") or "Director intake required"
+                    self._reply(sender_id, f"⏸️ Post request held: {reason}")
                 else:
                     error = result.get("error") or result.get("failed_steps") or "unknown error"
-                    self._reply(sender_id, f"❌ Post failed: {error}")
+                    self._reply(sender_id, f"❌ Post request failed: {error}")
             else:
                 # Compatibility fallback may still expose a legacy hold. Never
                 # translate that result into a queued/published success message.
