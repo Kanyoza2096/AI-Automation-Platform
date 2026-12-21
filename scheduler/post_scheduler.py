@@ -492,65 +492,23 @@ class PostScheduler:
             self._publish_lock.release()
 
     def _do_publish_content(self):
-        """Inner publish logic with granular step tracking for Workflow Studio."""
-        if self.workflow_factory is not None:
-            try:
-                self._current_pipeline_status = {
-                    "status": "running", "current_step": "trigger", "progress": 10,
-                    "topic": "", "platforms": [],
-                }
-                workflow = self.workflow_factory()
+        """Legacy direct publishing is permanently fenced.
 
-                self._current_pipeline_status = {
-                    "status": "running", "current_step": "ai", "progress": 30,
-                    "topic": "", "platforms": [],
-                }
-                wf_result = workflow.run()
-
-                self._current_pipeline_status = {
-                    "status": "running", "current_step": "render", "progress": 60,
-                    "topic": "", "platforms": [],
-                }
-
-                publish_ok = any(s.step_name == "publish" and s.ok for s in wf_result.steps)
-
-                self._current_pipeline_status = {
-                    "status": "running", "current_step": "publish", "progress": 80,
-                    "topic": "", "platforms": [],
-                }
-
-                if publish_ok:
-                    self.last_post_time = datetime.now(timezone.utc)
-                    self._save_state('last_post_time', self.last_post_time.isoformat())
-                    self._current_pipeline_status = {
-                        "status": "idle", "current_step": "", "progress": 100,
-                        "topic": getattr(wf_result, 'topic', ''),
-                        "platforms": [],
-                    }
-                    logger.info("PostPublishWorkflow completed successfully (%.0fms)", wf_result.total_ms)
-                    return
-
-                failed = [s.step_name for s in wf_result.steps if not s.ok]
-                self._current_pipeline_status = {
-                    "status": "error", "current_step": failed[0] if failed else "unknown",
-                    "progress": 0, "topic": "", "platforms": [],
-                }
-                logger.warning("PostPublishWorkflow publish step failed %s", failed)
-                return
-
-            except Exception as exc:
-                self._current_pipeline_status = {
-                    "status": "error", "current_step": "workflow", "progress": 0,
-                    "topic": "", "platforms": [],
-                }
-                logger.error("PostPublishWorkflow raised unexpectedly: %s", exc)
-
-        # ── No workflow factory: fail closed rather than bypass governance ──
+        The PostScheduler singleton has no workspace- or brand-scoped context,
+        so it cannot route a mission through Scheduler -> Director -> Swarm. It
+        therefore never runs the legacy publish workflow, even when a
+        ``workflow_factory`` is configured: a configured factory is not
+        authority to bypass Director admission. Content must enter through the
+        shared Director content intake.
+        """
         self._current_pipeline_status = {
-            "status": "error", "current_step": "governance", "progress": 0,
-            "topic": "", "platforms": [],
+            "status": "held", "current_step": "director_intake_required",
+            "progress": 0, "topic": "", "platforms": [],
         }
-        logger.error("PostScheduler: workflow_factory is not configured; refusing direct plugin publication")
+        logger.error(
+            "PostScheduler._do_publish_content held reason=manual_requires_director_intake: "
+            "legacy direct publish is fenced"
+        )
         return
 
     def _publish_news(self, category: str = None):
@@ -590,7 +548,14 @@ class PostScheduler:
         return "content post queued" if queued else "queue full — try again shortly"
 
     def run_content_now(self) -> dict:
-        """Run the configured canonical workflow; never bypass governance."""
+        """Legacy direct publishing is permanently fenced.
+
+        The PostScheduler singleton is not workspace- or brand-scoped, so it
+        cannot route a mission through Scheduler -> Director -> Swarm. Manual
+        content must enter through the shared Director content intake
+        (``POST /workflow/trigger`` or ``POST /bot/post``). This method never
+        publishes directly, even when a ``workflow_factory`` is configured.
+        """
         from services.content_routing import director_content_routing_enabled
         if not director_content_routing_enabled():
             self._current_pipeline_status = {
@@ -606,59 +571,23 @@ class PostScheduler:
                 "reason_code": "content_routing_disabled_globally",
                 "error": "Content publishing is disabled by the global content-routing control",
             }
-        if not self._publish_lock.acquire(blocking=False):
-            return {"ok": False, "error": "a publish is already in progress — try again shortly"}
-        try:
-            if self.workflow_factory is None:
-                self._current_pipeline_status = {
-                    "status": "error", "current_step": "governance", "progress": 0,
-                    "topic": "", "platforms": [],
-                }
-                return {"ok": False, "error": "Canonical workflow factory is not configured; direct publishing is disabled"}
-
-            self._current_pipeline_status = {
-                "status": "running", "current_step": "trigger", "progress": 10,
-                "topic": "", "platforms": [],
-            }
-            workflow = self.workflow_factory()
-            wf_result = workflow.run()
-            topic = ""
-            publish_result = {}
-            for step in wf_result.steps:
-                if step.step_name == "select_topic" and step.ok:
-                    topic = (step.output or {}).get("topic", "")
-                elif step.step_name == "publish" and step.ok:
-                    publish_result = step.output if isinstance(step.output, dict) else {}
-
-            if publish_result.get("queued"):
-                self._current_pipeline_status = {
-                    "status": "queued", "current_step": "outbox", "progress": 90,
-                    "topic": topic, "platforms": [],
-                }
-                return {"ok": True, "queued": True, "topic": topic, "results": publish_result, "duration_ms": round(wf_result.total_ms)}
-
-            if publish_result.get("ok"):
-                self._current_pipeline_status = {
-                    "status": "idle", "current_step": "", "progress": 100,
-                    "topic": topic, "platforms": [publish_result.get("platform", "")],
-                }
-                return {"ok": True, "topic": topic, "results": publish_result, "duration_ms": round(wf_result.total_ms)}
-
-            failed = [s.step_name for s in wf_result.steps if not s.ok]
-            self._current_pipeline_status = {
-                "status": "error", "current_step": failed[0] if failed else "publish", "progress": 0,
-                "topic": topic, "platforms": [],
-            }
-            return {"ok": False, "error": f"workflow failed: {failed}", "topic": topic}
-        except Exception as exc:
-            self._current_pipeline_status = {
-                "status": "error", "current_step": "workflow", "progress": 0,
-                "topic": "", "platforms": [],
-            }
-            logger.error("run_content_now failed: %s", exc, exc_info=True)
-            return {"ok": False, "error": str(exc)}
-        finally:
-            self._publish_lock.release()
+        self._current_pipeline_status = {
+            "status": "held", "current_step": "director_intake_required",
+            "progress": 0, "topic": "", "platforms": [],
+        }
+        logger.error(
+            "PostScheduler.run_content_now held reason=manual_requires_director_intake: "
+            "legacy direct publish is fenced"
+        )
+        return {
+            "ok": False,
+            "held": True,
+            "reason_code": "manual_requires_director_intake",
+            "error": (
+                "Legacy direct publishing is disabled; content must use the shared "
+                "Director mission intake"
+            ),
+        }
 
     def post_news_now(self) -> str:
         queued = self.force_news()
