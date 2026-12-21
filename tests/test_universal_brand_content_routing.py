@@ -122,10 +122,8 @@ def test_cross_tenant_row_is_rejected_even_if_repository_returns_it():
     leaked = _brand("brand-b", "workspace-b")
     repo = _FakeBrandRepo({"workspace-a": [leaked]})
 
-    brands, active_ids = discover_workspace_brands(repo, ["workspace-a"])
-
-    assert brands == []
-    assert active_ids == []
+    with pytest.raises(WorkspaceBrandDiscoveryError, match="scope_mismatch"):
+        discover_workspace_brands(repo, ["workspace-a"])
 
 
 def test_workspace_query_failure_invalidates_partial_discovery_snapshot():

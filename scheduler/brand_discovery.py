@@ -118,7 +118,9 @@ def discover_workspace_brands(
                     brand_id or "missing",
                     brand_workspace or "missing",
                 )
-                continue
+                raise WorkspaceBrandDiscoveryError(
+                    f"scheduler_workspace_brand_discovery_scope_mismatch:{scoped}"
+                )
             if not brand_id or brand_id in seen:
                 continue
             seen.add(brand_id)
