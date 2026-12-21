@@ -121,7 +121,7 @@ class MemoryMissionStore:
             "allowed_specialists": [
                 {"engine_id": "content_intelligence", "capability": "research.analyze"},
                 {"engine_id": "meta_engine", "capability": "research.analyze"},
-                {"engine_id": "meta_engine", "capability": "review.analyze"},
+                {"engine_id": "independent_reviewer", "capability": "review.evaluate"},
                 {"engine_id": "condition_engine", "capability": "research.analyze"},
                 {"engine_id": "condition_engine", "capability": "calculate_brand_health"},
                 {"engine_id": "content_drafting", "capability": "content.draft_text"},
