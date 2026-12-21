@@ -28,8 +28,6 @@ def _decode_data(value: Any) -> Any:
             return json.loads(value)
         except (TypeError, ValueError):
             return value
-    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
-        return value[0]
     return value
 
 
@@ -41,13 +39,13 @@ class SupabaseOODALearningStore:
             raise TypeError("ooda_learning_supabase_rpc_client_required")
         self._supabase = supabase_client
 
-    def _rpc(self, name: str, params: dict[str, Any]) -> Any:
+    def _rpc(self, name: str, params: dict[str, Any], *, allow_none: bool = False) -> Any:
         try:
             response = self._supabase.rpc(name, params).execute()
             data = _decode_data(getattr(response, "data", None))
         except Exception as exc:
             raise OODALearningStoreError(f"ooda_learning_rpc_failed:{name}") from exc
-        if data is None:
+        if data is None and not allow_none:
             raise OODALearningStoreError(f"ooda_learning_rpc_unacknowledged:{name}")
         return data
 
@@ -66,7 +64,8 @@ class SupabaseOODALearningStore:
 
     def get_signal(self, signal_id: str) -> dict[str, Any] | None:
         result = self._rpc(
-            "get_director_ooda_learning_signal", {"p_signal_id": str(signal_id)}
+            "get_director_ooda_learning_signal", {"p_signal_id": str(signal_id)},
+            allow_none=True,
         )
         if result is None:
             return None
@@ -100,6 +99,7 @@ class SupabaseOODALearningStore:
         result = self._rpc(
             "get_director_ooda_policy_proposal",
             {"p_proposal_id": str(proposal_id)},
+            allow_none=True,
         )
         if result is None:
             return None
