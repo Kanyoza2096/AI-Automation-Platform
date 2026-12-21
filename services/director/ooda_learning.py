@@ -124,6 +124,8 @@ class PolicyProposal:
     status: str
     reviewed_by: str | None = None
     review_reason: str | None = None
+    activated_by: str | None = None
+    rolled_back_by: str | None = None
     rollback_to: str | None = None
     schema_version: str = PROPOSAL_SCHEMA
 
@@ -145,6 +147,8 @@ class PolicyProposal:
             "status": self.status,
             "reviewed_by": self.reviewed_by,
             "review_reason": self.review_reason,
+            "activated_by": self.activated_by,
+            "rolled_back_by": self.rolled_back_by,
             "rollback_to": self.rollback_to,
             "execution_authority_granted": False,
         }
@@ -194,6 +198,8 @@ class OODALearner:
             status=str(value.get("status") or ""),
             reviewed_by=str(value.get("reviewed_by")) if value.get("reviewed_by") is not None else None,
             review_reason=str(value.get("review_reason")) if value.get("review_reason") is not None else None,
+            activated_by=str(value.get("activated_by")) if value.get("activated_by") is not None else None,
+            rolled_back_by=str(value.get("rolled_back_by")) if value.get("rolled_back_by") is not None else None,
             rollback_to=str(value.get("rollback_to")) if value.get("rollback_to") is not None else None,
             schema_version=str(value.get("schema_version") or PROPOSAL_SCHEMA),
         )
@@ -338,11 +344,18 @@ class OODALearner:
         reason: str,
     ) -> PolicyProposal:
         proposal = self._proposal(proposal_id)
-        if proposal.status != "PROPOSED":
-            raise OODALearningError("proposal_not_reviewable")
         reviewer_id = _text(reviewer, "proposal_reviewer")
         review_reason = _text(reason, "proposal_review_reason", limit=1000)
         new_status = "APPROVED" if approve else "REJECTED"
+        if proposal.status != "PROPOSED":
+            if (
+                self.store is not None
+                and proposal.status == new_status
+                and proposal.reviewed_by == reviewer_id
+                and proposal.review_reason == review_reason
+            ):
+                return proposal
+            raise OODALearningError("proposal_not_reviewable")
         if self.store is not None:
             try:
                 updated = self._proposal_from_dict(
@@ -369,9 +382,11 @@ class OODALearner:
 
     def activate(self, *, proposal_id: str, activated_by: str) -> PolicyProposal:
         proposal = self._proposal(proposal_id)
-        if proposal.status != "APPROVED":
-            raise OODALearningError("proposal_not_approved")
         actor_id = _text(activated_by, "proposal_activated_by")
+        if proposal.status != "APPROVED":
+            if self.store is not None and proposal.status == "ACTIVE" and proposal.activated_by == actor_id:
+                return proposal
+            raise OODALearningError("proposal_not_approved")
         if self.store is not None:
             try:
                 updated = self._proposal_from_dict(
@@ -395,10 +410,17 @@ class OODALearner:
         self, *, proposal_id: str, rolled_back_by: str, reason: str
     ) -> PolicyProposal:
         proposal = self._proposal(proposal_id)
-        if proposal.status != "ACTIVE":
-            raise OODALearningError("proposal_not_active")
         actor_id = _text(rolled_back_by, "proposal_rolled_back_by")
         rollback_reason = _text(reason, "proposal_rollback_reason", limit=1000)
+        if proposal.status != "ACTIVE":
+            if (
+                self.store is not None
+                and proposal.status == "ROLLED_BACK"
+                and proposal.rolled_back_by == actor_id
+                and proposal.review_reason == rollback_reason
+            ):
+                return proposal
+            raise OODALearningError("proposal_not_active")
         if self.store is not None:
             try:
                 updated = self._proposal_from_dict(
