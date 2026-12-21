@@ -80,6 +80,7 @@ from .workspace_authorization import (
     StoreWorkspacePolicyProvider,
     WorkspaceAuthorizationDecision,
     WorkspaceAuthorizationGate,
+    WorkspacePolicyUnavailable,
 )
 
 
@@ -2375,8 +2376,12 @@ class MissionOrchestrationRuntime:
                 correlation_id=correlation_id,
                 director_id=operator_id or "director",
             )
-        except MissionTransitionRejected as exc:
-            review_error = str(exc)[:200]
+        except (MissionTransitionRejected, PermissionError, WorkspacePolicyUnavailable) as exc:
+            # Execution and its evidence are already durably completed. A review
+            # permission denial or unavailable workspace policy must not turn
+            # that completed result into an apparent execution failure, but it
+            # must leave acceptance held and make the review blocker visible.
+            review_error = str(getattr(exc, "reason", "") or exc)[:200]
             snapshot = await self.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
