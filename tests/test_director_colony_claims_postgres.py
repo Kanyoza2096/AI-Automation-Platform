@@ -28,7 +28,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 MIGRATIONS = (
     ROOT / "migrations/234_director_bounded_swarm_colony.sql",
     ROOT / "migrations/236_director_colony_integrity_fencing.sql",
-    ROOT / "migrations/237_director_colony_artifact_provenance_fencing.sql",
 )
 WS = "colony-test-workspace"
 
@@ -84,13 +83,12 @@ def claim(conn, mission, *, task="task-a", key="task-a:research", owner="agent-a
 
 def publish_artifact(conn, mission, *, entry=None, kind="finding", role="research",
                      task="task-a", version=1, digest=None, supersedes="",
-                     owner="agent-a", content_ref="", summary="summary",
-                     provenance="[]"):
+                     agent="agent-a", content_ref="", summary="summary", provenance="[]"):
     entry = entry or _sha(uuid.uuid4())
     digest = digest or _sha(entry)
     return conn.execute(
         "SELECT public.publish_director_colony_artifact(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (WS, mission, entry, kind, role, owner, task, version, content_ref, summary, digest, supersedes, provenance),
+        (WS, mission, entry, kind, role, agent, task, version, content_ref, summary, digest, supersedes, provenance),
     ).fetchone()[0]
 
 
@@ -333,6 +331,34 @@ def test_targeted_version_read_survives_truncated_board_window_and_concurrent_wr
 
 
 
+def test_artifact_replay_rejects_changed_provenance_and_payload_fields():
+    mission = create_mission()
+    entry = _sha("artifact-replay-full-payload")
+    with psycopg.connect(DSN) as conn:
+        first = publish_artifact(
+            conn, mission, entry=entry, content_ref="evidence://one",
+            summary="original summary", provenance='[{"source":"one"}]',
+        )
+    with psycopg.connect(DSN) as conn:
+        replay = publish_artifact(
+            conn, mission, entry=entry, content_ref="evidence://one",
+            summary="original summary", provenance='[{"source":"one"}]',
+        )
+    assert first["replayed"] is False
+    assert replay["replayed"] is True
+
+    changed_payloads = (
+        {"agent": "agent-b"},
+        {"content_ref": "evidence://two"},
+        {"summary": "changed summary"},
+        {"provenance": '[{"source":"two"}]'},
+    )
+    for changed in changed_payloads:
+        with psycopg.connect(DSN) as conn:
+            with pytest.raises(psycopg.Error, match="artifact_id_conflict"):
+                publish_artifact(conn, mission, entry=entry, **changed)
+
+
 def test_artifact_supersedes_must_stay_within_the_same_task():
     mission = create_mission()
     first = _sha("task-a-finding")
@@ -373,36 +399,3 @@ def test_signal_replay_rejects_changed_author_or_evidence_reference():
                 conn, mission, signal=signal, owner="agent-b",
                 evidence_ref="evidence://source-a"
             )
-
-
-
-def test_artifact_replay_rejects_changed_author_reference_and_provenance():
-    mission = create_mission()
-    entry = _sha("artifact-provenance-replay")
-    digest = _sha("same-summary")
-    with psycopg.connect(DSN) as conn:
-        first = publish_artifact(
-            conn, mission, entry=entry, digest=digest,
-            owner="agent-a", content_ref="artifact://source-a",
-            provenance='["source:one"]',
-        )
-    assert first["replayed"] is False
-
-    with psycopg.connect(DSN) as conn:
-        exact = publish_artifact(
-            conn, mission, entry=entry, digest=digest,
-            owner="agent-a", content_ref="artifact://source-a",
-            provenance='["source:one"]',
-        )
-    assert exact["replayed"] is True
-
-    for overrides in (
-        {"owner": "agent-b"},
-        {"content_ref": "artifact://source-b"},
-        {"provenance": '["source:two"]'},
-    ):
-        with psycopg.connect(DSN) as conn:
-            with pytest.raises(psycopg.Error, match="artifact_id_conflict"):
-                publish_artifact(
-                    conn, mission, entry=entry, digest=digest, **overrides
-                )
