@@ -321,6 +321,7 @@ def build_workspace_mission_plan(
             "topic": 300,
             "brief": 3000,
             "brand_name": 200,
+            "brand_slug": 120,
             "audience": 800,
             "voice": 500,
             "platform": 40,
