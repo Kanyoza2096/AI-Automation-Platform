@@ -25,7 +25,10 @@ params = conninfo_to_dict(DSN)
 if params.get("dbname") != "wave-tests" or params.get("host") not in ("localhost", "127.0.0.1", "::1"):
     pytest.skip("Refusing destructive tests outside local wave-tests database", allow_module_level=True)
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "migrations/234_director_bounded_swarm_colony.sql"
+MIGRATIONS = (
+    ROOT / "migrations/234_director_bounded_swarm_colony.sql",
+    ROOT / "migrations/236_director_colony_integrity_fencing.sql",
+)
 WS = "colony-test-workspace"
 
 
@@ -48,7 +51,8 @@ def schema():
                 updated_at timestamptz NOT NULL DEFAULT NOW()
             );
         """)
-        conn.execute(MIGRATION.read_text())
+        for migration in MIGRATIONS:
+            conn.execute(migration.read_text())
     yield
     with psycopg.connect(DSN, autocommit=True) as conn:
         conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
