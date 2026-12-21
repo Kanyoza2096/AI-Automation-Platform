@@ -1722,163 +1722,61 @@ class BrandScheduler:
             self._trigger_news()
 
     def _check_scheduled_posts(self) -> None:
+        """Hold legacy scheduled_posts rows until Director intake preserves their identity.
+
+        The old queue row carries its own id and caption. The current scheduled
+        mission request envelope represents a time slot, not that queued row;
+        claiming it and emitting a generic slot request would lose the source
+        record identity and leave its processing lease to expire/requeue.
+        Do not claim, recover, or mutate queue rows until an identity-aware
+        Director intake contract is available.
+        """
         if not director_content_routing_enabled():
             _director_content_route_decision(
                 self.brand,
                 entry_point="scheduler.scheduled_posts",
             )
             logger.warning(
-                "[%s] Content routing disabled; scheduled posts held",
+                "[%s] Content routing disabled; scheduled_posts queue is held",
                 getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return
-        if not self._job_service:
-            return
 
-        if _brand_status_value(self.brand) != "active":
+        if _brand_status_value(getattr(self, "brand", None)) != "active":
             _director_content_route_decision(
                 self.brand,
                 entry_point="scheduler.scheduled_posts",
             )
             return
 
-        if self._supabase_circuit.is_open:
-            logger.debug(
-                "[%s] Circuit open — skipping scheduled post check",
-                self.brand.name,
-            )
-            return
-
-        workspace_id = concrete_workspace_id(getattr(self.brand, "workspace_id", None))
-        brand_id = str(getattr(self.brand, "id", "") or "").strip()
-        if not workspace_id or not brand_id:
-            logger.error("[%s] Refusing scheduled-post read without concrete brand/workspace identity", self.brand.name)
-            return
-
-        try:
-            from services.supabase import supabase_service
-            if not supabase_service or not supabase_service.client:
-                return
-
-            now_utc = datetime.now(timezone.utc)
-
-            try:
-                supabase_service.client.rpc("recover_scheduled_post_claims", {
-                    "p_limit": 100,
-                }).execute()
-            except Exception as recovery_exc:
-                logger.error(
-                    "[%s] Scheduled claim recovery failed: %s",
-                    self.brand.name, recovery_exc,
-                )
-
-            post_result = retry_with_backoff(
-                lambda: supabase_service.client.table("scheduled_posts")
-                .select("id,caption,workspace_id,brand_id,scheduled_for")
-                .order("scheduled_for")
-                .eq("brand_id", brand_id)
-                .eq("workspace_id", workspace_id)
-                .lte("scheduled_for", now_utc.isoformat())
-                .eq("status", "queued")
-                .limit(1)
-                .execute(),
-                max_retries=2,
-            )
-
-            if not post_result.data:
-                self._supabase_circuit.record_success()
-                return
-
-            post_row = post_result.data[0]
-            if (
-                str(post_row.get("workspace_id") or "") != workspace_id
-                or str(post_row.get("brand_id") or "") != brand_id
-            ):
-                logger.error(
-                    "[%s] Refusing scheduled post claim: returned row scope mismatch",
-                    self.brand.name,
-                )
-                return
-            post_id = post_row["id"]
-
-            worker_id = getattr(self, "_worker_id", None) or f"scheduler:{self.brand.id}:{id(self)}"
-            result = retry_with_backoff(
-                lambda: supabase_service.client.rpc("claim_scheduled_post", {
-                    "p_id": post_id,
-                    "p_worker": worker_id,
-                    "p_lease_seconds": 300,
-                }).execute(),
-                max_retries=2,
-            )
-
-            claimed = result.data if hasattr(result, 'data') else []
-            if claimed:
-                claimed_row = claimed[0] if isinstance(claimed, list) else None
-                if (
-                    not isinstance(claimed_row, dict)
-                    or str(claimed_row.get("workspace_id") or "") != workspace_id
-                    or str(claimed_row.get("brand_id") or "") != brand_id
-                    or str(claimed_row.get("id") or "") != str(post_id)
-                ):
-                    logger.error(
-                        "[%s] Refusing to execute scheduled post: claimed row scope mismatch",
-                        self.brand.name,
-                    )
-                    return
-                self._supabase_circuit.record_success()
-                logger.info(
-                    "[%s] Scheduled post claimed: id=%s",
-                    self.brand.name, post_id,
-                )
-                slot = _slot_from_scheduled_for(
-                    post_row.get("scheduled_for"), self.timezone,
-                )
-                if slot is None:
-                    _director_content_route_decision(
-                        self.brand,
-                        entry_point="scheduler.scheduled_posts",
-                    )
-                    logger.error(
-                        "[%s] Scheduled post %s has no usable scheduled_for slot; "
-                        "holding without publishing",
-                        self.brand.name, post_id,
-                    )
-                    try:
-                        supabase_service.client.table("scheduled_posts").update({
-                            "status": "queued", "started_at": None,
-                            "lease_token": None, "lease_owner": None, "lease_expires_at": None,
-                        }).eq("id", post_id).eq("status", "processing").eq("lease_owner", worker_id).execute()
-                    except Exception as reset_exc:
-                        logger.error(
-                            "[%s] Failed to release unschedulable scheduled post %s: %s",
-                            self.brand.name, post_id, reset_exc,
-                        )
-                    return
-                accepted = self._trigger_workflow(
-                    "scheduled",
-                    today=slot[0],
-                    hour=slot[1],
-                    scheduled_post_id=post_id,
-                    scheduled_caption=post_row.get("caption"),
-                )
-                if not accepted:
-                    try:
-                        supabase_service.client.table("scheduled_posts").update({
-                            "status": "queued", "started_at": None,
-                            "lease_token": None, "lease_owner": None, "lease_expires_at": None,
-                        }).eq("id", post_id).eq("status", "processing").eq("lease_owner", worker_id).execute()
-                    except Exception as reset_exc:
-                        logger.error(
-                            "[%s] Failed to release unaccepted scheduled post %s: %s",
-                            self.brand.name, post_id, reset_exc,
-                        )
-
-        except Exception as e:
-            self._supabase_circuit.record_failure()
-            logger.error(
-                "[%s] Error processing scheduled post: %s",
-                self.brand.name, e,
-            )
+        workspace_id = concrete_workspace_id(
+            getattr(getattr(self, "brand", None), "workspace_id", None)
+        )
+        brand_id = str(getattr(getattr(self, "brand", None), "id", "") or "").strip()
+        reason = (
+            "scheduled_post_identity_handoff_not_supported"
+            if workspace_id and brand_id
+            else "scheduled_post_brand_workspace_identity_required"
+        )
+        record_content_route_decision(hold_decision(
+            reason_code=reason,
+            detail=(
+                "The legacy scheduled_posts row id and caption are not yet "
+                "preserved by the Director request envelope. The queue remains "
+                "untouched; no claim, recovery, publish, or false completion is allowed."
+            ),
+            entry_point="scheduler.scheduled_posts",
+            phase="scheduler",
+            workspace_id=workspace_id,
+            brand_id=brand_id,
+            brand_status=_brand_status_value(getattr(self, "brand", None)),
+        ))
+        logger.warning(
+            "[%s] scheduled_posts held before queue mutation: reason=%s",
+            getattr(getattr(self, "brand", None), "name", "unknown"),
+            reason,
+        )
+        return
 
     def _get_or_create_automation_job(
         self, brand_id: str, workspace_id: str, slot_date: str,

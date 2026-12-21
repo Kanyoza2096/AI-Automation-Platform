@@ -291,39 +291,39 @@ class _FakeClient:
         return _FakeRpc([])
 
 
-def test_scheduled_posts_queue_passes_slot_to_director_path(monkeypatch):
+def test_scheduled_posts_queue_is_held_before_any_queue_mutation(monkeypatch):
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
-    post_row = {
-        "id": "post-1",
-        "caption": "caption",
-        "workspace_id": "workspace-a",
-        "brand_id": "brand-a",
-        "scheduled_for": "2026-12-20T07:00:00+00:00",
-    }
-    fake_client = _FakeClient(post_row)
+    recorded = []
+
+    class NoTouchClient:
+        def rpc(self, name, params):
+            raise AssertionError(f"scheduled_posts hold must not call RPC {name}")
+
+        def table(self, name):
+            raise AssertionError(f"scheduled_posts hold must not query table {name}")
+
     monkeypatch.setattr(
         "services.supabase.supabase_service",
-        SimpleNamespace(client=fake_client),
+        SimpleNamespace(client=NoTouchClient()),
+    )
+    monkeypatch.setattr(
+        scheduler_module,
+        "record_content_route_decision",
+        lambda decision: recorded.append(decision),
     )
 
     scheduler = BrandScheduler.__new__(BrandScheduler)
     scheduler.brand = _brand("brand-a")
-    scheduler.ai_profile = SimpleNamespace(name="profile")
     scheduler._job_service = Mock()
-    scheduler._supabase_circuit = Mock(is_open=False)
-    scheduler.timezone = timezone.utc
-    scheduler.timezone_name = "UTC"
-    scheduler._worker_id = "worker-1"
     scheduler._trigger_workflow = Mock(return_value=True)
 
     scheduler._check_scheduled_posts()
 
-    scheduler._trigger_workflow.assert_called_once()
-    args, kwargs = scheduler._trigger_workflow.call_args
-    assert args == ("scheduled",)
-    assert kwargs["today"] == date(2026, 12, 20)
-    assert kwargs["hour"] == 7
-    assert kwargs["scheduled_post_id"] == "post-1"
+    scheduler._trigger_workflow.assert_not_called()
+    scheduler._job_service.assert_not_called()
+    assert len(recorded) == 1
+    assert recorded[0].eligible is False
+    assert recorded[0].reason_code == "scheduled_post_identity_handoff_not_supported"
 
 
 # ── Manual and news entry points ───────────────────────────────────────────
