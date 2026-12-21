@@ -16,7 +16,11 @@ import pytest
 from models.brand import Brand, BrandStatus
 from repositories.brand_repository import BrandRepository
 from scheduler import brand_scheduler as scheduler_module
-from scheduler.brand_discovery import discover_workspace_brands, resolve_workspace_ids
+from scheduler.brand_discovery import (
+    WorkspaceBrandDiscoveryError,
+    discover_workspace_brands,
+    resolve_workspace_ids,
+)
 from scheduler.brand_scheduler import BrandScheduler, _slot_from_scheduled_for
 from services.content_routing import (
     evaluate_brand_content_eligibility,
@@ -122,6 +126,66 @@ def test_cross_tenant_row_is_rejected_even_if_repository_returns_it():
 
     assert brands == []
     assert active_ids == []
+
+
+def test_workspace_query_failure_invalidates_partial_discovery_snapshot():
+    class PartiallyFailingRepo(_FakeBrandRepo):
+        def find_by_workspace(self, workspace_id):
+            self.queries.append(workspace_id)
+            if workspace_id == "workspace-b":
+                raise TimeoutError("temporary repository timeout")
+            return list(self.by_workspace.get(workspace_id, []))
+
+    repo = PartiallyFailingRepo({
+        "workspace-a": [_brand("brand-a", "workspace-a")],
+        "workspace-b": [_brand("brand-b", "workspace-b")],
+    })
+
+    with pytest.raises(WorkspaceBrandDiscoveryError, match="workspace-b"):
+        discover_workspace_brands(repo, ["workspace-a", "workspace-b"])
+
+
+@pytest.mark.asyncio
+async def test_manager_preserves_existing_schedulers_when_one_workspace_query_fails(monkeypatch):
+    class PartiallyFailingRepo(_FakeBrandRepo):
+        def find_by_workspace(self, workspace_id):
+            self.queries.append(workspace_id)
+            if workspace_id == "workspace-b":
+                raise TimeoutError("temporary repository timeout")
+            return list(self.by_workspace.get(workspace_id, []))
+
+    class ExistingScheduler:
+        def __init__(self):
+            self.stopped = False
+
+        def stop(self):
+            self.stopped = True
+
+    existing = ExistingScheduler()
+    repo = PartiallyFailingRepo({
+        "workspace-a": [_brand("brand-a", "workspace-a")],
+        "workspace-b": [_brand("brand-b", "workspace-b")],
+    })
+    manager = scheduler_module.BrandSchedulerManager.__new__(
+        scheduler_module.BrandSchedulerManager
+    )
+    manager.brand_repo = repo
+    manager._workspace_repo = _FakeWorkspaceRepo(["workspace-a", "workspace-b"])
+    manager.ai_repo = SimpleNamespace(find_by_id=lambda value: SimpleNamespace(name="profile"))
+    manager._container = object()
+    manager._job_service = None
+    manager._event_bus = None
+    manager._event_loop = None
+    manager._supabase_client = None
+    manager._redis_client = None
+    manager._schedulers = {"brand-existing": existing}
+    manager._sync_count = 0
+
+    await manager._sync_brands()
+
+    assert existing.stopped is False
+    assert manager._schedulers == {"brand-existing": existing}
+    assert manager._sync_count == 0
 
 
 @pytest.mark.asyncio

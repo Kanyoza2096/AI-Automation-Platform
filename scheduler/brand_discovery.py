@@ -18,6 +18,14 @@ from services.content_routing import (
 log = logging.getLogger("kanyoza.scheduler.brand_discovery")
 
 
+class WorkspaceBrandDiscoveryError(RuntimeError):
+    """A workspace's brand set could not be read completely.
+
+    Callers must not interpret a partial result as authoritative absence: doing
+    so could stop schedulers for brands hidden by a transient repository error.
+    """
+
+
 def resolve_workspace_ids(
     brand_repo: Any,
     workspace_repo: Any | None = None,
@@ -76,6 +84,10 @@ def discover_workspace_brands(
     A row whose ``workspace_id`` does not match the workspace it was queried
     for is dropped and reported, so a repository or RLS fault cannot leak one
     tenant's brand into another tenant's scheduler.
+
+    A failed workspace query invalidates the whole discovery snapshot. Returning
+    a partial set would make the manager mistake brands in the failed workspace
+    for deleted/inactive brands and stop their existing schedulers.
     """
     brands: list[Any] = []
     active_ids: list[str] = []
@@ -93,7 +105,9 @@ def discover_workspace_brands(
                 scoped,
                 type(exc).__name__,
             )
-            continue
+            raise WorkspaceBrandDiscoveryError(
+                f"scheduler_workspace_brand_discovery_incomplete:{scoped}"
+            ) from exc
         for brand in rows:
             brand_id = str(getattr(brand, "id", "") or "").strip()
             brand_workspace = concrete_workspace_id(getattr(brand, "workspace_id", None))
@@ -115,4 +129,8 @@ def discover_workspace_brands(
     return brands, active_ids
 
 
-__all__ = ["discover_workspace_brands", "resolve_workspace_ids"]
+__all__ = [
+    "WorkspaceBrandDiscoveryError",
+    "discover_workspace_brands",
+    "resolve_workspace_ids",
+]
