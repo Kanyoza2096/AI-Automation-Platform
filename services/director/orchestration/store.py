@@ -581,7 +581,7 @@ class MissionRuntimeStore:
             raise ValueError("worker_wave_detail_scope_required")
         query = (
             self._store.supabase.table("director_worker_waves")
-            .select("wave_id,mission_id,workspace_id,status,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
+            .select("wave_id,mission_id,workspace_id,status,request_fingerprint,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
             .eq("workspace_id", workspace_id)
             .eq("mission_id", mission_id)
             .eq("wave_id", wave_id)
@@ -596,7 +596,7 @@ class MissionRuntimeStore:
         wave = dict(rows[0])
         agent_query = (
             self._store.supabase.table("director_worker_wave_agents")
-            .select("wave_id,mission_id,agent_id,task_id,engine_id,capability,estimated_tokens,status,result_summary,stop_reason,claimed_at,finished_at,created_at,updated_at")
+            .select("wave_id,mission_id,agent_id,task_id,engine_id,capability,objective_sha256,input_sha256,estimated_tokens,status,result_summary,stop_reason,claimed_at,finished_at,created_at,updated_at")
             .eq("mission_id", mission_id)
             .eq("wave_id", wave_id)
             .order("created_at")
@@ -1128,6 +1128,90 @@ class MissionRuntimeStore:
             "signals": [dict(row) for row in (getattr(signals, "data", None) or [])],
             "claims": [dict(row) for row in (getattr(claims, "data", None) or [])],
         }
+
+    async def read_colony_artifact_stream(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: str,
+        kind: str,
+        author_role: str,
+        task_id: str,
+    ) -> dict[str, Any]:
+        """Read one artifact stream's current maximum version.
+
+        The mission board snapshot is capped at the newest rows, so it cannot
+        allocate a version for a stream whose latest artifact has aged out of
+        the window. This is a targeted, index-backed read (the stream-version
+        unique index) that returns at most one row.
+        """
+        workspace, mission = self._require_colony_scope(workspace_id, mission_id)
+        kind_value = str(kind or "").strip().lower()
+        if kind_value not in {
+            "draft", "critique", "finding", "revision", "verdict", "source",
+        }:
+            raise ValueError("colony_artifact_kind_unsupported")
+        role = str(author_role or "").strip()
+        if not 1 <= len(role) <= 128:
+            raise ValueError("colony_artifact_author_role_invalid")
+        task = str(task_id or "").strip()
+        if not 1 <= len(task) <= 128:
+            raise ValueError("colony_artifact_task_id_invalid")
+        query = (
+            self._store.supabase.table("director_colony_blackboard")
+            .select("version")
+            .eq("workspace_id", workspace)
+            .eq("mission_id", mission)
+            .eq("kind", kind_value)
+            .eq("author_role", role)
+            .eq("task_id", task)
+            .order("version", desc=True)
+            .limit(1)
+        )
+        response = await self._execute(
+            "read Director colony artifact stream version", lambda: query.execute()
+        )
+        rows = getattr(response, "data", None) or []
+        max_version = 0
+        if rows:
+            try:
+                max_version = int(rows[0].get("version") or 0)
+            except (TypeError, ValueError) as exc:
+                raise MissionRuntimeStoreError(
+                    "colony_artifact_stream_version_invalid"
+                ) from exc
+        return {
+            "workspace_id": workspace,
+            "mission_id": mission,
+            "kind": kind_value,
+            "author_role": role,
+            "task_id": task,
+            "max_version": max_version,
+        }
+
+    async def read_colony_artifact(
+        self, *, workspace_id: str, mission_id: str, entry_id: str,
+    ) -> dict[str, Any] | None:
+        """Targeted read of one artifact by id, scoped to workspace and mission."""
+        workspace, mission = self._require_colony_scope(workspace_id, mission_id)
+        entry = self._require_sha256(entry_id, name="entry_id")
+        query = (
+            self._store.supabase.table("director_colony_blackboard")
+            .select(
+                "entry_id,mission_id,workspace_id,kind,author_role,author_agent_id,"
+                "task_id,version,content_ref,content_summary,content_digest,"
+                "supersedes,provenance,created_at"
+            )
+            .eq("workspace_id", workspace)
+            .eq("mission_id", mission)
+            .eq("entry_id", entry)
+            .limit(1)
+        )
+        response = await self._execute(
+            "read Director colony artifact", lambda: query.execute()
+        )
+        rows = getattr(response, "data", None) or []
+        return dict(rows[0]) if rows else None
 
     async def publish_colony_artifact(
         self,
