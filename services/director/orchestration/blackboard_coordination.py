@@ -586,6 +586,8 @@ class BlackboardCoordinator:
                 existing.content_summary != summary
                 or existing.content_ref != ref_value
                 or existing.supersedes != supersedes_value
+                or existing.provenance != provenance_value
+                or existing.author_agent_id != str(author_agent_id or "")[:128]
             ):
                 raise CoordinationError("blackboard_artifact_id_conflict", detail=artifact_id)
             return {"entry_id": artifact_id, "version": existing.version, "replayed": True}

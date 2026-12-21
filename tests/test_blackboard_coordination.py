@@ -94,7 +94,11 @@ class InMemoryBlackboardPort:
         if existing is not None:
             if any(
                 existing[key] != kwargs[key]
-                for key in ("kind", "author_role", "task_id", "version", "content_digest")
+                for key in (
+                    "kind", "author_role", "author_agent_id", "task_id", "version",
+                    "content_ref", "content_summary", "content_digest", "supersedes",
+                    "provenance",
+                )
             ):
                 raise ValueError("colony_artifact_id_conflict")
             return {"entry_id": existing["entry_id"], "version": existing["version"], "replayed": True}
@@ -1098,3 +1102,55 @@ async def test_signal_replay_rejects_author_or_evidence_provenance_drift():
     assert stored["author_agent_id"] == "agent-a"
     assert stored["evidence_ref"] == "evidence://source-a"
     assert coordinator.snapshot.signals[0].evidence_ref == "evidence://source-a"
+
+
+
+@pytest.mark.asyncio
+async def test_artifact_replay_rejects_author_and_provenance_drift():
+    port = InMemoryBlackboardPort()
+    coordinator = BlackboardCoordinator(
+        port, mission_id="mission-a", workspace_id="workspace-a"
+    )
+    await coordinator.rehydrate()
+
+    first = await coordinator.publish_artifact(
+        kind="finding",
+        author_role="research",
+        task_id="task-provenance",
+        author_agent_id="agent-a",
+        content_ref="artifact://source-a",
+        content_summary="same finding",
+        provenance=("source:one",),
+    )
+    exact = await coordinator.publish_artifact(
+        kind="finding",
+        author_role="research",
+        task_id="task-provenance",
+        author_agent_id="agent-a",
+        content_ref="artifact://source-a",
+        content_summary="same finding",
+        provenance=("source:one",),
+    )
+    assert first["replayed"] is False
+    assert exact["replayed"] is True
+
+    with pytest.raises(CoordinationError, match="blackboard_artifact_id_conflict"):
+        await coordinator.publish_artifact(
+            kind="finding",
+            author_role="research",
+            task_id="task-provenance",
+            author_agent_id="agent-b",
+            content_ref="artifact://source-a",
+            content_summary="same finding",
+            provenance=("source:one",),
+        )
+    with pytest.raises(CoordinationError, match="blackboard_artifact_id_conflict"):
+        await coordinator.publish_artifact(
+            kind="finding",
+            author_role="research",
+            task_id="task-provenance",
+            author_agent_id="agent-a",
+            content_ref="artifact://source-a",
+            content_summary="same finding",
+            provenance=("source:two",),
+        )
