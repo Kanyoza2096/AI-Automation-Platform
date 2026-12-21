@@ -62,9 +62,14 @@ class ScriptedAdapter:
         if self.review_capabilities and step.get("review") is not False:
             explicit = step.get("review")
             review_result = dict(explicit) if isinstance(explicit, dict) else {}
+            review_evidence = [
+                dict(item)
+                for item in (context.inputs.get("review_evidence") or ())
+                if isinstance(item, dict) and item.get("ref")
+            ]
             evidence_refs = [
                 str(item.get("ref"))
-                for item in (step.get("evidence") or ())
+                for item in (review_evidence or (step.get("evidence") or ()))
                 if isinstance(item, dict) and item.get("ref")
             ]
             if not review_result:
@@ -91,6 +96,21 @@ class ScriptedAdapter:
                     }
                     for criterion in (context.inputs.get("success_criteria") or [])
                 ])
+        contribution_evidence = [dict(item) for item in (step.get("evidence") or ()) if isinstance(item, dict)]
+        if self.engine_id == WRITER_ENGINE:
+            # Persist source text in the writer's exact task evidence event so
+            # the production materializer can test real scoped evidence reads.
+            source = next((item for item in contribution_evidence if item.get("ref") == REVIEW_REF), None)
+            if source is None:
+                source = {"ref": REVIEW_REF}
+                contribution_evidence.append(source)
+            source.setdefault(
+                "snippet",
+                f"Canonical witness for the task: {CORRECT_EXPRESSION}",
+            )
+        if self.review_capabilities and review_evidence:
+            contribution_evidence = review_evidence
+
         return EngineContribution(
             engine_id=self.engine_id,
             capability=context.capability,
@@ -101,7 +121,7 @@ class ScriptedAdapter:
             summary=step["summary"],
             findings=tuple(step.get("findings") or ()),
             recommendations=tuple(step.get("recommendations") or ()),
-            evidence=tuple(step.get("evidence") or ()),
+            evidence=tuple(contribution_evidence),
             confidence=step.get("confidence", 0.8),
             source_metadata={"providers": ["test-provider"], "usage_tokens": 120},
             review_result=review_result,
