@@ -1008,9 +1008,9 @@ def test_peer_context_drops_items_rather_than_truncating_the_closing_boundary():
 
 
 @pytest.mark.asyncio
-async def test_artifact_identity_ignores_provenance_and_never_overwrites():
-    # F6: artifact identity is content-addressed; provenance and author are not
-    # part of it. A later writer cannot overwrite the first writer's provenance.
+async def test_artifact_replay_rejects_provenance_or_author_drift_without_overwrite():
+    # Artifact IDs remain content-addressed, but immutable provenance must
+    # match exactly on replay. A conflicting replay is rejected, never merged.
     port = InMemoryBlackboardPort()
     coordinator = BlackboardCoordinator(port, mission_id="mission-a", workspace_id="workspace-a")
     await coordinator.rehydrate()
@@ -1018,13 +1018,25 @@ async def test_artifact_identity_ignores_provenance_and_never_overwrites():
         kind="finding", author_role="research", task_id="task-1",
         content_summary="same", provenance=("agent:a", "wave:1"), author_agent_id="a",
     )
-    replay = await coordinator.publish_artifact(
+    exact = await coordinator.publish_artifact(
         kind="finding", author_role="research", task_id="task-1",
-        content_summary="same", provenance=("agent:b", "wave:2"), author_agent_id="b",
+        content_summary="same", provenance=("agent:a", "wave:1"), author_agent_id="a",
     )
 
-    assert replay["replayed"] is True
-    assert replay["version"] == first["version"] == 1
+    assert exact["replayed"] is True
+    assert exact["version"] == first["version"] == 1
+
+    with pytest.raises(CoordinationError, match="blackboard_artifact_id_conflict"):
+        await coordinator.publish_artifact(
+            kind="finding", author_role="research", task_id="task-1",
+            content_summary="same", provenance=("agent:b", "wave:2"), author_agent_id="b",
+        )
+    with pytest.raises(CoordinationError, match="blackboard_artifact_id_conflict"):
+        await coordinator.publish_artifact(
+            kind="finding", author_role="research", task_id="task-1",
+            content_summary="same", provenance=("agent:a", "wave:1"), author_agent_id="b",
+        )
+
     stored = port.artifacts[first["entry_id"]]
     assert stored["provenance"] == ["agent:a", "wave:1"]
     assert stored["author_agent_id"] == "a"
