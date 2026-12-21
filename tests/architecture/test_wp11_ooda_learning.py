@@ -92,8 +92,10 @@ class MemoryOodaStore:
         updated = dict(current, status=new_status)
         if expected_status == "PROPOSED":
             updated.update(reviewed_by=actor_id, review_reason=reason)
+        elif new_status == "ACTIVE":
+            updated["activated_by"] = actor_id
         elif new_status == "ROLLED_BACK":
-            updated["review_reason"] = reason
+            updated.update(review_reason=reason, rolled_back_by=actor_id)
         self.proposals[proposal_id] = updated
         return dict(updated)
 
@@ -272,10 +274,21 @@ def test_durable_signals_and_policy_proposals_survive_learner_restart():
         store=store,
     )
     assert after_restart.proposal(proposal.proposal_id).status == "APPROVED"
+    replayed_approval = after_restart.review(
+        proposal_id=proposal.proposal_id,
+        reviewer="workspace-owner",
+        approve=True,
+        reason="verified outcomes justify a bounded proposal",
+    )
+    assert replayed_approval.status == "APPROVED"
     active = after_restart.activate(
         proposal_id=proposal.proposal_id,
         activated_by="workspace-owner",
     )
+    assert after_restart.activate(
+        proposal_id=proposal.proposal_id,
+        activated_by="workspace-owner",
+    ).status == "ACTIVE"
     final_restart = OODALearner(
         verification_authority=first.verification_authority,
         evidence_registry=first.evidence_registry,
@@ -288,6 +301,15 @@ def test_durable_signals_and_policy_proposals_survive_learner_restart():
         reason="measured outcomes regressed",
     )
     assert rolled_back.status == "ROLLED_BACK"
+    assert OODALearner(
+        verification_authority=first.verification_authority,
+        evidence_registry=first.evidence_registry,
+        store=store,
+    ).rollback(
+        proposal_id=proposal.proposal_id,
+        rolled_back_by="workspace-owner",
+        reason="measured outcomes regressed",
+    ).status == "ROLLED_BACK"
     assert approved.status == "APPROVED"
     assert active.status == "ACTIVE"
 
