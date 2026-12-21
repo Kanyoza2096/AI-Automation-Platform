@@ -1319,20 +1319,15 @@ def create_app(director: Director, *, redis_client=None):
                 )
 
             # OODA learning is enabled only when the canonical Director store
-            # is durable and has its service-role RPC client. Never silently
-            # fall back to process-local learning in the production runtime.
-            ooda_learner = None
-            durable_supabase = getattr(director.store, "supabase", None)
-            if getattr(director.store, "durable", False) is True and durable_supabase is not None:
-                from .ooda_learning import OODALearner
-                from .ooda_store import SupabaseOODALearningStore
+            # is durable. Never silently fall back to process-local learning.
+            from .ooda_store import build_durable_ooda_learner
 
-                ooda_learner = OODALearner(
-                    verification_authority=verification_authority,
-                    evidence_registry=evidence_registry,
-                    store=SupabaseOODALearningStore(durable_supabase),
-                )
-            else:
+            ooda_learner = build_durable_ooda_learner(
+                director_store=director.store,
+                verification_authority=verification_authority,
+                evidence_registry=evidence_registry,
+            )
+            if ooda_learner is None:
                 log.warning(
                     "Director OODA learning unavailable: canonical durable Supabase store required"
                 )
