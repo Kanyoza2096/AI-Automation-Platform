@@ -477,22 +477,32 @@ class PostScheduler:
     # ═══════════════════════════════════════════════════════════════════════
 
     def _publish_content(self):
-        from services.content_routing import director_content_routing_enabled
-        if not director_content_routing_enabled():
-            logger.warning(
-                "PostScheduler._publish_content held reason=content_routing_disabled_globally"
-            )
-            return
-        if not self._publish_lock.acquire(blocking=True, timeout=300):
-            logger.warning("_publish_content: could not acquire publish lock — skipping")
-            return
-        try:
-            self._do_publish_content()
-        finally:
-            self._publish_lock.release()
+        """Legacy PostScheduler content dispatch is permanently held.
+
+        This process has no workspace/brand-bound Director request context.
+        Enqueuing its legacy workflow would bypass the shared Director intake,
+        so the only safe behavior is an explicit hold until a governed adapter
+        is supplied by the owning workspace scheduler.
+        """
+        self._current_pipeline_status = {
+            "status": "held", "current_step": "director_intake_required",
+            "progress": 0, "topic": "", "platforms": [],
+        }
+        logger.warning(
+            "PostScheduler._publish_content held reason=director_intake_required"
+        )
+        return
 
     def _do_publish_content(self):
-        """Inner publish logic with granular step tracking for Workflow Studio."""
+        """Permanently fence the legacy workflow factory from direct invocation."""
+        self._current_pipeline_status = {
+            "status": "held", "current_step": "director_intake_required",
+            "progress": 0, "topic": "", "platforms": [],
+        }
+        logger.warning(
+            "PostScheduler._do_publish_content held reason=director_intake_required"
+        )
+        return
         if self.workflow_factory is not None:
             try:
                 self._current_pipeline_status = {
@@ -573,39 +583,31 @@ class PostScheduler:
     # ═══════════════════════════════════════════════════════════════════════
 
     def force_post(self) -> bool:
-        from services.content_routing import director_content_routing_enabled
-        if not director_content_routing_enabled():
-            logger.warning(
-                "PostScheduler.force_post held reason=content_routing_disabled_globally"
-            )
-            return False
-        try:
-            self._job_queue.put(("content", {}), timeout=5)
-            return True
-        except queue.Full:
-            return False
+        """Do not enqueue the legacy content worker; it has no Director identity."""
+        logger.warning(
+            "PostScheduler.force_post held reason=director_intake_required"
+        )
+        return False
 
     def post_now(self) -> str:
         queued = self.force_post()
         return "content post queued" if queued else "queue full — try again shortly"
 
     def run_content_now(self) -> dict:
-        """Run the configured canonical workflow; never bypass governance."""
-        from services.content_routing import director_content_routing_enabled
-        if not director_content_routing_enabled():
-            self._current_pipeline_status = {
-                "status": "held", "current_step": "content_routing_disabled",
-                "progress": 0, "topic": "", "platforms": [],
-            }
-            logger.warning(
-                "PostScheduler.run_content_now held reason=content_routing_disabled_globally"
-            )
-            return {
-                "ok": False,
-                "held": True,
-                "reason_code": "content_routing_disabled_globally",
-                "error": "Content publishing is disabled by the global content-routing control",
-            }
+        """Hold: this legacy surface cannot construct a workspace-bound Director request."""
+        self._current_pipeline_status = {
+            "status": "held", "current_step": "director_intake_required",
+            "progress": 0, "topic": "", "platforms": [],
+        }
+        logger.warning(
+            "PostScheduler.run_content_now held reason=director_intake_required"
+        )
+        return {
+            "ok": False,
+            "held": True,
+            "reason_code": "director_intake_required",
+            "error": "This legacy PostScheduler entry point is held; use the workspace-scoped Director intake.",
+        }
         if not self._publish_lock.acquire(blocking=False):
             return {"ok": False, "error": "a publish is already in progress — try again shortly"}
         try:
@@ -665,11 +667,11 @@ class PostScheduler:
         return "news post queued" if queued else "queue full — try again shortly"
 
     def force_news(self, category=None) -> bool:
-        try:
-            self._job_queue.put(("news", {"category": category}), timeout=5)
-            return True
-        except queue.Full:
-            return False
+        """Scheduled news has no approved governed capability; never queue legacy work."""
+        logger.warning(
+            "PostScheduler.force_news held reason=scheduled_news_safe_hold"
+        )
+        return False
 
     def force_engagement(self) -> bool:
         try:
