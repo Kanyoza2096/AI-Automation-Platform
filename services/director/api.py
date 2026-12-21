@@ -4444,15 +4444,26 @@ def create_app(director: Director, *, redis_client=None):
         learner = getattr(runtime, "ooda_learner", None)
         signals = []
         configured = learner is not None
+        storage_available = configured
         if configured:
             try:
-                signals = [signal.to_dict() for signal in learner.signals_for(workspace_id)]
-            except Exception:
-                signals = []
+                loaded = await asyncio.to_thread(learner.signals_for, workspace_id)
+                signals = [signal.to_dict() for signal in loaded]
+            except Exception as exc:
+                # An unreadable durable store is not an empty signal history.
+                storage_available = False
+                log.warning(
+                    "Director OODA signal read unavailable: %s",
+                    type(exc).__name__,
+                )
         return {
             "mission_id": mission_id,
             "workspace_id": workspace_id,
             "configured": configured,
+            "storage_available": storage_available,
+            "status": "ready" if storage_available else (
+                "not_configured" if not configured else "storage_unavailable"
+            ),
             "signals": signals,
             "authority": "advisory_only",
             "execution_authority_granted": False,
