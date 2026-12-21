@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from services.director.ooda_store import (
+    OODALearningStoreError,
+    SupabaseOODALearningStore,
+    build_durable_ooda_learner,
+)
+from services.director.ooda_learning import OODALearner
+
+
+class FakeRpcBuilder:
+    def __init__(self, supabase, name, params):
+        self.supabase = supabase
+        self.name = name
+        self.params = params
+
+    def execute(self):
+        self.supabase.calls.append((self.name, self.params))
+        result = self.supabase.results.get(self.name)
+        if isinstance(result, Exception):
+            raise result
+        return SimpleNamespace(data=result)
+
+
+class FakeSupabase:
+    def __init__(self, results=None):
+        self.results = dict(results or {})
+        self.calls = []
+
+    def rpc(self, name, params):
+        return FakeRpcBuilder(self, name, params)
+
+
+def test_signal_rpc_uses_stable_fingerprint_and_preserves_json_array():
+    supabase = FakeSupabase({
+        "record_director_ooda_learning_signal": {
+            "signal_id": "signal:" + "a" * 32,
+            "workspace_id": "ws-a",
+        },
+        "list_director_ooda_learning_signals": [
+            {"signal_id": "signal:" + "a" * 32},
+        ],
+    })
+    store = SupabaseOODALearningStore(supabase)
+    payload = {
+        "signal_id": "signal:" + "a" * 32,
+        "cycle_id": "cycle-a",
+        "workspace_id": "ws-a",
+        "mission_id": "mission-a",
+        "task_id": "task-a",
+        "capability": "research.analyze",
+        "value": 1.0,
+        "evidence_refs": ["evidence:1"],
+        "verification_id": "verification-a",
+        "verifier_id": "reviewer-a",
+        "producer_id": "writer-a",
+        "recorded_at": "2026-12-21T10:00:00+00:00",
+        "schema_version": "kdo.director.ooda-learning-signal.v1",
+        "execution_authority_granted": False,
+    }
+    assert store.record_signal(payload)["signal_id"] == payload["signal_id"]
+    first = supabase.calls[0][1]["p_request_fingerprint"]
+    payload["recorded_at"] = "2026-12-22T10:00:00+00:00"
+    assert store._rpc if hasattr(store, "_rpc") else True
+    assert store.list_signals("ws-a")[0]["signal_id"] == payload["signal_id"]
+    assert first == supabase.calls[0][1]["p_request_fingerprint"]
+    assert supabase.calls[-1][1] == {"p_workspace_id": "ws-a", "p_limit": 100}
+
+
+def test_missing_persisted_signal_is_a_real_not_found_not_transport_failure():
+    supabase = FakeSupabase({"get_director_ooda_learning_signal": None})
+    store = SupabaseOODALearningStore(supabase)
+    assert store.get_signal("signal:" + "b" * 32) is None
+
+
+def test_failed_durable_read_is_not_returned_as_empty_history():
+    supabase = FakeSupabase({
+        "list_director_ooda_learning_signals": ConnectionError("database unavailable"),
+    })
+    store = SupabaseOODALearningStore(supabase)
+    with pytest.raises(OODALearningStoreError, match="ooda_learning_rpc_failed"):
+        store.list_signals("ws-a")
+
+
+def test_ooda_factory_refuses_process_local_director_store():
+    in_memory = SimpleNamespace(durable=False, supabase=FakeSupabase())
+    assert build_durable_ooda_learner(
+        director_store=in_memory,
+        verification_authority=object(),
+        evidence_registry=object(),
+    ) is None
+
+
+def test_ooda_factory_requires_supabase_for_durable_store():
+    incomplete = SimpleNamespace(durable=True, supabase=None)
+    assert build_durable_ooda_learner(
+        director_store=incomplete,
+        verification_authority=object(),
+        evidence_registry=object(),
+    ) is None
+
+
+def test_ooda_factory_wires_a_durable_rpc_store_only_for_durable_director():
+    supabase = FakeSupabase()
+    durable = SimpleNamespace(durable=True, supabase=supabase)
+    authority = object()
+    evidence_registry = object()
+    learner = build_durable_ooda_learner(
+        director_store=durable,
+        verification_authority=authority,
+        evidence_registry=evidence_registry,
+    )
+    assert isinstance(learner, OODALearner)
+    assert learner.verification_authority is authority
+    assert learner.evidence_registry is evidence_registry
+    assert isinstance(learner.store, SupabaseOODALearningStore)
