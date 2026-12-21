@@ -28,10 +28,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install focused test dependencies
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libcairo2-dev pkg-config python3-dev
+      - name: Install application and test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest cryptography pydantic PyYAML
+          python -m pip install -r requirements.txt pytest
       - name: Run attribution contract tests
         run: python -m pytest -q tests/test_verified_engine_outcome_attribution.py
 
@@ -59,10 +63,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install PostgreSQL test dependencies
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libcairo2-dev pkg-config python3-dev
+      - name: Install application and PostgreSQL test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "psycopg[binary]" pytest cryptography pydantic PyYAML
+          python -m pip install -r requirements.txt pytest "psycopg[binary]"
       - name: Run real migration, RLS, append-only and canonical-reader tests
         env:
           DIRECTOR_ENGINE_OUTCOME_TEST_DSN: postgresql://postgres:test-password@localhost:5432/engine-outcome-tests
