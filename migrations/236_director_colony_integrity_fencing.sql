@@ -68,8 +68,12 @@ BEGIN
            OR v_existing.author_role <> p_author_role
            OR v_existing.task_id <> p_task_id
            OR v_existing.version <> p_version
+           OR v_existing.author_agent_id <> p_author_agent_id
+           OR v_existing.content_ref <> p_content_ref
+           OR v_existing.content_summary <> p_content_summary
            OR v_existing.content_digest <> p_content_digest
-           OR v_existing.supersedes <> p_supersedes THEN
+           OR v_existing.supersedes <> p_supersedes
+           OR v_existing.provenance IS DISTINCT FROM p_provenance THEN
             RAISE EXCEPTION 'director_colony_artifact_id_conflict';
         END IF;
         RETURN jsonb_build_object(
