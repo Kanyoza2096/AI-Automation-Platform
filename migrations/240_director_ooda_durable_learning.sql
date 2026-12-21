@@ -107,6 +107,15 @@ BEGIN
        OR p_signal->'verification_record'->>'producer_id' IS DISTINCT FROM p_signal->>'producer_id'
        OR p_signal->>'verifier_id' IS NOT DISTINCT FROM p_signal->>'producer_id'
        OR p_signal->'verification_record'->'evidence_refs' IS DISTINCT FROM p_signal->'evidence_refs'
+       OR jsonb_typeof(p_signal->'verification_record'->'checked_evidence_hashes') IS DISTINCT FROM 'array'
+       OR jsonb_array_length(p_signal->'verification_record'->'checked_evidence_hashes') < 1
+       OR EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(p_signal->'verification_record'->'checked_evidence_hashes') AS hashes(value)
+             WHERE jsonb_typeof(hashes.value) IS DISTINCT FROM 'string'
+                OR length(hashes.value #>> '{}') <> 71
+                OR left(hashes.value #>> '{}', 7) <> 'sha256:'
+       )
        OR p_signal->>'signal_id' IS NULL
        OR p_signal->>'signal_id' !~ '^signal:[0-9a-f]{32}$'
        OR p_signal->>'cycle_id' IS NULL OR length(p_signal->>'cycle_id') NOT BETWEEN 1 AND 256
