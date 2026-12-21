@@ -1318,6 +1318,20 @@ def create_app(director: Director, *, redis_client=None):
                     "Director native verifier client disabled; trusted verifier identity/origin is not fully configured"
                 )
 
+            # OODA learning is enabled only when the canonical Director store
+            # is durable. Never silently fall back to process-local learning.
+            from .ooda_store import build_durable_ooda_learner
+
+            ooda_learner = build_durable_ooda_learner(
+                director_store=director.store,
+                verification_authority=verification_authority,
+                evidence_registry=evidence_registry,
+            )
+            if ooda_learner is None:
+                log.warning(
+                    "Director OODA learning unavailable: canonical durable Supabase store required"
+                )
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
@@ -1328,6 +1342,7 @@ def create_app(director: Director, *, redis_client=None):
                 verification_authority=verification_authority,
                 evidence_registry=evidence_registry,
                 native_verification_client=native_verification_client,
+                ooda_learner=ooda_learner,
             )
             app.state.director_verification_authority = verification_authority
             app.state.director_evidence_registry = evidence_registry
@@ -4425,15 +4440,33 @@ def create_app(director: Director, *, redis_client=None):
         learner = getattr(runtime, "ooda_learner", None)
         signals = []
         configured = learner is not None
+        storage_available = configured
         if configured:
             try:
-                signals = [signal.to_dict() for signal in learner.signals_for(workspace_id)]
-            except Exception:
-                signals = []
+                loaded = await asyncio.to_thread(learner.signals_for, workspace_id)
+                signals = [signal.to_dict() for signal in loaded]
+            except Exception as exc:
+                # An unreadable durable store is not an empty signal history.
+                storage_available = False
+                log.warning(
+                    "Director OODA signal read unavailable: %s",
+                    type(exc).__name__,
+                )
         return {
             "mission_id": mission_id,
             "workspace_id": workspace_id,
             "configured": configured,
+            "storage_available": storage_available,
+            "trusted_verifier_available": bool(
+                getattr(
+                    getattr(runtime, "verification_authority", None),
+                    "has_trusted_verifiers",
+                    False,
+                )
+            ),
+            "status": "ready" if storage_available else (
+                "not_configured" if not configured else "storage_unavailable"
+            ),
             "signals": signals,
             "authority": "advisory_only",
             "execution_authority_granted": False,
