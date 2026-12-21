@@ -92,12 +92,13 @@ BEGIN
        OR p_signal->>'schema_version' <> 'kdo.director.ooda-learning-signal.v1'
        OR p_signal->>'execution_authority_granted' IS DISTINCT FROM 'false'
        OR jsonb_typeof(p_signal->'verification_record') IS DISTINCT FROM 'object'
-       OR p_signal->'verification_record'->>'schema_version' IS DISTINCT FROM 'kdo.director.verification.v1'
+       OR p_signal->'verification_record'->>'schema_version' IS DISTINCT FROM 'kdo.verification-record.v1'
        OR p_signal->'verification_record'->>'result' IS DISTINCT FROM 'PASS'
        OR p_signal->'verification_record'->>'independent' IS DISTINCT FROM 'true'
        OR p_signal->'verification_record'->>'signature' IS NULL
        OR length(p_signal->'verification_record'->>'signature') < 16
        OR p_signal->'verification_record'->>'signer_key_id' IS NULL
+       OR p_signal->'verification_record'->>'signature' NOT LIKE 'ed25519:%'
        OR p_signal->'verification_record'->>'workspace_id' IS DISTINCT FROM p_signal->>'workspace_id'
        OR p_signal->'verification_record'->>'mission_id' IS DISTINCT FROM p_signal->>'mission_id'
        OR p_signal->'verification_record'->>'task_id' IS DISTINCT FROM p_signal->>'task_id'
