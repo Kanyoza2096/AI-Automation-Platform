@@ -110,7 +110,7 @@ class OwnerCommands:
     # ==========================================
 
     def cmd_post(self, sender_id: str):
-        facebook.send_message(sender_id, "⚙️ Generating post...")
+        facebook.send_message(sender_id, "⚙️ Checking governed content intake...")
         submit_task(self._do_force_post, sender_id)
 
     def _do_force_post(self, sender_id: str):
@@ -125,9 +125,12 @@ class OwnerCommands:
                 if duration:
                     msg += f"\n⏱ {duration}ms"
                 facebook.send_message(sender_id, msg)
+            elif result.get("held"):
+                reason = result.get("error") or result.get("reason_code") or "Director intake required"
+                facebook.send_message(sender_id, f"⏸️ Post request held: {reason}")
             else:
                 error = result.get("error") or "unknown error"
-                facebook.send_message(sender_id, f"❌ Failed to publish post: {error}")
+                facebook.send_message(sender_id, f"❌ Post request failed: {error}")
         except Exception as e:
             logger.error("Force post crashed: %s: %s", type(e).__name__, e)
             logger.error(traceback.format_exc())
