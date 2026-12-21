@@ -39,7 +39,10 @@ from .mission_health import (
     assess_mission_health as project_mission_health,
 )
 from .publication_receipts import (
+    BLOCKED_RECONCILIATION_OUTCOMES,
     PUBLICATION_RECEIPT_EVENT,
+    PUBLICATION_RECONCILIATION_SCHEMA,
+    plan_terminal_publication_receipts,
     receipt_idempotency_key,
 )
 from .context_assembly import (
@@ -3836,6 +3839,121 @@ class MissionOrchestrationRuntime:
             self.ooda_learner.ingest(cycle)
         except Exception:
             logger.warning("director_ooda_ingest_failed", exc_info=True)
+
+    async def reconcile_publication_receipts(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        outbox_records: Mapping[str, Mapping[str, Any]],
+        correlation_id: str,
+        director_id: str = "director",
+        outbox_id: str | None = None,
+        max_attempts: int = 3,
+    ) -> dict[str, Any]:
+        """Append terminal publication receipts observed from the durable outbox.
+
+        The durable outbox remains authoritative for the publication outcome.
+        Only an outbox row that is provably linked to this mission and is in a
+        terminal status is recorded. A missing row, mismatched linkage, or a
+        contradictory terminal state is blocked and reported; it is never
+        turned into a success. Mission status/phase, canonical task state,
+        execution authority, publish authority and verification are untouched.
+        """
+        if not mission_id or not workspace_id or not correlation_id:
+            raise MissionTransitionRejected("publication_reconciliation_identity_required")
+        attempts = max(1, int(max_attempts))
+        snapshot = await self.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        appended_receipts: list[dict[str, Any]] = []
+        conflict = False
+        plan: dict[str, Any] = {
+            "to_append": [], "outcomes": [], "blocked": [], "has_blocked": False,
+        }
+        for _ in range(attempts):
+            conflict = False
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            plan = plan_terminal_publication_receipts(
+                state.get("publication_receipts"),
+                outbox_records,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                outbox_id=outbox_id,
+            )
+            for receipt in plan["to_append"]:
+                try:
+                    snapshot = await self.record_publication_receipt(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        receipt=receipt,
+                        correlation_id=correlation_id,
+                        director_id=director_id,
+                    )
+                except MissionRuntimeConflict:
+                    # Another writer advanced the mission between our read and
+                    # append. Reload and re-plan; already-appended receipts
+                    # become idempotent no-ops on the next pass.
+                    conflict = True
+                    break
+                appended_receipts.append(dict(receipt))
+            if not conflict:
+                break
+            snapshot = await self.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+
+        final_state = (
+            snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+        )
+        final_plan = plan_terminal_publication_receipts(
+            final_state.get("publication_receipts"),
+            outbox_records,
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            outbox_id=outbox_id,
+        )
+        appended_ids = {
+            str(receipt.get("outbox_id") or "") for receipt in appended_receipts
+        }
+        outcomes: list[dict[str, Any]] = []
+        for outcome in final_plan["outcomes"]:
+            item = dict(outcome)
+            if item.get("outbox_id") in appended_ids and item.get("outcome") in {
+                "already_reconciled", "append",
+            }:
+                item["outcome"] = "appended"
+            outcomes.append(item)
+        blocked = [
+            item for item in outcomes
+            if item["outcome"] in BLOCKED_RECONCILIATION_OUTCOMES
+        ]
+        if conflict:
+            blocked.append({
+                "outbox_id": None,
+                "recorded_status": None,
+                "live_status": None,
+                "outcome": "concurrency_conflict",
+                "reason": "mission_version_conflict",
+            })
+        return {
+            "schema_version": PUBLICATION_RECONCILIATION_SCHEMA,
+            "mission_id": mission_id,
+            "workspace_id": workspace_id,
+            "appended_receipts": appended_receipts,
+            "appended_outbox_ids": sorted(appended_ids),
+            "outcomes": outcomes,
+            "blocked": blocked,
+            "has_blocked": bool(blocked),
+            "concurrency_conflict": conflict,
+            "mission_version": snapshot.version,
+            "status": snapshot.status,
+            "phase": snapshot.phase,
+            "publication_receipts": [
+                dict(item) for item in (final_state.get("publication_receipts") or [])
+                if isinstance(item, Mapping)
+            ],
+        }
 
     async def _mission_event_history(
         self,
