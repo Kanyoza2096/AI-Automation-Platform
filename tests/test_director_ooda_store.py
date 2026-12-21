@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from types import SimpleNamespace
 
 import pytest
 
 from services.director.ooda_store import (
-    OODALearningStoreError,
     SupabaseOODALearningStore,
     build_durable_ooda_learner,
 )
@@ -67,7 +64,6 @@ def test_signal_rpc_uses_stable_fingerprint_and_preserves_json_array():
     assert store.record_signal(payload)["signal_id"] == payload["signal_id"]
     first = supabase.calls[0][1]["p_request_fingerprint"]
     payload["recorded_at"] = "2026-12-22T10:00:00+00:00"
-    assert store._rpc if hasattr(store, "_rpc") else True
     assert store.list_signals("ws-a")[0]["signal_id"] == payload["signal_id"]
     assert first == supabase.calls[0][1]["p_request_fingerprint"]
     assert supabase.calls[-1][1] == {"p_workspace_id": "ws-a", "p_limit": 100}
