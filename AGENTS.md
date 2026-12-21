@@ -289,3 +289,39 @@ single decision path, blackboard wiring into the worker runtime.
 - This AGENTS.md is untracked and uncommitted; it is NOT part of PR #818.
 - Running pytest in this repo mutates tracked `*.pyc` files; restore with
   `git checkout -- '*.pyc'` before committing.
+
+## Command Center operational surface (2026-12-20, branch `feat/command-center-operational-surface`)
+
+The Phase 6 Command Center is a credential-entry shell at `/command-center`
+(and `/command-center/missions`) that binds the browser to the **existing**
+Director mission APIs, not to a new read model.
+
+- `routes/command_center_console.py` - serves `templates/command_center_console.html`
+  with no injected state. It adds no data or action endpoints; every call goes to
+  `/director/...` and is re-authenticated by the canonical middleware plus the
+  Director sub-app. Without a workspace operator credential the page shows an
+  honest "unavailable" state and fabricates nothing.
+- `templates/command_center_console.html` - three-column work surface: mission
+  list, mission work surface (objective/request, execution lifecycle, task graph
+  with approve/reject, collaboration questions + disagreements + challenges,
+  blockers, budget/cost, evidence/verification/publication, OODA recommendation,
+  timeline), and agents/authority. Vanilla JS, `textContent` only, no raw JSON.
+  Every URL lives in a `const ENDPOINTS` map.
+- Actions are server-authorised and real: task approve/reject
+  (`/director/tasks/{id}/approve|reject`), engine answer
+  (`.../messages/{id}/answer`), question reconcile (`.../reconcile`),
+  disagreement resolve (`.../disagreements/{id}/resolve`), consult peer engine
+  (`.../messages`).
+- `tests/test_command_center_console.py` - asserts every UI endpoint resolves to
+  a registered Director route with the right method, that action payloads carry
+  the required request-model fields, that the control response contains every
+  field the UI reads, and that honest/degraded/authority strings are present.
+- `scripts/audit_route_wiring.py` + `tests/test_route_wiring_audit.py` - new
+  router accounted for.
+
+Integration dependencies (not simulated): the browser needs an authorised
+Supabase JWT workspace operator; mission *admission/request* is a separate
+governed action (strategic plan -> stage -> admission approval) and is shown as
+advisory, not as a fake button; a reverse proxy must expose `/director/*` to the
+browser alongside `/command-center`.
+

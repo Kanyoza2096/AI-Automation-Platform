@@ -854,6 +854,7 @@ def _mount_routes(app: FastAPI) -> None:
         ("KDO Engineering Console", "routes.kdo_engineering_console", "router"),
         ("KDO System Testing", "routes.kdo_system_testing_routes", "router"),
         ("GrowthBridge Article Preview", "routes.growthbridge_article_console", "router"),
+        ("Command Center Console", "routes.command_center_console", "router"),
         ("Rule Engine", "routes.rule_routes", "router"),
         ("Meta Engine", "routes.meta_routes", "router"),
         ("Email Service", "routes.email_routes", "router"),

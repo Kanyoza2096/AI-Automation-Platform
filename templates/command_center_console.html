@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><title>KDO · Command Center</title>
+<style>
+:root{color-scheme:dark;--bg:#090d16;--panel:#101725;--panel2:#151f30;--line:#263449;--text:#edf3fc;--muted:#8fa1b9;--blue:#8ab5ff;--green:#62d9ae;--amber:#f4c46c;--red:#ff8585;--radius:16px;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 22% -10%,#182a48 0,transparent 42%),var(--bg);color:var(--text);min-height:100vh}
+button,input,textarea,select{font:inherit}button{cursor:pointer}.app{max-width:1680px;margin:auto;padding:18px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;border:1px solid var(--line);background:#0e1522dd;backdrop-filter:blur(16px);border-radius:18px;padding:13px 17px}
+.brand{display:flex;align-items:center;gap:12px}.logo{width:42px;height:42px;display:grid;place-items:center;border-radius:13px;background:linear-gradient(135deg,#5a8fff,#74e0c0);color:#07111d;font-weight:900;letter-spacing:-2px}.eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.14em;color:var(--muted)}h1{font-size:18px;margin:3px 0 0}h2{font-size:14px;margin:0}h3{font-size:12px;margin:0}
+.top-right{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.status{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:99px;padding:7px 11px;color:var(--muted);font-size:12px}.dot{width:7px;height:7px;border-radius:50%;background:var(--amber)}.dot.ok{background:var(--green)}.dot.bad{background:var(--red)}
+.layout{display:grid;grid-template-columns:270px minmax(0,1fr) 300px;gap:13px;margin-top:13px;min-height:calc(100vh - 110px)}
+.panel{border:1px solid var(--line);border-radius:var(--radius);background:linear-gradient(180deg,#111a29f2,#0d1420f2);min-width:0;overflow:hidden;display:flex;flex-direction:column}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px 15px;border-bottom:1px solid var(--line)}.panel-body{padding:13px;min-width:0}
+.muted{color:var(--muted)}.small{font-size:12px;line-height:1.55}.tiny{font-size:11px}
+.btn{border:1px solid var(--line);background:#172337;color:var(--text);padding:8px 11px;border-radius:10px;font-size:12px;font-weight:650}.btn:hover{border-color:#5877a3}.btn.primary{background:var(--blue);color:#08111f;border-color:var(--blue)}.btn.danger{border-color:#75404a;color:#ffb3b3;background:#301b24}.btn:disabled{opacity:.42;cursor:not-allowed}
+.input,.area,.select{width:100%;border:1px solid #2c3e56;background:#0a111d;color:var(--text);border-radius:10px;padding:9px 10px;outline:none}.input:focus,.area:focus,.select:focus{border-color:var(--blue)}.area{resize:vertical;min-height:64px}
+.notice{border:1px solid #705b35;background:#211d15;color:#e9d7ad;border-radius:12px;padding:10px 12px;font-size:12px;line-height:1.5;margin-top:12px}.notice.error{border-color:#75404a;background:#281820;color:#ffc0c0}.notice.ok{border-color:#2b6858;background:#10251f;color:#a6f0d5}.hidden{display:none!important}
+.mission-list{display:flex;flex-direction:column;gap:7px;overflow:auto;max-height:calc(100vh - 250px)}.mission{display:block;width:100%;text-align:left;padding:10px;border:1px solid transparent;background:transparent;color:var(--text);border-radius:11px}.mission:hover,.mission.selected{background:#18263a;border-color:#2d4668}
+.mission-id{font-size:12px;font-weight:700;overflow-wrap:anywhere}.mission-meta{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:7px}
+.pill{font-size:10px;text-transform:uppercase;letter-spacing:.05em;border:1px solid var(--line);border-radius:99px;padding:3px 7px;color:var(--muted);white-space:nowrap}.pill.live{color:var(--green);border-color:#2b6858}.pill.wait{color:var(--amber);border-color:#725c36}.pill.bad{color:var(--red);border-color:#75404a}.pill.info{color:var(--blue);border-color:#315987}
+.center{min-height:640px}.banner{padding:14px 16px;border-bottom:1px solid var(--line)}.banner h2{font-size:16px;line-height:1.4;overflow-wrap:anywhere}.banner-meta{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
+.work{padding:14px 16px;display:flex;flex-direction:column;gap:16px;overflow:auto;max-height:calc(100vh - 250px)}
+.section{border:1px solid var(--line);border-radius:13px;background:#0d1522;overflow:hidden}.section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 13px;border-bottom:1px solid var(--line);background:#101a29}.section-body{padding:12px 13px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.stat{background:#0a111d;border:1px solid #1d2c40;border-radius:10px;padding:9px 10px;min-width:0}.stat-label{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:5px}.stat-value{font-size:14px;font-weight:700;overflow-wrap:anywhere}.stat-value.muted{font-weight:500;font-size:12px}
+.card{border:1px solid var(--line);border-radius:11px;padding:10px 11px;background:#101a29;min-width:0}.card+.card{margin-top:8px}.card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.card-title{font-size:12px;font-weight:700;overflow-wrap:anywhere}.card-text{font-size:12px;line-height:1.55;color:#c3d1e3;margin-top:7px;overflow-wrap:anywhere;white-space:pre-wrap}
+.bar{height:6px;border-radius:99px;background:#1b2940;overflow:hidden;margin-top:8px}.bar>span{display:block;height:100%;background:linear-gradient(90deg,#5a8fff,#74e0c0)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:9px}.actions .btn{flex:0 0 auto}
+.list{display:flex;flex-direction:column;gap:7px}.kv{display:flex;justify-content:space-between;gap:10px;font-size:12px;padding:4px 0;border-bottom:1px dashed #1d2c40}.kv:last-child{border-bottom:0}.kv span:first-child{color:var(--muted)}
+.chip{display:inline-block;font-size:10px;border:1px solid var(--line);border-radius:8px;padding:2px 6px;margin:2px 3px 0 0;color:#b9c8dc;overflow-wrap:anywhere}
+.timeline{display:flex;flex-direction:column;gap:6px}.event{display:grid;grid-template-columns:120px minmax(0,1fr);gap:9px;padding:7px 8px;border:1px solid #1b2940;border-radius:9px;background:#0a111d}.event-time{font-size:10px;color:var(--muted);overflow-wrap:anywhere}.event-main{min-width:0}.event-type{font-size:11px;font-weight:700;overflow-wrap:anywhere}.event-note{font-size:11px;color:#b9c8dc;margin-top:3px;overflow-wrap:anywhere;white-space:pre-wrap}
+.empty{padding:22px 12px;text-align:center;color:var(--muted);font-size:12px;line-height:1.6}
+.authority{border:1px solid #2b4a6b;background:#0d1b2b;border-radius:11px;padding:10px 11px;font-size:11px;line-height:1.55;color:#b9d2ef}
+.divider{height:1px;background:var(--line);margin:10px 0}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:1200px){.layout{grid-template-columns:230px minmax(0,1fr)}.right{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:0}.right .panel-head{grid-column:1/-1}.right .panel-body+.panel-body{border-left:1px solid var(--line)}}
+@media(max-width:780px){.app{padding:9px}.layout{grid-template-columns:1fr;min-height:0}.left{order:2}.center{order:1}.right{order:3;display:block}.right .panel-body+.panel-body{border-left:0;border-top:1px solid var(--line)}.mission-list{max-height:40vh}.work{max-height:none}.grid2,.grid3{grid-template-columns:1fr}.event{grid-template-columns:1fr}.top-right{width:100%}}
+</style></head>
+<body><main class="app">
+<header class="topbar">
+  <div class="brand"><div class="logo">K</div><div><div class="eyebrow">KDO · Command Center</div><h1>Operational Mission Control</h1></div></div>
+  <div class="top-right">
+    <span class="status" id="connection"><span class="dot" id="connectionDot"></span><span id="connectionText">Not connected</span></span>
+    <button class="btn" id="connect" type="button">Connect API</button>
+    <button class="btn" id="refresh" type="button">Refresh</button>
+    <button class="btn" id="autoToggle" type="button" aria-pressed="true">Auto-refresh: on</button>
+    <a class="btn" href="/engineering/console" style="text-decoration:none">Engineering Console</a>
+  </div>
+</header>
+<div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
+<section class="layout">
+  <aside class="panel left">
+    <div class="panel-head"><h2>Missions</h2><button class="btn" id="loadMissions" type="button">Load</button></div>
+    <div class="panel-body">
+      <label class="sr" for="missionFilter">Filter missions</label>
+      <input class="input" id="missionFilter" placeholder="Filter by id, status, phase" autocomplete="off">
+      <div class="mission-list" id="missions" style="margin-top:10px"><div class="empty">Connect an authorised credential to load workspace missions.</div></div>
+    </div>
+    <div class="tiny muted" id="missionCount" style="padding:9px 13px;border-top:1px solid var(--line)">No missions loaded · connected data only</div>
+  </aside>
+
+  <section class="panel center">
+    <div class="banner">
+      <div class="eyebrow" id="missionEyebrow">Mission work surface</div>
+      <h2 id="missionTitle">Select a mission</h2>
+      <div class="banner-meta">
+        <span class="pill" id="missionStatus">No mission selected</span>
+        <span class="pill" id="missionPhase">Phase —</span>
+        <span class="pill" id="missionVersion">Version —</span>
+        <span class="pill" id="missionHealth">Health —</span>
+        <span class="pill" id="missionBlockers">Blockers —</span>
+      </div>
+    </div>
+    <div class="work" id="work">
+      <div class="empty" id="workEmpty">Mission objective, live progress, agent collaboration, blockers, budget, evidence, verification and OODA outcome appear here. Nothing is shown until a mission is selected and its authoritative state loads.</div>
+      <div id="workBody" class="hidden"></div>
+    </div>
+  </section>
+
+  <aside class="panel right">
+    <div class="panel-head"><h2>Agents &amp; authority</h2><span class="pill" id="engineCount">0 engines</span></div>
+    <div class="panel-body">
+      <div id="engines" class="list"><div class="empty">No engine data loaded.</div></div>
+    </div>
+    <div class="panel-body" style="border-top:1px solid var(--line)">
+      <div class="authority">
+        Read-only mission truth. Every action below calls an authorised Director endpoint and is re-checked server-side; the interface cannot grant execution, publishing or verification authority. Approval of a mission task is not publication authorisation.
+      </div>
+      <div class="divider"></div>
+      <div class="tiny muted" id="readOnlyNote">No live data source connected.</div>
+    </div>
+  </aside>
+</section>
+</main>
+<script>
+(()=>{'use strict';
+const $=id=>document.getElementById(id);
+const AUTH_KEY='KDO_COMMAND_CENTER_AUTH_HEADERS';
+const AUTO_MS=5000;
+/* Every URL below is an existing, authorised Director mission endpoint. The
+   route-contract test asserts each template resolves to a registered Director
+   route, so the surface cannot drift onto an invented backend path. */
+const ENDPOINTS={
+  missions:'/director/missions',
+  missionControl:'/director/missions/{mission_id}/control',
+  missionTimeline:'/director/missions/{mission_id}/orchestration/timeline',
+  missionCost:'/director/missions/{mission_id}/orchestration/cost',
+  askEngine:'/director/missions/{mission_id}/orchestration/messages',
+  answerQuestion:'/director/missions/{mission_id}/orchestration/messages/{message_id}/answer',
+  reconcileQuestion:'/director/missions/{mission_id}/orchestration/messages/{message_id}/reconcile',
+  resolveDisagreement:'/director/missions/{mission_id}/orchestration/disagreements/{disagreement_id}/resolve',
+  approveTask:'/director/tasks/{task_id}/approve',
+  rejectTask:'/director/tasks/{task_id}/reject'
+};
+function url(name,params){
+  let p=ENDPOINTS[name];
+  if(!p)throw new Error('Unknown endpoint '+name);
+  for(const k of Object.keys(params||{}))p=p.split('{'+k+'}').join(encodeURIComponent(params[k]));
+  return p;
+}
+const state={missions:[],selectedId:null,control:null,timeline:[],cost:null,loading:false,auto:true,timer:null,connected:false};
+
+function authHeaders(){
+  const raw=window[AUTH_KEY];
+  const base=(raw&&typeof raw==='object')?raw:{};
+  return {...base,'Accept':'application/json'};
+}
+function hasAuth(){const h=authHeaders();return Object.keys(h).some(k=>k!=='Accept');}
+function uid(prefix){const r=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():(''+Date.now()+Math.random().toString(16).slice(2));return (prefix||'cc')+'-'+r;}
+function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined&&text!==null)n.textContent=String(text);return n;}
+function clear(node){while(node.firstChild)node.removeChild(node.firstChild);}
+function notice(msg,kind){const n=$('notice');n.textContent=msg;n.className='notice'+(kind?' '+kind:'');n.classList.remove('hidden');}
+function clearNotice(){$('notice').classList.add('hidden');}
+function setConnection(ok,text){state.connected=ok;const d=$('connectionDot');d.className='dot'+(ok?' ok':'');$('connectionText').textContent=text;}
+function fmtTime(v){if(!v)return '—';const d=new Date(v);if(isNaN(d.getTime()))return String(v);return d.toLocaleString();}
+function statusClass(s){s=String(s||'').toLowerCase();if(['verified','completed','complete','approved','succeeded','healthy','live','in_sync'].includes(s))return 'live';if(['failed','blocked','rejected','cancelled','ineffective','error','outcome_unknown','unhealthy'].includes(s))return 'bad';if(['executing','running','started','assigned','queued','collaboration','approval_required','awaiting_approval','awaiting_review','pending'].includes(s))return 'wait';return 'info';}
+function pill(text,cls){return el('span','pill'+(cls?' '+cls:''),text);}
+function num(v,d){v=Number(v);return Number.isFinite(v)?v:(d===undefined?0:d);}
+
+async function api(path,opts){
+  opts=opts||{};
+  const headers=authHeaders();
+  if(opts.body!==undefined)headers['Content-Type']='application/json';
+  let r;
+  try{
+    r=await fetch(path,{method:opts.method||'GET',credentials:'same-origin',headers,body:opts.body!==undefined?JSON.stringify(opts.body):undefined});
+  }catch(e){const err=new Error('Network request to the Director API failed.');err.network=true;throw err;}
+  const text=await r.text();
+  let data=null;
+  if(text){try{data=JSON.parse(text);}catch(_){data={detail:text};}}
+  if(!r.ok){
+    let detail=(data&&(data.detail||data.message||data.error))||('HTTP '+r.status);
+    if(detail&&typeof detail==='object')detail=detail.message||JSON.stringify(detail);
+    const err=new Error(String(detail));err.status=r.status;err.data=data;throw err;
+  }
+  return data;
+}
+function explain(err){
+  if(err&&err.network)return 'The Director API could not be reached from this page.';
+  const s=err&&err.status;
+  if(s===401)return 'Authentication required. Use Connect API to supply an authorised operator credential.';
+  if(s===403)return 'A verified human workspace operator is required for this workspace. The credential connected is not sufficient.';
+  if(s===404)return 'The requested mission is not visible in this workspace.';
+  if(s===409)return 'The Director rejected this because the mission state changed. Refresh and review the current state.';
+  if(s===422)return 'The Director rejected the request as invalid. '+(err&&err.message?err.message:'');
+  if(s===503)return 'This Director surface is temporarily unavailable. No state was fabricated.';
+  return (err&&err.message)?err.message:'The request failed.';
+}
+
+/* ── Mission list ─────────────────────────────────────────────── */
+function renderMissions(){
+  const root=$('missions');clear(root);
+  const filter=($('missionFilter').value||'').trim().toLowerCase();
+  const rows=state.missions.filter(m=>{
+    if(!filter)return true;
+    return [m.mission_id,m.status,m.phase].some(v=>String(v||'').toLowerCase().includes(filter));
+  });
+  if(!state.missions.length){
+    root.append(el('div','empty',hasAuth()?'No durable missions were returned for this workspace.':'Connect an authorised credential to load workspace missions.'));
+  }else if(!rows.length){
+    root.append(el('div','empty','No mission matches the current filter.'));
+  }else{
+    for(const m of rows){
+      const b=el('button','mission'+(m.mission_id===state.selectedId?' selected':''));
+      b.type='button';
+      b.setAttribute('aria-pressed',m.mission_id===state.selectedId?'true':'false');
+      b.append(el('div','mission-id',m.mission_id));
+      const meta=el('div','mission-meta');
+      meta.append(pill(m.status||'unknown',statusClass(m.status)));
+      meta.append(el('span','tiny muted',(m.phase||'—')+' · v'+(m.version==null?'—':m.version)));
+      b.append(meta);
+      b.append(el('div','tiny muted','Tasks: '+((m.task_ids&&m.task_ids.length)||0)+' · Updated '+fmtTime(m.updated_at)));
+      b.addEventListener('click',()=>selectMission(m.mission_id));
+      root.append(b);
+    }
+  }
+  $('missionCount').textContent=state.missions.length?((rows.length)+' of '+state.missions.length+' missions · connected data only'):'No missions loaded · connected data only';
+}
+
+async function loadMissions(){
+  if(!hasAuth()){setConnection(false,'Not connected');renderMissions();return;}
+  try{
+    const data=await api(url('missions')+'?limit=50');
+    state.missions=Array.isArray(data&&data.missions)?data.missions:[];
+    setConnection(true,'Connected · '+(data&&data.workspace_id?('workspace '+data.workspace_id):'workspace'));
+    $('readOnlyNote').textContent='Mission index loaded from the Director. All actions remain server-authorised.';
+    if(state.selectedId&&!state.missions.some(m=>m.mission_id===state.selectedId))state.selectedId=null;
+    renderMissions();
+    if(!state.selectedId&&state.missions.length)await selectMission(state.missions[0].mission_id);
+    else if(state.selectedId)await loadSelected();
+    clearNotice();
+  }catch(err){
+    state.missions=[];
+    renderMissions();
+    setConnection(false,'Connection failed');
+    notice(explain(err),'error');
+  }
+}
+
+/* ── Selection and polling ────────────────────────────────────── */
+async function selectMission(id){
+  state.selectedId=id;state.control=null;state.timeline=[];state.cost=null;
+  renderMissions();
+  await loadSelected();
+}
+async function loadSelected(){
+  if(!state.selectedId||!hasAuth())return;
+  if(state.loading)return;
+  state.loading=true;
+  const [controlRes,timelineRes,costRes]=await Promise.allSettled([
+    api(url('missionControl',{mission_id:state.selectedId})+'?limit=100'),
+    api(url('missionTimeline',{mission_id:state.selectedId})+'?limit=100'),
+    api(url('missionCost',{mission_id:state.selectedId}))
+  ]);
+  if(controlRes.status==='fulfilled'){state.control=controlRes.value;}
+  else{state.control=null;notice(explain(controlRes.reason),'error');}
+  state.timeline=(timelineRes.status==='fulfilled'&&Array.isArray(timelineRes.value&&timelineRes.value.events))?timelineRes.value.events:[];
+  state.cost=(costRes.status==='fulfilled')?costRes.value:null;
+  renderMission();
+  state.loading=false;
+}
+async function refresh(){await loadMissions();}
+function scheduleAuto(){
+  if(state.timer){clearInterval(state.timer);state.timer=null;}
+  if(state.auto&&hasAuth()){state.timer=setInterval(()=>{if(!document.hidden)loadSelected();},AUTO_MS);}
+}
+
+/* ── Mission work surface ─────────────────────────────────────── */
+function renderMission(){
+  const c=state.control;
+  if(!c){
+    $('workEmpty').classList.remove('hidden');
+    $('workBody').classList.add('hidden');
+    $('missionTitle').textContent='Select a mission';
+    return;
+  }
+  $('workEmpty').classList.add('hidden');
+  $('workBody').classList.remove('hidden');
+  const obj=c.objective||{};
+  $('missionEyebrow').textContent='Mission '+c.mission_id+(c.workspace_id?(' · workspace '+c.workspace_id):'');
+  $('missionTitle').textContent=obj.summary||obj.description||('Mission '+c.mission_id);
+  $('missionStatus').textContent=c.mission_status||'unknown';
+  $('missionStatus').className='pill '+statusClass(c.mission_status);
+  $('missionPhase').textContent='Phase '+(c.mission_phase||'—');
+  $('missionVersion').textContent='Version '+(c.mission_version==null?'—':c.mission_version);
+  const health=c.health||{};
+  $('missionHealth').textContent='Health '+(health.classification||'UNESTABLISHED');
+  $('missionHealth').className='pill '+statusClass(health.classification);
+  const blockerCount=blockerItems(c).length;
+  $('missionBlockers').textContent=blockerCount?blockerCount+' blocker'+(blockerCount===1?'':'s'):'No blockers';
+  $('missionBlockers').className='pill '+(blockerCount?'bad':'live');
+
+  const body=$('workBody');clear(body);
+  body.append(sectionObjective(c));
+  body.append(sectionLifecycle(c));
+  body.append(sectionTasks(c));
+  body.append(sectionCollaboration(c));
+  body.append(sectionBlockers(c));
+  body.append(sectionBudget(c));
+  body.append(sectionEvidence(c));
+  body.append(sectionOoda(c));
+  body.append(sectionTimeline());
+  renderEngines(c);
+}
+
+function section(title,countLabel){
+  const s=el('section','section');
+  const h=el('div','section-head');
+  h.append(el('h2',null,title));
+  if(countLabel!==undefined&&countLabel!==null)h.append(el('span','pill',countLabel));
+  const b=el('div','section-body');
+  s.append(h,b);s._body=b;return s;
+}
+function stat(label,value,muted){
+  const d=el('div','stat');
+  d.append(el('div','stat-label',label));
+  d.append(el('div','stat-value'+(muted?' muted':''),value));
+  return d;
+}
+
+function sectionObjective(c){
+  const obj=c.objective||{};
+  const s=section('Mission request & objective',obj.status||'unavailable');
+  const body=s._body;
+  if(obj.status==='available'){
+    if(obj.description)body.append(el('p','card-text',obj.description));
+    else if(obj.summary)body.append(el('p','card-text',obj.summary));
+    const meta=el('div','grid2');
+    meta.append(stat('Plan',obj.plan_id||'—'));
+    meta.append(stat('Plan type',obj.plan_type||'strategic'));
+    body.append(meta);
+    if(Array.isArray(obj.success_criteria)&&obj.success_criteria.length){
+      body.append(el('h3','tiny muted','Success criteria'));
+      const ul=el('ul','small');ul.style.margin='6px 0 0';ul.style.paddingLeft='18px';
+      for(const item of obj.success_criteria.slice(0,12))ul.append(el('li',null,item));
+      body.append(ul);
+    }
+    if(Array.isArray(obj.constraints)&&obj.constraints.length){
+      body.append(el('h3','tiny muted','Constraints'));
+      const wrap=el('div');
+      for(const item of obj.constraints.slice(0,12))wrap.append(el('span','chip',item));
+      body.append(wrap);
+    }
+  }else{
+    body.append(el('div','empty','The persisted plan behind this mission is unavailable. Reason: '+(obj.reason||'not recorded')+'. No objective text is inferred.'));
+  }
+  const adm=c.admission||{};
+  body.append(el('div','divider'));
+  body.append(el('div','small muted','Admission: '+(adm.admission_type||'unclassified')+' · decision '+(adm.decision||'unknown')+(adm.requires_human_approval?' · human approval required':' · no human approval required')));
+  if(adm.recommendation_is_not_admission)body.append(el('div','tiny muted','A recommendation is not admission.'));
+  return s;
+}
+
+function stagePill(stage){
+  const p=el('div','stat');
+  p.append(el('div','stat-label',stage.label));
+  const v=el('div','stat-value '+(stage.value==='unavailable'?'muted':''),stage.value);
+  p.append(v);
+  if(stage.note)p.append(el('div','tiny muted',stage.note));
+  return p;
+}
+function sectionLifecycle(c){
+  const lc=c.execution_lifecycle||{};
+  const stages=lc.stages||{};
+  const s=section('Execution lifecycle','read-only');
+  const body=s._body;
+  const grid=el('div','grid3');
+  const order=[['request','Request'],['admission','Admission'],['authorization','Authorization'],['execution','Execution'],['evidence','Evidence']];
+  for(const [key,label] of order){
+    const st=stages[key]||{status:'unavailable'};
+    const value=st.status||'unavailable';
+    const note=[st.approved===false?'not approved':null,st.verified===true?'verified':null,st.verified===false?'not verified':null].filter(Boolean).join(' · ');
+    grid.append(stagePill({label:label,value:value,note:note}));
+  }
+  body.append(grid);
+  body.append(el('div','tiny muted','Missing stages are reported as unavailable. Progress is never inferred from a later stage.'));
+  return s;
+}
+
+function progressBar(percent){
+  const wrap=el('div','bar');
+  const fill=el('span');fill.style.width=Math.max(0,Math.min(100,num(percent)))+'%';
+  wrap.append(fill);return wrap;
+}
+function sectionTasks(c){
+  const graph=c.task_graph||{};
+  const nodes=Array.isArray(graph.nodes)?graph.nodes:[];
+  const s=section('Task graph & live progress',nodes.length+' tasks');
+  const body=s._body;
+  if(!nodes.length){body.append(el('div','empty','No task nodes are recorded for this mission.'));return s;}
+  if(graph.truncated)body.append(el('div','tiny muted','The task graph is truncated to the first '+nodes.length+' of '+(graph.total_node_count||nodes.length)+' tasks.'));
+  const statuses=c.task_status||{};
+  for(const node of nodes){
+    const card=el('div','card');
+    const top=el('div','card-top');
+    const left=el('div');
+    left.append(el('div','card-title',node.description||node.task_id));
+    left.append(el('div','tiny muted','Task '+node.task_id+(node.capability?(' · capability '+node.capability):'')+(node.engine_id?(' · engine '+node.engine_id):'')));
+    top.append(left);
+    const st=node.status||statuses[node.task_id]||'unknown';
+    top.append(pill(st,statusClass(st)));
+    card.append(top);
+    const prog=node.progress||{};
+    card.append(progressBar(prog.percent));
+    card.append(el('div','tiny muted','Progress '+Math.round(num(prog.percent))+'% · '+(node.agent_count||0)+' agents · '+(node.contribution_count||0)+' contributions'));
+    if(Array.isArray(node.success_criteria)&&node.success_criteria.length){
+      const d=el('details','criteria');d.style.marginTop='7px';
+      d.append(el('summary','tiny muted','Acceptance criteria ('+node.success_criteria.length+')'));
+      const ul=el('ul','small');ul.style.paddingLeft='18px';
+      for(const item of node.success_criteria.slice(0,12))ul.append(el('li',null,item));
+      d.append(ul);card.append(d);
+    }
+    const lower=String(st).toLowerCase();
+    if(lower==='approval_required'||lower==='awaiting_approval'){
+      const actions=el('div','actions');
+      const approve=el('button','btn primary','Approve task');approve.type='button';
+      approve.addEventListener('click',()=>approveTask(node.task_id));
+      const reject=el('button','btn danger','Reject task');reject.type='button';
+      reject.addEventListener('click',()=>rejectTask(node.task_id));
+      actions.append(approve,reject);card.append(actions);
+      card.append(el('div','tiny muted','Approving a mission task is not publication authorisation. Publishing remains a separate governed action.'));
+    }
+    body.append(card);
+  }
+  return s;
+}
+
+function questionText(c,messageId){
+  for(const e of state.timeline){
+    const p=e.payload||{};
+    if((e.message_id===messageId||p.message_id===messageId)&&String(e.event_type||'').includes('question.asked')){
+      return p.question||'';
+    }
+  }
+  return '';
+}
+function sectionCollaboration(c){
+  const collab=c.collaboration||{};
+  const q=collab.questions||{};
+  const d=collab.disagreements||{};
+  const ch=collab.challenges||{};
+  const pending=c.pending_questions||{};
+  const pendingIds=Object.keys(pending);
+  const s=section('Agent collaboration & claims',(q.pending_count||0)+' open questions');
+  const body=s._body;
+
+  body.append(el('h3','tiny muted','Pending engine questions'));
+  if(!pendingIds.length){
+    body.append(el('div','small muted','No engine question is waiting for an answer.'));
+  }else{
+    for(const id of pendingIds){
+      const item=pending[id]||{};
+      const card=el('div','card');
+      const top=el('div','card-top');
+      top.append(el('div','card-title',(item.from_engine||'engine')+' → '+(item.to_engine||'engine')));
+      top.append(pill('round '+num(item.round,1),'info'));
+      card.append(top);
+      card.append(el('div','tiny muted','Task '+(item.task_id||'—')+' · capability '+(item.recipient_capability||'—')));
+      const qtext=questionText(c,id);
+      card.append(el('div','card-text',qtext||'Question text is not present in the loaded timeline window.'));
+      const actions=el('div','actions');
+      const answer=el('button','btn primary','Request engine answer');answer.type='button';
+      answer.addEventListener('click',()=>answerQuestion(id));
+      const reconcile=el('button','btn','Reconcile without dispatch');reconcile.type='button';
+      reconcile.addEventListener('click',()=>reconcileQuestion(id));
+      actions.append(answer,reconcile);card.append(actions);
+      body.append(card);
+    }
+  }
+
+  body.append(el('div','divider'));
+  body.append(el('h3','tiny muted','Open disagreements'));
+  const openIds=Array.isArray(d.open_ids)?d.open_ids:[];
+  const recent=Array.isArray(d.recent)?d.recent:[];
+  const openViews=recent.filter(x=>openIds.includes(x.disagreement_id));
+  if(!openIds.length){
+    body.append(el('div','small muted','No unresolved disagreement. Agreement classification: '+((collab.agreement&&collab.agreement.classification)||'unestablished')+'.'));
+  }else{
+    for(const dis of (openViews.length?openViews:openIds.map(id=>({disagreement_id:id})))){
+      const card=el('div','card');
+      const top=el('div','card-top');
+      top.append(el('div','card-title',dis.summary||('Disagreement '+dis.disagreement_id)));
+      top.append(pill('open','bad'));
+      card.append(top);
+      if(dis.task_id)card.append(el('div','tiny muted','Task '+dis.task_id));
+      const positions=dis.positions||{};
+      for(const engine of Object.keys(positions)){
+        const p=positions[engine]||{};
+        card.append(el('div','card-text',engine+': '+(p.position||'—')));
+      }
+      const actions=el('div','actions');
+      const resolve=el('button','btn primary','Resolve disagreement');resolve.type='button';
+      resolve.addEventListener('click',()=>resolveDisagreement(dis.disagreement_id));
+      actions.append(resolve);card.append(actions);
+      body.append(card);
+    }
+  }
+
+  body.append(el('div','divider'));
+  const exchange=collab.evidence_exchange||{};
+  const grid=el('div','grid3');
+  grid.append(stat('Challenges',(ch.count||0)+' ('+(ch.open_count||0)+' open)'));
+  grid.append(stat('Evidence refs',(exchange.total_refs||0)+' across '+(exchange.task_count||0)+' tasks'));
+  grid.append(stat('Agreement',(collab.agreement&&collab.agreement.classification)||'unestablished'));
+  body.append(grid);
+
+  body.append(consultForm(c));
+  return s;
+}
+
+function consultForm(c){
+  const wrap=el('div');wrap.style.marginTop='12px';
+  const details=el('details');
+  details.append(el('summary','tiny muted','Consult a peer engine (records an engine-to-engine question)'));
+  const form=el('div');form.style.marginTop='9px';
+  const graph=c.task_graph||{};const nodes=Array.isArray(graph.nodes)?graph.nodes:[];
+  if(!nodes.length){form.append(el('div','small muted','No task is assigned, so no engine can be consulted.'));details.append(form);wrap.append(details);return wrap;}
+  const taskSel=el('select','select');
+  for(const n of nodes){const o=el('option',null,(n.task_id||'')+' · '+(n.engine_id||'unassigned'));o.value=n.task_id;taskSel.append(o);}
+  const engineSel=el('select','select');
+  const engines=((c.consultations||{}).engines)||[];
+  for(const e of engines){const o=el('option',null,e.engine_id);o.value=e.engine_id;engineSel.append(o);}
+  if(!engines.length){const o=el('option',null,'No engine roster available');o.value='';engineSel.append(o);}
+  const cap=el('input','input');cap.placeholder='Recipient capability';
+  const q=el('textarea','area');q.placeholder='Question for the peer engine';
+  const round=el('input','input');round.type='number';round.min='1';round.max='3';round.value='1';
+  form.append(el('label','tiny muted','Task'),taskSel,el('label','tiny muted','Recipient engine'),engineSel,el('label','tiny muted','Recipient capability'),cap,el('label','tiny muted','Question'),q,el('label','tiny muted','Reasoning round (1-3)'),round);
+  const actions=el('div','actions');
+  const send=el('button','btn primary','Record question');send.type='button';
+  send.addEventListener('click',()=>consultEngine({taskId:taskSel.value,engineId:engineSel.value,capability:cap.value.trim(),question:q.value.trim(),round:num(round.value,1)}));
+  actions.append(send);form.append(actions);
+  details.append(form);wrap.append(details);return wrap;
+}
+
+function blockerItems(c){
+  const out=[];
+  const health=c.health||{};
+  for(const code of (health.reason_codes||[]))out.push({source:'health',text:code});
+  const recovery=c.recovery||{};
+  for(const code of ((recovery.partial_result&&recovery.partial_result.reason_codes)||[]))out.push({source:'recovery',text:code});
+  const collab=c.collaboration||{};
+  const d=collab.disagreements||{};
+  for(const id of (d.open_ids||[]))out.push({source:'disagreement',text:id});
+  const q=collab.questions||{};
+  if(q.pending_count)out.push({source:'question',text:q.pending_count+' unanswered engine question(s)'});
+  return out;
+}
+function sectionBlockers(c){
+  const items=blockerItems(c);
+  const s=section('Blockers & health',items.length?items.length+' open':'clear');
+  const body=s._body;
+  const health=c.health||{};
+  const grid=el('div','grid2');
+  grid.append(stat('Health classification',health.classification||'UNESTABLISHED'));
+  grid.append(stat('Recovery authority',(c.recovery&&c.recovery.authority)||'none'));
+  body.append(grid);
+  if(!items.length){
+    body.append(el('div','small muted','No blocker reason code is reported. This does not itself authorise publication or execution.'));
+  }else{
+    for(const item of items){
+      const card=el('div','card');
+      card.append(el('div','card-title',item.text));
+      card.append(el('div','tiny muted','Source: '+item.source));
+      body.append(card);
+    }
+  }
+  body.append(el('div','tiny muted','Automatic retry permitted: '+((c.automatic_retry_permitted||health.automatic_retry_permitted)?'yes':'no')+'. Uncertain missions are never auto-retried.'));
+  return s;
+}
+
+function sectionBudget(c){
+  const b=c.budget||{};
+  const cost=state.cost||{};
+  const s=section('Budget & cost','read-only');
+  const body=s._body;
+  const grid=el('div','grid3');
+  grid.append(stat('Tokens used',num(b.tokens_used)));
+  grid.append(stat('Token budget',b.max_tokens==null?'unbounded':num(b.max_tokens)));
+  grid.append(stat('Provider calls',num(b.provider_calls)));
+  body.append(grid);
+  const grid2=el('div','grid2');grid2.style.marginTop='9px';
+  grid2.append(stat('Reasoning rounds',num(b.rounds_used)+' / '+(b.max_rounds==null?'—':num(b.max_rounds))));
+  grid2.append(stat('Estimated cost',cost.estimated_cost_usd!=null?('$'+num(cost.estimated_cost_usd).toFixed(4)):'unavailable'));
+  body.append(grid2);
+  if(cost&&cost.over_budget===true)body.append(el('div','notice error','The cost projection reports this mission is over its configured budget.'));
+  body.append(el('div','tiny muted','Budget figures are read from persisted mission state. A missing cost projection is shown as unavailable, not zero.'));
+  return s;
+}
+
+function sectionEvidence(c){
+  const refs=Array.isArray(c.evidence_refs)?c.evidence_refs:[];
+  const pub=c.publication||{};
+  const health=c.health||{};
+  const s=section('Evidence, verification & publication',refs.length+' evidence refs');
+  const body=s._body;
+  const grid=el('div','grid3');
+  grid.append(stat('Evidence references',refs.length));
+  grid.append(stat('Health',health.classification||'UNESTABLISHED'));
+  grid.append(stat('Publication',pub.classification||pub.status||pub.state||'not recorded'));
+  body.append(grid);
+  const tasks=(c.task_graph&&c.task_graph.nodes)||[];
+  const verified=tasks.filter(t=>['verified','completed','complete'].includes(String(t.status||'').toLowerCase())).length;
+  body.append(el('div','small muted','Tasks reported complete or verified: '+verified+' of '+tasks.length+'. A completed task is not independent verification; WP-04 requires canonical evidence plus an independent signed verifier.'));
+  const verification=pub.canonical_tasks_verified?'canonical tasks verified':(pub.verification_status||'not_verified');
+  body.append(el('div','tiny muted','Verification: '+verification+' · receipts '+num(pub.receipt_count)+' · provider outcome '+(pub.provider_outcome_uncertain?'uncertain':'reported')));
+  if(pub.inconsistent)body.append(el('div','notice error','The recorded publication receipt disagrees with the live durable outbox. Neither is treated as proof here.'));
+  if(pub.classification==='receipt_recorded_outbox_missing')body.append(el('div','notice','A terminal receipt was recorded but the durable outbox row is missing. This is not proof of a publication outcome.'));
+  if(pub.provider_outcome_uncertain&&!pub.inconsistent)body.append(el('div','notice','The provider publication outcome is uncertain. It is reported as uncertain and never relabelled success.'));
+  if(Array.isArray(pub.receipts)&&pub.receipts.length){
+    body.append(el('h3','tiny muted','Publication receipts'));
+    for(const r of pub.receipts.slice(0,8)){
+      body.append(el('div','card-text',(r.status||'unknown')+' · outbox '+(r.outbox_id||'—')));
+    }
+  }
+  return s;
+}
+
+function sectionOoda(c){
+  const rec=c.recommendation||{};
+  const s=section('OODA outcome & recommendation',rec.status||'unavailable');
+  const body=s._body;
+  if(rec.status==='available'&&Array.isArray(rec.items)&&rec.items.length){
+    for(const item of rec.items.slice(0,10)){
+      const card=el('div','card');
+      card.append(el('div','card-text',item.recommendation||'—'));
+      card.append(el('div','tiny muted',(item.engine_id||'engine')+(item.confidence!=null?(' · confidence '+item.confidence):'')+(item.recorded_at?(' · '+fmtTime(item.recorded_at)):'')));
+      body.append(card);
+    }
+    body.append(el('div','tiny muted','Recommendations are advisory. Transition to a strategic plan and mission admission is a separate governed action.'));
+  }else{
+    body.append(el('div','empty','No consolidated advisory recommendation is recorded for this mission.'));
+  }
+  const health=c.health||{};
+  if(health.reason_codes&&health.reason_codes.length){
+    body.append(el('h3','tiny muted','Observed reason codes'));
+    const wrap=el('div');for(const code of health.reason_codes)wrap.append(el('span','chip',code));body.append(wrap);
+  }
+  return s;
+}
+
+function eventSummary(e){
+  const p=e.payload||{};
+  const parts=[];
+  if(e.task_id)parts.push('task '+e.task_id);
+  if(e.status)parts.push('status '+e.status);
+  if(e.reason)parts.push(e.reason);
+  if(p.reason)parts.push(p.reason);
+  if(p.question)parts.push('question: '+String(p.question).slice(0,160));
+  if(p.resolution)parts.push('resolution '+p.resolution);
+  if(Array.isArray(p.reason_codes)&&p.reason_codes.length)parts.push('reason codes '+p.reason_codes.join(', '));
+  return parts.join(' · ');
+}
+function sectionTimeline(){
+  const s=section('Live mission timeline',state.timeline.length+' events');
+  const body=s._body;
+  if(!state.timeline.length){body.append(el('div','empty','No timeline events are available in this window.'));return s;}
+  const wrap=el('div','timeline');
+  const rows=state.timeline.slice(-60).reverse();
+  for(const e of rows){
+    const row=el('div','event');
+    row.append(el('div','event-time',fmtTime(e.created_at||e.occurred_at)));
+    const main=el('div','event-main');
+    main.append(el('div','event-type',e.event_type||'event'));
+    const note=eventSummary(e);
+    if(note)main.append(el('div','event-note',note));
+    row.append(main);wrap.append(row);
+  }
+  body.append(wrap);
+  return s;
+}
+
+function renderEngines(c){
+  const root=$('engines');clear(root);
+  const engines=((c.consultations||{}).engines)||[];
+  $('engineCount').textContent=engines.length+' engine'+(engines.length===1?'':'s');
+  if(!engines.length){root.append(el('div','empty','No engine is assigned to this mission yet.'));return;}
+  for(const e of engines){
+    const card=el('div','card');
+    const top=el('div','card-top');
+    top.append(el('div','card-title',e.engine_id||'engine'));
+    top.append(pill(e.status||'unknown',statusClass(e.status)));
+    card.append(top);
+    card.append(el('div','tiny muted',(e.task_count||0)+' tasks · '+(e.contribution_count||0)+' contributions · '+(e.agent_count||0)+' agents'));
+    if(e.pending_question_count)card.append(el('div','tiny muted',e.pending_question_count+' pending question(s)'));
+    if(e.open_challenge_count)card.append(el('div','tiny muted',e.open_challenge_count+' open challenge(s)'));
+    if(e.last_contribution_at)card.append(el('div','tiny muted','Last contribution '+fmtTime(e.last_contribution_at)));
+    root.append(card);
+  }
+}
+
+/* ── Actions (all server-authorised) ──────────────────────────── */
+async function runAction(path,body,successMessage){
+  if(!state.selectedId)return;
+  try{
+    await api(path,{method:'POST',body});
+    notice(successMessage,'ok');
+    await loadSelected();
+  }catch(err){
+    notice(explain(err),'error');
+  }
+}
+async function answerQuestion(messageId){
+  if(!state.selectedId)return;
+  if(!window.confirm('Ask the recipient engine to answer this question now? The Director dispatches the engine; the interface does not answer on its behalf.'))return;
+  const path=url('answerQuestion',{mission_id:state.selectedId,message_id:messageId});
+  await runAction(path,{answer_message_id:uid('cc-answer'),idempotency_prefix:uid('cc-answer-prefix'),correlation_id:uid('cc-corr')},'Engine answer requested. Refresh shows the authoritative result.');
+}
+async function reconcileQuestion(messageId){
+  if(!state.selectedId)return;
+  const resolution=window.prompt('Reconcile this question as "answered" or "abandoned". Type answered or abandoned:','answered');
+  if(resolution!=='answered'&&resolution!=='abandoned')return;
+  const reason=window.prompt('Reason for reconciling without dispatch (at least 8 characters):');
+  if(!reason||reason.trim().length<8)return;
+  const answer=resolution==='answered'?window.prompt('Answer text to record (optional):')||'':'';
+  const path=url('reconcileQuestion',{mission_id:state.selectedId,message_id:messageId});
+  await runAction(path,{resolution,answer,reason:reason.trim(),idempotency_key:uid('cc-reconcile'),correlation_id:uid('cc-corr')},'Question reconciled without dispatching an engine.');
+}
+async function resolveDisagreement(disagreementId){
+  if(!state.selectedId)return;
+  const resolution=window.prompt('Resolution to record for this disagreement:');
+  if(!resolution||!resolution.trim())return;
+  const path=url('resolveDisagreement',{mission_id:state.selectedId,disagreement_id:disagreementId});
+  await runAction(path,{resolution:resolution.trim(),idempotency_key:uid('cc-resolve'),correlation_id:uid('cc-corr')},'Disagreement resolved. This records operator provenance; it grants no execution authority.');
+}
+async function approveTask(taskId){
+  if(!window.confirm('Approve mission task '+taskId+'? The backend enforces operator authority and canonical state.'))return;
+  await runAction(url('approveTask',{task_id:taskId}),{actor:'operator'},'Task approval submitted. Refreshing authoritative state.');
+}
+async function rejectTask(taskId){
+  const reason=window.prompt('Reason for rejecting mission task '+taskId+':');
+  if(!reason||!reason.trim())return;
+  if(!window.confirm('Reject and cancel mission task '+taskId+'?'))return;
+  await runAction(url('rejectTask',{task_id:taskId}),{actor:'operator',reason:reason.trim()},'Task rejection submitted. Refreshing authoritative state.');
+}
+async function consultEngine(f){
+  if(!state.selectedId)return;
+  if(!f.taskId||!f.engineId||!f.capability||!f.question){notice('Task, recipient engine, capability and question are all required.','error');return;}
+  const path=url('askEngine',{mission_id:state.selectedId});
+  await runAction(path,{task_id:f.taskId,recipient_engine_id:f.engineId,question:f.question,recipient_capability:f.capability,context:'',recipient_inputs:{},message_id:uid('cc-q'),idempotency_key:uid('cc-q-key'),correlation_id:uid('cc-corr'),round_number:Math.max(1,Math.min(3,num(f.round,1)))},'Engine question recorded. It will appear in the collaboration panel.');
+}
+
+/* ── Wiring ───────────────────────────────────────────────────── */
+$('connect').addEventListener('click',()=>{
+  const token=window.prompt('Paste a short-lived Supabase access token (Bearer) for an authorised workspace operator. It is kept in memory only and never saved.');
+  if(!token||!token.trim())return;
+  const value=token.trim();
+  window[AUTH_KEY]=value.toLowerCase().startsWith('bearer ')?{Authorization:value}:{Authorization:'Bearer '+value};
+  notice('Credential set in memory. Loading missions…');
+  refresh();
+});
+$('refresh').addEventListener('click',refresh);
+$('loadMissions').addEventListener('click',refresh);
+$('missionFilter').addEventListener('input',renderMissions);
+$('autoToggle').addEventListener('click',()=>{
+  state.auto=!state.auto;
+  $('autoToggle').textContent='Auto-refresh: '+(state.auto?'on':'off');
+  $('autoToggle').setAttribute('aria-pressed',state.auto?'true':'false');
+  scheduleAuto();
+});
+window.addEventListener('beforeunload',()=>{if(state.timer)clearInterval(state.timer);});
+
+if(hasAuth()){refresh();}else{renderMissions();notice('Connect an authorised operator credential to load missions from the Director. No state is fabricated.');}
+scheduleAuto();
+})();
+</script></body></html>
