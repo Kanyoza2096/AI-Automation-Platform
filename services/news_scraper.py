@@ -174,7 +174,10 @@ class NewsScraper:
 
     def post_news(self, category: str = None) -> bool:
         # V71.15: direct provider publication is no longer a permitted legacy path.
-        logger.warning("NewsScraper direct publication fenced: canonical V70/V71 path required")
+        logger.warning(
+            "NewsScraper direct publication fenced reason=scheduled_news_safe_hold: "
+            "canonical V70/V71 path required"
+        )
         return False
         """Scrape an article, generate a Gemini post, and publish to Facebook."""
         from services.gemini import gemini

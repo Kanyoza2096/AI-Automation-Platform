@@ -4152,6 +4152,43 @@ def create_app(director: Director, *, redis_client=None):
                     "depends_on": depends_on,
                     **safe_preview,
                 }
+            # Context assembly is the join between role planning, route-aware
+            # deadlines and precedent retrieval. It is enforced here, before the
+            # wave claims any durable slot, so a refused wave leaves no state.
+            build_context = getattr(runtime, "mission_context", None)
+            if not callable(build_context):
+                raise HTTPException(
+                    409,
+                    "worker_wave_context_blocked:context_builder_unavailable",
+                )
+            try:
+                wave_context = await build_context(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    agent_ids=body.agent_ids,
+                    wave_budget_seconds=body.timeout_seconds,
+                    brief=next(iter(derived_objectives.values()), mission_id),
+                )
+            except HTTPException:
+                raise
+            except Exception:
+                # Partial or failed route resolution must fail closed; never
+                # fall through to a wave with unverified route coverage.
+                raise HTTPException(
+                    409,
+                    "worker_wave_context_blocked:context_builder_failed",
+                ) from None
+            if wave_context is None:
+                raise HTTPException(
+                    409,
+                    "worker_wave_context_blocked:context_unavailable_no_agent_route",
+                )
+            if not wave_context.dispatch_permitted:
+                blockers = tuple(wave_context.dispatch_blockers) or ("dispatch_blocked",)
+                raise HTTPException(
+                    409,
+                    "worker_wave_context_blocked:" + ",".join(blockers),
+                )
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
                 agent_ids=body.agent_ids, objectives=derived_objectives, inputs_by_agent=derived_inputs,
@@ -4165,6 +4202,90 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             log.warning("Director bounded worker wave failed: %s", type(exc).__name__)
             raise HTTPException(503, "Bounded worker wave could not be confirmed") from exc
+    @app.get("/missions/{mission_id}/orchestration/context")
+    async def get_mission_context(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+        wave_budget_seconds: Optional[float] = None,
+        agent_ids: Optional[str] = None,
+    ):
+        """Preview the mission's dispatch context without dispatching anything.
+
+        This is a read-only join of the role plan, route-aware deadlines and
+        precedent retrieval. It never spawns agents and never permits publishing.
+        """
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        build_context = getattr(runtime, "mission_context", None)
+        if not callable(build_context):
+            raise HTTPException(503, "Mission context assembly is unavailable")
+        selected_agents = None
+        if agent_ids:
+            selected_agents = [
+                value.strip() for value in agent_ids.split(",") if value.strip()
+            ]
+        try:
+            context = await build_context(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                agent_ids=selected_agents,
+                wave_budget_seconds=wave_budget_seconds,
+                brief=f"Mission {mission_id}",
+            )
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning(
+                "Director mission context preview failed: %s", type(exc).__name__
+            )
+            raise HTTPException(503, "Mission context preview could not be confirmed") from exc
+        if context is None:
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "dispatch_permitted": False,
+                "publish_permitted": False,
+                "reason": "context_unavailable_no_agent_route",
+                "authority": "advisory_only",
+            }
+        return context.to_operator_view()
+
+    @app.get("/missions/{mission_id}/orchestration/learning-signals")
+    async def get_mission_learning_signals(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List advisory OODA learning signals for the workspace.
+
+        Signals are never execution or publish authority; a policy change still
+        requires explicit human review and activation.
+        """
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        learner = getattr(runtime, "ooda_learner", None)
+        signals = []
+        configured = learner is not None
+        if configured:
+            try:
+                signals = [signal.to_dict() for signal in learner.signals_for(workspace_id)]
+            except Exception:
+                signals = []
+        return {
+            "mission_id": mission_id,
+            "workspace_id": workspace_id,
+            "configured": configured,
+            "signals": signals,
+            "authority": "advisory_only",
+            "execution_authority_granted": False,
+            "publish_authority_granted": False,
+        }
+
     @app.post("/missions/{mission_id}/orchestration/advisory/finalize")
     async def finalize_mission_advisory_work(mission_id: str, request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
         """Close a completed workspace advisory cycle after all Director follow-up waves."""

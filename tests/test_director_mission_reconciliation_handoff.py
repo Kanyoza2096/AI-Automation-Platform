@@ -470,6 +470,36 @@ def _kb_content_proposal() -> dict:
     }
 
 
+class _BrandQuery:
+    def __init__(self, rows):
+        self.rows = rows
+        self.filters = {}
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=[
+            row for row in self.rows
+            if all(row.get(key) == value for key, value in self.filters.items())
+        ])
+
+
+class _BrandSupabase:
+    def table(self, name):
+        assert name == "brands"
+        return _BrandQuery([
+            {"id": "brand-a", "workspace_id": "workspace-a", "status": "active"},
+        ])
+
+
 def _processor_with_dispatch(monkeypatch, dispatch_result):
     from services import director_workload_identity_client as client_module
 
@@ -492,11 +522,11 @@ def _processor_with_dispatch(monkeypatch, dispatch_result):
         lambda **_kwargs: manager,
     )
     monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
-    monkeypatch.setenv(
-        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", "brand-a"
+    monkeypatch.delenv(
+        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", raising=False,
     )
     processor = ScheduledMissionProposalProcessor(
-        director_store=SimpleNamespace(), supabase_client=object()
+        director_store=SimpleNamespace(), supabase_client=_BrandSupabase()
     )
     return processor, manager
 
