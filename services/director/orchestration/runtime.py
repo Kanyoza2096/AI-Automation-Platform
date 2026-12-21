@@ -42,6 +42,17 @@ from .publication_receipts import (
     PUBLICATION_RECEIPT_EVENT,
     receipt_idempotency_key,
 )
+from .context_assembly import (
+    ROUTE_BLOCKER_AGENT_UNAVAILABLE,
+    MissionContext,
+    MissionContextRequest,
+    ReviewerVeto,
+    assemble_mission_context,
+)
+from .deadlines import RouteAttempt
+from .precedent import PrecedentRecord
+from ..ooda_learning import OODACycle, OODALearner
+from ..workforce.role_plan import RolePlan, RolePlanEntry
 from .recovery import RecoveryAssessment, assess_execution_recovery
 from .state_machine import (
     MissionEventCommand,
@@ -94,6 +105,7 @@ class MissionOrchestrationRuntime:
         verification_authority: VerificationAuthority | None = None,
         evidence_registry: EvidenceRegistry | None = None,
         native_verification_client: Any = None,
+        ooda_learner: OODALearner | None = None,
         resource_controller: ResourceController | None = None,
         resource_cost_estimator: Callable[[str, str, int], float] | None = None,
         performance_signals: PerformanceSignalProvider | None = None,
@@ -128,6 +140,7 @@ class MissionOrchestrationRuntime:
         self.advisory_capability_resolver = advisory_capability_resolver
         self.evidence_registry = evidence_registry
         self.native_verification_client = native_verification_client
+        self.ooda_learner = ooda_learner
         self.resource_controller = resource_controller
         self.resource_cost_estimator = resource_cost_estimator
         self.execution_authority = execution_authority
@@ -2662,6 +2675,12 @@ class MissionOrchestrationRuntime:
             },
             evidence_refs=commit_refs,
         )
+        self._ingest_verified_cycle(
+            snapshot=snapshot,
+            task_id=task_id,
+            record=record,
+            correlation_id=correlation_id,
+        )
         if auto_complete:
             return await self._derive_completion_after_verification(
                 mission_id=mission_id,
@@ -2829,6 +2848,13 @@ class MissionOrchestrationRuntime:
                 "verified_at": datetime.now(timezone.utc).isoformat(),
             },
             evidence_refs=evidence_refs,
+        )
+        self._ingest_verified_cycle(
+            snapshot=snapshot,
+            task_id=task_id,
+            record=verification_record,
+            correlation_id=correlation_id,
+            capability=capability,
         )
         if auto_complete and workspace_id is not None:
             return await self._derive_completion_after_verification(
@@ -3717,6 +3743,233 @@ class MissionOrchestrationRuntime:
             correlation_id=correlation_id,
             payload=dict(receipt),
         )
+
+    def _adapter_route_seconds(self, engine_id: str) -> float | None:
+        """Worst-case seconds the engine's declared route needs for one attempt.
+
+        An adapter may declare a ``route_chain`` (its provider fallback chain);
+        otherwise its ``timeout_seconds`` is the requirement. ``None`` means the
+        runtime cannot make a route decision and leaves it to the adapter guard.
+        """
+        try:
+            adapter = self.adapters.get(engine_id)
+        except Exception:
+            return None
+        chain = getattr(adapter, "route_chain", None)
+        if chain:
+            total = 0.0
+            try:
+                for attempt in chain:
+                    value = (
+                        attempt.get("timeout_seconds")
+                        if isinstance(attempt, Mapping)
+                        else attempt
+                    )
+                    number = float(value)
+                    if not math.isfinite(number) or number <= 0:
+                        return None
+                    total += number
+            except (TypeError, ValueError):
+                return None
+            return total if total > 0 else None
+        try:
+            number = float(getattr(adapter, "timeout_seconds"))
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) and number > 0 else None
+
+    def _verification_available(self) -> bool:
+        if self.native_verification_client is not None:
+            return True
+        checker = getattr(self._verification_authority, "has_trusted_verifiers", None)
+        try:
+            return bool(checker()) if callable(checker) else False
+        except Exception:
+            return False
+
+    async def mission_context(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str | None,
+        agent_ids: Sequence[str] | None = None,
+        wave_budget_seconds: float | None = None,
+        brief: str = "",
+        sector: str = "",
+        vetoes: Sequence[ReviewerVeto] = (),
+        memory: Sequence[PrecedentRecord] = (),
+        persona_resolver: Callable[[str], bool] | None = None,
+    ) -> MissionContext | None:
+        """Compose the mission's dispatch context from durable state.
+
+        This is the join between the independent context modules (role plan,
+        route-aware deadlines, precedent retrieval) and the live mission. It is
+        a pure read: it spawns nothing, invokes no provider and grants no
+        authority. ``publish_permitted`` is always ``False``.
+
+        Returns ``None`` only when nothing is selected (no route to derive), so
+        callers keep their own empty-selection guard. Once agents are selected,
+        an executable agent whose engine route cannot be resolved is a hard
+        dispatch blocker: the wave fails closed instead of routing only the
+        agents that happened to resolve.
+        """
+        if not str(workspace_id or "").strip():
+            return None
+        current = await self.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        state = dict(current.state_snapshot or {})
+        agents = dict(state.get("agents") or {})
+        selected = [
+            str(agent_id).strip()
+            for agent_id in (agent_ids if agent_ids is not None else agents.keys())
+            if str(agent_id).strip()
+        ]
+        if not selected:
+            return None
+
+        entries: list[RolePlanEntry] = []
+        engine_timeouts: dict[str, float] = {}
+        route_blockers: set[str] = set()
+
+        def _block_route(agent_id: str) -> None:
+            route_blockers.add(ROUTE_BLOCKER_AGENT_UNAVAILABLE)
+            route_blockers.add(f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:{agent_id}")
+
+        for agent_id in selected:
+            agent = agents.get(agent_id)
+            if not isinstance(agent, Mapping):
+                # A selected agent with no persisted record cannot be routed.
+                _block_route(agent_id)
+                continue
+            capability = str(agent.get("capability") or "").strip()
+            entries.append(
+                RolePlanEntry(
+                    role_id=agent_id,
+                    capability_ref=capability,
+                    advisory_only=not capability,
+                )
+            )
+            engine_id = str(agent.get("engine_id") or "").strip()
+            if not engine_id:
+                # No engine means no route. Never drop the agent silently.
+                _block_route(agent_id)
+                continue
+            if engine_id in engine_timeouts:
+                continue
+            seconds = self._adapter_route_seconds(engine_id)
+            if seconds is None:
+                # Missing / malformed / non-finite / <=0 route, or the adapter
+                # lookup failed. Fail closed rather than route the rest.
+                _block_route(agent_id)
+            else:
+                engine_timeouts[engine_id] = seconds
+
+        # Agents in one wave run in parallel, so the wave budget must cover the
+        # slowest single route, not the sum of every agent's route.
+        route_attempts: tuple[RouteAttempt, ...] = ()
+        required_seconds = 0.0
+        if engine_timeouts:
+            slowest_engine = max(
+                engine_timeouts, key=lambda item: engine_timeouts[item]
+            )
+            required_seconds = engine_timeouts[slowest_engine]
+            route_attempts = (
+                RouteAttempt(
+                    provider=slowest_engine, timeout_seconds=required_seconds
+                ),
+            )
+        if wave_budget_seconds is not None:
+            budget = float(wave_budget_seconds)
+        elif route_attempts:
+            budget = required_seconds
+        else:
+            # No resolvable route: the route blockers already fail the wave, so
+            # the budget is only a placeholder that never reaches dispatch.
+            budget = float(self.default_timeout_seconds)
+        role_plan = (
+            RolePlan(
+                mission_id=mission_id,
+                workspace_id=str(workspace_id),
+                entries=tuple(entries),
+            )
+            if entries
+            else None
+        )
+        request = MissionContextRequest(
+            mission_id=mission_id,
+            workspace_id=str(workspace_id),
+            brief=str(brief or f"Mission {mission_id}")[:4000],
+            route_attempts=route_attempts,
+            wave_budget_seconds=budget,
+            route_blockers=tuple(sorted(route_blockers)),
+            sector=str(sector or ""),
+            capabilities=tuple(
+                sorted({entry.capability_ref for entry in entries if entry.capability_ref})
+            ),
+            role_plan=role_plan,
+            verification_available=self._verification_available(),
+            vetoes=tuple(vetoes),
+            persona_resolver=persona_resolver,
+        )
+        return assemble_mission_context(request, memory=memory)
+
+    def _ingest_verified_cycle(
+        self,
+        *,
+        snapshot: MissionRuntimeSnapshot,
+        task_id: str,
+        record: VerificationRecord,
+        correlation_id: str,
+        capability: str = "",
+    ) -> None:
+        """Feed one independently verified outcome into OODA learning.
+
+        Learning is advisory: it never mutates permissions and never fabricates
+        success. Any failure here is swallowed so it cannot affect the already
+        committed verification.
+        """
+        if self.ooda_learner is None:
+            return
+        workspace_id = str(getattr(snapshot, "workspace_id", "") or "").strip()
+        if not workspace_id:
+            return
+        try:
+            state = dict(getattr(snapshot, "state_snapshot", {}) or {})
+            task_result = (state.get("task_results") or {}).get(task_id)
+            task_result = dict(task_result) if isinstance(task_result, Mapping) else {}
+            resolved_capability = (
+                str(capability or task_result.get("capability") or "").strip()
+                or "unspecified"
+            )
+            evidence_refs = tuple(str(ref) for ref in record.evidence_refs)
+            cycle = OODACycle(
+                cycle_id=(
+                    f"ooda:{workspace_id}:{snapshot.mission_id}:{task_id}:"
+                    f"{record.verification_id}"
+                )[:256],
+                workspace_id=workspace_id,
+                mission_id=str(snapshot.mission_id),
+                task_id=str(task_id),
+                capability=resolved_capability[:256],
+                observation=str(
+                    task_result.get("summary")
+                    or "Task completed with independently verified evidence."
+                )[:240],
+                orientation=(
+                    f"engine={task_result.get('engine_id') or 'unknown'}"
+                )[:240],
+                decision="task_verified_independent",
+                action=f"verify:{record.method}"[:240],
+                outcome="success",
+                verified=True,
+                independent=True,
+                evidence_refs=evidence_refs,
+                verification=record,
+            )
+            self.ooda_learner.ingest(cycle)
+        except Exception:
+            logger.warning("director_ooda_ingest_failed", exc_info=True)
 
     async def _mission_event_history(
         self,
