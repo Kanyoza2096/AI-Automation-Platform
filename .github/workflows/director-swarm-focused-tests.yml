@@ -37,6 +37,8 @@ on:
       - "tests/test_job_stats_failure_samples.py"
       - "tests/test_director_swarm_assessment.py"
       - "tests/test_director_swarm_planning.py"
+      - "tests/test_director_adaptive_allocation.py"
+      - "tests/test_director_adaptive_allocation_runtime.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_cost_api.py"
       - "tests/test_director_cost_projection.py"
@@ -135,6 +137,8 @@ on:
       - "tests/test_director_engagement_by_hour_detector.py"
       - "tests/test_director_swarm_assessment.py"
       - "tests/test_director_swarm_planning.py"
+      - "tests/test_director_adaptive_allocation.py"
+      - "tests/test_director_adaptive_allocation_runtime.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_cost_api.py"
       - "tests/test_director_cost_projection.py"
@@ -214,6 +218,7 @@ jobs:
           python -m pytest -q tests/test_director_workspace_cognition_registry.py
           python -m pytest -q tests/test_director_workspace_cognition_runtime.py
           python -m pytest -q tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py
+          python -m pytest -q tests/test_director_adaptive_allocation.py tests/test_director_adaptive_allocation_runtime.py
           python -m pytest -q tests/test_platform_automation_job_diagnostics_adapter.py tests/test_event_consumer_platform_recovery.py
           python -m pytest -q tests/test_director_mission_state_machine.py -k "agent or swarm or worker_wave"
           python -m pytest -q tests/test_director_mission_state_machine.py -k "token_breakdown"
