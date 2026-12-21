@@ -182,6 +182,26 @@ def test_request_requires_a_route():
     assert excinfo.value.reason == "context_route_attempts_required"
 
 
+def test_request_allows_empty_route_only_with_an_explicit_blocker():
+    context = assemble_mission_context(
+        _request(
+            route_attempts=(),
+            route_blockers=("agent_route_unavailable",),
+        )
+    )
+    assert context.dispatch_permitted is False
+    assert "agent_route_unavailable" in context.dispatch_blockers
+    assert context.deadline_plan is None
+    assert context.publish_permitted is False
+
+
+def test_request_rejects_empty_route_blocker_strings():
+    with pytest.raises(ContextAssemblyError) as excinfo:
+        _request(route_attempts=(), route_blockers=("  ",))
+
+    assert excinfo.value.reason == "context_route_blocker_invalid"
+
+
 def test_personas_without_resolver_fail_closed():
     context = assemble_mission_context(_request(persona_resolver=None))
 
