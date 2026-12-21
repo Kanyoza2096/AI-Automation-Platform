@@ -34,34 +34,10 @@ from services.director.orchestration.state_machine import MissionTransitionRejec
 from services.director.orchestration.store import MissionRuntimeStore
 from services.director.orchestration.worker_loop import _sha256_json
 from tests.system.colony_integration_harness import (
-    ColonyHarness,
     InMemoryDurableColonyStore,
+    make_colony_agent as _agent,
+    make_colony_harness as _harness,
 )
-
-
-def _agent(task_id: str, capability: str, *, engine: str = "engine-a", tokens: int = 500) -> dict:
-    return {
-        "status": "spawned",
-        "task_id": task_id,
-        "engine_id": engine,
-        "capability": capability,
-        "estimated_tokens": tokens,
-    }
-
-
-def _harness(
-    agents: dict[str, dict],
-    *,
-    store: InMemoryDurableColonyStore | None = None,
-    mission_id: str = "mission-a",
-    workspace_id: str = "workspace-a",
-) -> ColonyHarness:
-    return ColonyHarness(
-        store=store,
-        mission_id=mission_id,
-        workspace_id=workspace_id,
-        agents=agents,
-    )
 
 
 def _inputs(agent_id: str = "agent-a", *, source: str = "v1") -> dict:

@@ -39,49 +39,10 @@ from services.director.orchestration.colony import (
 )
 from services.director.orchestration.state_machine import MissionTransitionRejected
 from tests.system.colony_integration_harness import (
-    ColonyHarness,
     InMemoryDurableColonyStore,
+    make_colony_agent as _agent,
+    make_colony_harness as _harness,
 )
-
-
-def _agent(
-    task_id: str,
-    capability: str,
-    *,
-    engine: str = "engine-a",
-    status: str = "spawned",
-    tokens: int = 500,
-) -> dict:
-    return {
-        "status": status,
-        "task_id": task_id,
-        "engine_id": engine,
-        "capability": capability,
-        "estimated_tokens": tokens,
-    }
-
-
-def _harness(
-    agents: dict[str, dict],
-    *,
-    store: InMemoryDurableColonyStore | None = None,
-    mission_id: str = "mission-a",
-    workspace_id: str = "workspace-a",
-    task_status: dict[str, str] | None = None,
-    task_ids: list[str] | None = None,
-    summaries: dict[str, str] | None = None,
-    outcomes: dict[str, str] | None = None,
-) -> ColonyHarness:
-    return ColonyHarness(
-        store=store,
-        mission_id=mission_id,
-        workspace_id=workspace_id,
-        agents=agents,
-        task_status=task_status,
-        task_ids=task_ids,
-        summaries=summaries,
-        outcomes=outcomes,
-    )
 
 
 # --- admitted set only ------------------------------------------------------
