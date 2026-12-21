@@ -57,9 +57,11 @@ class MemoryOodaStore:
         self.signals[payload["signal_id"]] = dict(payload)
         return dict(payload)
 
-    def get_signal(self, signal_id):
+    def get_signal(self, workspace_id, signal_id):
         value = self.signals.get(signal_id)
-        return dict(value) if value else None
+        if value is None or value.get("workspace_id") != workspace_id:
+            return None
+        return dict(value)
 
     def list_signals(self, workspace_id, *, limit=100):
         return tuple(
@@ -77,9 +79,11 @@ class MemoryOodaStore:
         self.proposals[payload["proposal_id"]] = dict(payload)
         return dict(payload)
 
-    def get_proposal(self, proposal_id):
+    def get_proposal(self, workspace_id, proposal_id):
         value = self.proposals.get(proposal_id)
-        return dict(value) if value else None
+        if value is None or value.get("workspace_id") != workspace_id:
+            return None
+        return dict(value)
 
     def transition_proposal(
         self, *, workspace_id, proposal_id, expected_status, new_status, actor_id, reason
@@ -176,22 +180,24 @@ def test_proposal_requires_review_before_activation():
     learner, verified_cycle = _trusted_cycle()
     signal = learner.ingest(verified_cycle)
     proposal = learner.propose(
-        signal_id=signal.signal_id,
+        workspace_id="ws-a", signal_id=signal.signal_id,
         change="increase planning weight",
         rollback_to="policy:v1",
     )
 
     with pytest.raises(OODALearningError, match="proposal_not_approved"):
-        learner.activate(proposal_id=proposal.proposal_id, activated_by="operator")
+        learner.activate(
+            workspace_id="ws-a", proposal_id=proposal.proposal_id, activated_by="operator"
+        )
 
     approved = learner.review(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         reviewer="operator",
         approve=True,
         reason="evidence is sufficient",
     )
     active = learner.activate(
-        proposal_id=proposal.proposal_id, activated_by="operator"
+        workspace_id="ws-a", proposal_id=proposal.proposal_id, activated_by="operator"
     )
 
     assert approved.status == "APPROVED"
@@ -202,31 +208,36 @@ def test_proposal_requires_review_before_activation():
 def test_rejected_proposal_cannot_activate():
     learner, verified_cycle = _trusted_cycle()
     signal = learner.ingest(verified_cycle)
-    proposal = learner.propose(signal_id=signal.signal_id, change="change")
+    proposal = learner.propose(
+        workspace_id="ws-a", signal_id=signal.signal_id, change="change")
     learner.review(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         reviewer="operator",
         approve=False,
         reason="insufficient evidence",
     )
 
     with pytest.raises(OODALearningError, match="proposal_not_approved"):
-        learner.activate(proposal_id=proposal.proposal_id, activated_by="operator")
+        learner.activate(
+            workspace_id="ws-a", proposal_id=proposal.proposal_id, activated_by="operator"
+        )
 
 
 def test_active_proposal_can_be_rolled_back():
     learner, verified_cycle = _trusted_cycle()
     signal = learner.ingest(verified_cycle)
-    proposal = learner.propose(signal_id=signal.signal_id, change="change")
+    proposal = learner.propose(
+        workspace_id="ws-a", signal_id=signal.signal_id, change="change")
     learner.review(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         reviewer="operator",
         approve=True,
         reason="ok",
     )
-    learner.activate(proposal_id=proposal.proposal_id, activated_by="operator")
+    learner.activate(
+        workspace_id="ws-a", proposal_id=proposal.proposal_id, activated_by="operator")
     rolled_back = learner.rollback(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         rolled_back_by="operator",
         reason="outcome regressed",
     )
@@ -241,7 +252,7 @@ def test_durable_signals_and_policy_proposals_survive_learner_restart():
     first, verified_cycle = _trusted_cycle(store=store)
     signal = first.ingest(verified_cycle)
     proposal = first.propose(
-        signal_id=signal.signal_id,
+        workspace_id="ws-a", signal_id=signal.signal_id,
         change="increase planning weight",
         rollback_to="policy:v1",
     )
@@ -260,10 +271,10 @@ def test_durable_signals_and_policy_proposals_survive_learner_restart():
     replayed = replay_learner.ingest(verified_cycle)
     assert replayed.signal_id == signal.signal_id
     assert len(store.signals) == 1
-    assert restarted.proposal(proposal.proposal_id).status == "PROPOSED"
+    assert restarted.proposal("ws-a", proposal.proposal_id).status == "PROPOSED"
 
     approved = restarted.review(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         reviewer="workspace-owner",
         approve=True,
         reason="verified outcomes justify a bounded proposal",
@@ -273,20 +284,20 @@ def test_durable_signals_and_policy_proposals_survive_learner_restart():
         evidence_registry=first.evidence_registry,
         store=store,
     )
-    assert after_restart.proposal(proposal.proposal_id).status == "APPROVED"
+    assert after_restart.proposal("ws-a", proposal.proposal_id).status == "APPROVED"
     replayed_approval = after_restart.review(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         reviewer="workspace-owner",
         approve=True,
         reason="verified outcomes justify a bounded proposal",
     )
     assert replayed_approval.status == "APPROVED"
     active = after_restart.activate(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         activated_by="workspace-owner",
     )
     assert after_restart.activate(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         activated_by="workspace-owner",
     ).status == "ACTIVE"
     final_restart = OODALearner(
@@ -294,9 +305,9 @@ def test_durable_signals_and_policy_proposals_survive_learner_restart():
         evidence_registry=first.evidence_registry,
         store=store,
     )
-    assert final_restart.proposal(proposal.proposal_id).status == "ACTIVE"
+    assert final_restart.proposal("ws-a", proposal.proposal_id).status == "ACTIVE"
     rolled_back = final_restart.rollback(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         rolled_back_by="workspace-owner",
         reason="measured outcomes regressed",
     )
@@ -306,7 +317,7 @@ def test_durable_signals_and_policy_proposals_survive_learner_restart():
         evidence_registry=first.evidence_registry,
         store=store,
     ).rollback(
-        proposal_id=proposal.proposal_id,
+        workspace_id="ws-a", proposal_id=proposal.proposal_id,
         rolled_back_by="workspace-owner",
         reason="measured outcomes regressed",
     ).status == "ROLLED_BACK"
@@ -323,3 +334,34 @@ def test_durable_ooda_does_not_fall_back_to_memory_when_store_fails():
     with pytest.raises(OODALearningError, match="ooda_signal_persistence_unavailable"):
         learner.ingest(verified_cycle)
     assert learner.signals_for("ws-a") == ()
+
+
+def test_cross_workspace_propose_and_proposal_are_denied():
+    store = MemoryOodaStore()
+    learner, verified_cycle = _trusted_cycle(store=store)
+    signal = learner.ingest(verified_cycle)  # ws-a
+
+    with pytest.raises(OODALearningError, match="proposal_signal_not_found"):
+        learner.propose(workspace_id="ws-b", signal_id=signal.signal_id, change="hijack")
+
+    proposal = learner.propose(workspace_id="ws-a", signal_id=signal.signal_id, change="bounded")
+    assert proposal.workspace_id == "ws-a"
+    assert learner.proposal("ws-b", proposal.proposal_id) is None
+    assert learner.proposal("ws-a", proposal.proposal_id).status == "PROPOSED"
+    with pytest.raises(OODALearningError, match="proposal_not_found"):
+        learner.review(
+            workspace_id="ws-b",
+            proposal_id=proposal.proposal_id,
+            reviewer="attacker",
+            approve=True,
+            reason="cross-tenant",
+        )
+
+    restarted = OODALearner(
+        verification_authority=learner.verification_authority,
+        evidence_registry=learner.evidence_registry,
+        store=store,
+    )
+    assert restarted.proposal("ws-b", proposal.proposal_id) is None
+    with pytest.raises(OODALearningError, match="proposal_signal_not_found"):
+        restarted.propose(workspace_id="ws-b", signal_id=signal.signal_id, change="hijack")
