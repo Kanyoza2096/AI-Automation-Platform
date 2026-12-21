@@ -1366,11 +1366,12 @@ async def test_terminal_admitted_mission_replay_is_acknowledged_without_dispatch
 
 
 @pytest.mark.asyncio
-async def test_scheduled_dispatch_uses_exact_brand_allowlist_not_generated_mission_ids(monkeypatch):
+async def test_scheduled_dispatch_uses_workspace_scoped_active_brand_not_retired_allowlists(monkeypatch):
     from services.director import workspace_mission_admission_store as admission_module
     from services import director_workload_identity_client as client_module
 
     dispatch_calls = []
+    lookups = []
 
     class FakeAdmissionStore:
         def __init__(self, _supabase):
@@ -1381,8 +1382,39 @@ async def test_scheduled_dispatch_uses_exact_brand_allowlist_not_generated_missi
                 "decision": "auto_admit",
                 "persisted": True,
                 "mission_id": "mission-generated-at-runtime",
-                "task_ids": ["task-a"],
+                "task_ids": ["task-kb", "task-draft"],
             }
+
+    class BrandQuery:
+        def __init__(self):
+            self.filters = {}
+
+        def select(self, _fields):
+            return self
+
+        def eq(self, key, value):
+            self.filters[key] = value
+            return self
+
+        def limit(self, _count):
+            return self
+
+        def execute(self):
+            lookups.append(dict(self.filters))
+            if self.filters == {"id": "brand-a", "workspace_id": "workspace-a"}:
+                return SimpleNamespace(data=[{
+                    "id": "brand-a",
+                    "workspace_id": "workspace-a",
+                    "name": "Brand A",
+                    "slug": "brand-a",
+                    "status": "active",
+                }])
+            return SimpleNamespace(data=[])
+
+    class FakeSupabase:
+        def table(self, name):
+            assert name == "brands"
+            return BrandQuery()
 
     class FakeClient:
         def dispatch_mission(self, **kwargs):
@@ -1403,12 +1435,14 @@ async def test_scheduled_dispatch_uses_exact_brand_allowlist_not_generated_missi
         lambda *, workspace_id: FakeSessionManager(),
     )
     monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
-    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", "brand-a,brand-b")
-    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", raising=False)
+    # A retired rollout list that excludes brand-a must not block an active
+    # workspace-registry brand. The generated mission id is not a brand id.
+    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", "brand-b")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", "some-other-mission")
 
     processor = ScheduledMissionProposalProcessor(
         director_store=SimpleNamespace(),
-        supabase_client=object(),
+        supabase_client=FakeSupabase(),
     )
     proposal = {
         "proposal_id": "proposal-scheduled",
@@ -1416,18 +1450,42 @@ async def test_scheduled_dispatch_uses_exact_brand_allowlist_not_generated_missi
         "correlation_id": "correlation-scheduled",
         "trigger_source": "scheduled",
         "brand_id": "brand-a",
-        "tasks": [{"task_id": "proposal-task-a", "depends_on": []}],
+        "tasks": [
+            {
+                "task_id": "proposal-kb",
+                "depends_on": [],
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
+            },
+            {
+                "task_id": "proposal-draft",
+                "depends_on": ["proposal-kb"],
+                "engine_id": "content_drafting",
+                "capability": "content.draft_text",
+            },
+        ],
         "swarm_preview": {
             "complexity_score": 0.4,
-            "candidates": [{
-                "agent_id": "agent-a",
-                "task_id": "proposal-task-a",
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
-                "role": "Researcher",
-                "priority": 10,
-                "estimated_tokens": 500,
-            }],
+            "candidates": [
+                {
+                    "agent_id": "agent-kb",
+                    "task_id": "proposal-kb",
+                    "engine_id": "knowledge_base",
+                    "capability": "knowledge.retrieve_brand_material",
+                    "role": "Researcher",
+                    "priority": 10,
+                    "estimated_tokens": 500,
+                },
+                {
+                    "agent_id": "agent-draft",
+                    "task_id": "proposal-draft",
+                    "engine_id": "content_drafting",
+                    "capability": "content.draft_text",
+                    "role": "Drafter",
+                    "priority": 8,
+                    "estimated_tokens": 500,
+                },
+            ],
         },
     }
 
@@ -1436,13 +1494,14 @@ async def test_scheduled_dispatch_uses_exact_brand_allowlist_not_generated_missi
         proposal=proposal,
         action_type="scheduled_content_research",
     ) is True
+    assert lookups == [{"id": "brand-a", "workspace_id": "workspace-a"}]
     assert len(dispatch_calls) == 1
     assert dispatch_calls[0]["mission_id"] == "mission-generated-at-runtime"
-    assert dispatch_calls[0]["task_ids"] == ["task-a"]
+    assert dispatch_calls[0]["task_ids"] == ["task-kb", "task-draft"]
+    assert dispatch_calls[0]["publish_handoff"] is True
 
 
-@pytest.mark.asyncio
-async def test_scheduled_dispatch_fails_closed_for_brand_outside_exact_allowlist(monkeypatch):
+async def test_scheduled_dispatch_holds_when_brand_is_not_in_requested_workspace_registry(monkeypatch):
     from services.director import workspace_mission_admission_store as admission_module
     from services import director_workload_identity_client as client_module
 
@@ -1457,8 +1516,26 @@ async def test_scheduled_dispatch_fails_closed_for_brand_outside_exact_allowlist
                 "decision": "auto_admit",
                 "persisted": True,
                 "mission_id": "mission-generated-at-runtime",
-                "task_ids": ["task-a"],
+                "task_ids": ["task-kb", "task-draft"],
             }
+
+    class BrandQuery:
+        def select(self, _fields):
+            return self
+
+        def eq(self, _key, _value):
+            return self
+
+        def limit(self, _count):
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[])
+
+    class FakeSupabase:
+        def table(self, name):
+            assert name == "brands"
+            return BrandQuery()
 
     class FakeClient:
         def dispatch_mission(self, **kwargs):
@@ -1479,12 +1556,14 @@ async def test_scheduled_dispatch_fails_closed_for_brand_outside_exact_allowlist
         lambda *, workspace_id: FakeSessionManager(),
     )
     monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
-    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", "brand-b")
+    # Even an allowlisted generated mission id cannot substitute for the
+    # authoritative brand/workspace binding.
     monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", "mission-generated-at-runtime")
+    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", "brand-a")
 
     processor = ScheduledMissionProposalProcessor(
         director_store=SimpleNamespace(),
-        supabase_client=object(),
+        supabase_client=FakeSupabase(),
     )
     proposal = {
         "proposal_id": "proposal-scheduled",
@@ -1492,18 +1571,42 @@ async def test_scheduled_dispatch_fails_closed_for_brand_outside_exact_allowlist
         "correlation_id": "correlation-scheduled",
         "trigger_source": "scheduled",
         "brand_id": "brand-a",
-        "tasks": [{"task_id": "proposal-task-a", "depends_on": []}],
+        "tasks": [
+            {
+                "task_id": "proposal-kb",
+                "depends_on": [],
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
+            },
+            {
+                "task_id": "proposal-draft",
+                "depends_on": ["proposal-kb"],
+                "engine_id": "content_drafting",
+                "capability": "content.draft_text",
+            },
+        ],
         "swarm_preview": {
             "complexity_score": 0.4,
-            "candidates": [{
-                "agent_id": "agent-a",
-                "task_id": "proposal-task-a",
-                "engine_id": "content_intelligence",
-                "capability": "research.analyze",
-                "role": "Researcher",
-                "priority": 10,
-                "estimated_tokens": 500,
-            }],
+            "candidates": [
+                {
+                    "agent_id": "agent-kb",
+                    "task_id": "proposal-kb",
+                    "engine_id": "knowledge_base",
+                    "capability": "knowledge.retrieve_brand_material",
+                    "role": "Researcher",
+                    "priority": 10,
+                    "estimated_tokens": 500,
+                },
+                {
+                    "agent_id": "agent-draft",
+                    "task_id": "proposal-draft",
+                    "engine_id": "content_drafting",
+                    "capability": "content.draft_text",
+                    "role": "Drafter",
+                    "priority": 8,
+                    "estimated_tokens": 500,
+                },
+            ],
         },
     }
 
@@ -1513,10 +1616,6 @@ async def test_scheduled_dispatch_fails_closed_for_brand_outside_exact_allowlist
         action_type="scheduled_content_research",
     ) is True
     assert dispatch_calls == []
-
- 
- 
-@pytest.mark.asyncio
 async def test_admitted_mission_with_missing_specialist_is_acknowledged_without_replay(
     monkeypatch,
 ):
