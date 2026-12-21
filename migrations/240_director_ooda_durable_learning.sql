@@ -90,7 +90,22 @@ BEGIN
     IF p_signal IS NULL OR jsonb_typeof(p_signal) <> 'object'
        OR p_request_fingerprint IS NULL OR p_request_fingerprint !~ '^[0-9a-f]{64}$'
        OR p_signal->>'schema_version' <> 'kdo.director.ooda-learning-signal.v1'
-       OR p_signal->>'execution_authority_granted' <> 'false'
+       OR p_signal->>'execution_authority_granted' IS DISTINCT FROM 'false'
+       OR jsonb_typeof(p_signal->'verification_record') IS DISTINCT FROM 'object'
+       OR p_signal->'verification_record'->>'schema_version' IS DISTINCT FROM 'kdo.director.verification.v1'
+       OR p_signal->'verification_record'->>'result' IS DISTINCT FROM 'PASS'
+       OR p_signal->'verification_record'->>'independent' IS DISTINCT FROM 'true'
+       OR p_signal->'verification_record'->>'signature' IS NULL
+       OR length(p_signal->'verification_record'->>'signature') < 16
+       OR p_signal->'verification_record'->>'signer_key_id' IS NULL
+       OR p_signal->'verification_record'->>'workspace_id' IS DISTINCT FROM p_signal->>'workspace_id'
+       OR p_signal->'verification_record'->>'mission_id' IS DISTINCT FROM p_signal->>'mission_id'
+       OR p_signal->'verification_record'->>'task_id' IS DISTINCT FROM p_signal->>'task_id'
+       OR p_signal->'verification_record'->>'verification_id' IS DISTINCT FROM p_signal->>'verification_id'
+       OR p_signal->'verification_record'->>'verifier_id' IS DISTINCT FROM p_signal->>'verifier_id'
+       OR p_signal->'verification_record'->>'producer_id' IS DISTINCT FROM p_signal->>'producer_id'
+       OR p_signal->>'verifier_id' IS NOT DISTINCT FROM p_signal->>'producer_id'
+       OR p_signal->'verification_record'->'evidence_refs' IS DISTINCT FROM p_signal->'evidence_refs'
        OR p_signal->>'signal_id' IS NULL
        OR p_signal->>'signal_id' !~ '^signal:[0-9a-f]{32}$'
        OR p_signal->>'cycle_id' IS NULL OR length(p_signal->>'cycle_id') NOT BETWEEN 1 AND 256
@@ -223,7 +238,7 @@ BEGIN
     IF p_proposal IS NULL OR jsonb_typeof(p_proposal) <> 'object'
        OR p_request_fingerprint IS NULL OR p_request_fingerprint !~ '^[0-9a-f]{64}$'
        OR p_proposal->>'schema_version' <> 'kdo.policy-proposal.v1'
-       OR p_proposal->>'execution_authority_granted' <> 'false'
+       OR p_proposal->>'execution_authority_granted' IS DISTINCT FROM 'false'
        OR p_proposal->>'status' <> 'PROPOSED'
        OR p_proposal->>'proposal_id' IS NULL
        OR p_proposal->>'proposal_id' !~ '^proposal:[0-9a-f]{32}$'
