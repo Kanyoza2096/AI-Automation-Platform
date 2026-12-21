@@ -1273,3 +1273,43 @@ def test_review_projection_reports_only_persisted_reviewer_evidence():
     assert summary["items"][0]["reviewer_agent_ids"] == ["review-agent-1"]
     assert summary["authority"] == "none"
     assert summary["execution_authority_granted"] is False
+
+
+@pytest.mark.asyncio
+async def test_review_materialization_preserves_long_evidence_reference_ids():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.7)
+    long_ref = "evidence://workspace/task/" + ("x" * 128)
+    writer = ScriptedAdapter(
+        WRITER_ENGINE,
+        WRITER_CAPABILITY,
+        [{
+            "summary": "Draft with long evidence reference.",
+            "evidence": ({
+                "ref": long_ref,
+                "snippet": "Long reference source content used for independent review.",
+            },),
+        }],
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE,
+        REVIEWER_CAPABILITY,
+        [{"summary": "Independent review used all persisted sources."}],
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await _complete_task(runtime, store, prefix="long-evidence-ref")
+
+    await runtime.request_task_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        idempotency_key="review-request-long-evidence-ref",
+        correlation_id="corr:long-evidence-ref",
+    )
+
+    materialized_refs = {
+        item["ref"] for item in reviewer.calls[0].inputs["review_evidence"]
+    }
+    assert long_ref in materialized_refs
+    assert REVIEW_REF in materialized_refs
+    assert store.task["status"] == "completed"
