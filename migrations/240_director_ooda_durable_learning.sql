@@ -401,6 +401,8 @@ REVOKE ALL ON FUNCTION public.record_director_ooda_policy_proposal(JSONB, TEXT) 
 REVOKE ALL ON FUNCTION public.get_director_ooda_policy_proposal(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.transition_director_ooda_policy_proposal(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 
+GRANT USAGE ON SCHEMA public TO service_role;
+
 GRANT EXECUTE ON FUNCTION public.record_director_ooda_learning_signal(JSONB, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION public.get_director_ooda_learning_signal(TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION public.list_director_ooda_learning_signals(TEXT, INTEGER) TO service_role;
