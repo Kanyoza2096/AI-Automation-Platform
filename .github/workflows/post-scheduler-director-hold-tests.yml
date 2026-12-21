@@ -1,0 +1,37 @@
+name: PostScheduler Director-Hold Regression Tests
+
+on:
+  pull_request:
+    paths:
+      - "scheduler/post_scheduler.py"
+      - "routes/owner.py"
+      - "routes/owner_commands.py"
+      - "tests/test_post_scheduler_director_only.py"
+      - ".github/workflows/post-scheduler-director-hold-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: post-scheduler-director-hold-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  post-scheduler-director-hold:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out pull request source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+      - name: Run Director-only legacy scheduler regressions
+        run: python -m pytest -q tests/test_post_scheduler_director_only.py
