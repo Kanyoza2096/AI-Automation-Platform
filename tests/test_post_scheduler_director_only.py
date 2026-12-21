@@ -104,3 +104,42 @@ def test_post_now_and_status_report_the_hold_truthfully(monkeypatch):
     assert status["pipeline_status"] == "held"
     assert status["pipeline_reason_code"] == "director_content_intake_required"
     assert status["pipeline_entry_point"] == "post_now"
+
+
+
+def test_legacy_news_controls_return_explicit_hold_without_queueing():
+    scheduler = _scheduler()
+
+    scheduler._enqueue_job("news", category="technology")
+    assert scheduler._job_queue.empty()
+
+    result = scheduler.hold_legacy_news("test_entry")
+    assert result["ok"] is False
+    assert result["held"] is True
+    assert result["reason_code"] == "director_news_intake_required"
+    assert scheduler._current_pipeline_status["entry_point"] == "test_entry"
+
+    assert scheduler.force_news("technology") is False
+    assert scheduler._job_queue.empty()
+    assert scheduler.post_news_now().startswith("held:")
+    status = scheduler.get_status()
+    assert status["pipeline_status"] == "held"
+    assert status["pipeline_reason_code"] == "director_news_intake_required"
+    assert status["pipeline_entry_point"] == "post_news_now"
+
+
+def test_worker_drains_preexisting_news_job_as_safe_hold(monkeypatch):
+    scheduler = _scheduler()
+    from scheduler import post_scheduler as post_scheduler_module
+
+    post_news = Mock(return_value=True)
+    monkeypatch.setattr(post_scheduler_module.news_scraper, "post_news", post_news)
+    scheduler._job_queue.put(("news", {"category": "technology"}))
+    scheduler._job_queue.put(None)
+
+    scheduler._worker()
+
+    post_news.assert_not_called()
+    assert scheduler._current_pipeline_status["status"] == "held"
+    assert scheduler._current_pipeline_status["reason_code"] == "director_news_intake_required"
+    assert scheduler._current_pipeline_status["entry_point"] == "scheduled_news_worker"

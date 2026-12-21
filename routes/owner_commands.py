@@ -153,9 +153,16 @@ class OwnerCommands:
                     error = result.get("error") or result.get("failed_steps") or "unknown error"
                     self._reply(sender_id, f"❌ Post failed: {error}")
             else:
-                # Fallback to old queue-based path if method unavailable
+                # Compatibility fallback may still expose a legacy hold. Never
+                # translate that result into a queued/published success message.
                 result = self._post_scheduler.post_now()
-                self._reply(sender_id, f"✅ Post queued: {result}")
+                if isinstance(result, str) and result.strip().lower().startswith("held:"):
+                    self._reply(sender_id, f"⏸️ Post request {result}")
+                elif isinstance(result, dict) and result.get("held"):
+                    reason = result.get("error") or result.get("reason_code") or "Director intake required"
+                    self._reply(sender_id, f"⏸️ Post request held: {reason}")
+                else:
+                    self._reply(sender_id, f"⚠️ Post request result: {result}")
         except Exception as exc:
             self._reply(sender_id, f"❌ Post failed: {exc}")
 
@@ -163,13 +170,16 @@ class OwnerCommands:
         if not self._post_scheduler:
             self._reply(sender_id, "Scheduler not configured.")
             return
-        self._reply(sender_id, "📰 Publishing news post now...")
+        self._reply(sender_id, "📰 Checking governed news intake...")
         submit_task(self._run_news_now, sender_id)
 
     def _run_news_now(self, sender_id: str) -> None:
         try:
             result = self._post_scheduler.post_news_now()
-            self._reply(sender_id, f"✅ News post published: {result}")
+            if isinstance(result, str) and result.startswith("held:"):
+                self._reply(sender_id, f"⏸️ News request {result}")
+            else:
+                self._reply(sender_id, f"⚠️ News request result: {result}")
         except Exception as exc:
             self._reply(sender_id, f"❌ News post failed: {exc}")
 
