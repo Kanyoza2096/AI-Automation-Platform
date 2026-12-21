@@ -314,28 +314,52 @@ class PostScheduler:
                     break
                 time.sleep(1)
 
+    def _hold_legacy_content(self, entry_point: str) -> dict:
+        """Record an explicit safe hold for every legacy content-post entry point.
+
+        PostScheduler has no workspace-scoped Director request identity, so it
+        must never create or execute content work. New content must enter via
+        the governed Scheduler -> Director -> Swarm intake path.
+        """
+        result = {
+            "ok": False,
+            "held": True,
+            "reason_code": "director_content_intake_required",
+            "error": (
+                "Legacy PostScheduler content is held; submit the request "
+                "through the workspace-scoped Director intake"
+            ),
+        }
+        self._current_pipeline_status = {
+            "status": "held",
+            "current_step": "director_intake_required",
+            "progress": 0,
+            "topic": "",
+            "platforms": [],
+            "reason_code": result["reason_code"],
+            "entry_point": entry_point,
+        }
+        # The producer checks frequently; debug avoids turning a deliberate
+        # fail-closed hold into noisy warning logs on every scheduler tick.
+        logger.debug(
+            "PostScheduler content held entry_point=%s reason=%s",
+            entry_point,
+            result["reason_code"],
+        )
+        return result
+
     def _check_and_enqueue(self):
         if not self._running:
             return
-
-        now = datetime.now(timezone.utc)
-        today = now.date()
-        with self._lock:
-            self._fired_slots = {(d, h, k) for d, h, k in self._fired_slots if d == today}
-            content_slot = (today, now.hour, "content")
-            content_due = now.hour in self.content_hours_utc
-            already_fired = content_slot in self._fired_slots
-            gap_ok = self.last_post_time is None or (now - self.last_post_time) >= self.min_interval
-            rate_ok = rate_limiter.is_allowed("scheduler", "post_per_hour")
-            enqueue_content = content_due and not already_fired and gap_ok and rate_ok
-            if enqueue_content:
-                self._fired_slots.add(content_slot)
-        if enqueue_content:
-            self._flush_state_file()
-            self._enqueue_job("content")
-            logger.info("Scheduled content post enqueued for slot UTC %02d:xx (%s)", now.hour, today)
+        # This scheduler has no workspace/brand/request identity and therefore
+        # cannot safely create a Director mission. Do not mark a slot as fired
+        # or enqueue a legacy content job.
+        self._hold_legacy_content("scheduled_producer")
 
     def _enqueue_job(self, job_type: str, **kwargs):
+        if job_type == "content":
+            self._hold_legacy_content("queue_enqueue")
+            return
         try:
             self._job_queue.put((job_type, kwargs), timeout=10)
         except queue.Full:
@@ -356,7 +380,9 @@ class PostScheduler:
             job_type, kwargs = job
             try:
                 if job_type == "content":
-                    self._publish_content()
+                    # A queued legacy job may survive a deploy. Drain it as a
+                    # safe hold; never route it into the old workflow runner.
+                    self._hold_legacy_content("queue_worker_drain")
                 elif job_type == "news":
                     self._publish_news(kwargs.get("category"))
                 elif job_type == "engagement":
@@ -477,81 +503,12 @@ class PostScheduler:
     # ═══════════════════════════════════════════════════════════════════════
 
     def _publish_content(self):
-        from services.content_routing import director_content_routing_enabled
-        if not director_content_routing_enabled():
-            logger.warning(
-                "PostScheduler._publish_content held reason=content_routing_disabled_globally"
-            )
-            return
-        if not self._publish_lock.acquire(blocking=True, timeout=300):
-            logger.warning("_publish_content: could not acquire publish lock — skipping")
-            return
-        try:
-            self._do_publish_content()
-        finally:
-            self._publish_lock.release()
+        """Legacy content publisher: always hold; use the governed Director intake."""
+        self._hold_legacy_content("publish_content")
 
     def _do_publish_content(self):
-        """Inner publish logic with granular step tracking for Workflow Studio."""
-        if self.workflow_factory is not None:
-            try:
-                self._current_pipeline_status = {
-                    "status": "running", "current_step": "trigger", "progress": 10,
-                    "topic": "", "platforms": [],
-                }
-                workflow = self.workflow_factory()
-
-                self._current_pipeline_status = {
-                    "status": "running", "current_step": "ai", "progress": 30,
-                    "topic": "", "platforms": [],
-                }
-                wf_result = workflow.run()
-
-                self._current_pipeline_status = {
-                    "status": "running", "current_step": "render", "progress": 60,
-                    "topic": "", "platforms": [],
-                }
-
-                publish_ok = any(s.step_name == "publish" and s.ok for s in wf_result.steps)
-
-                self._current_pipeline_status = {
-                    "status": "running", "current_step": "publish", "progress": 80,
-                    "topic": "", "platforms": [],
-                }
-
-                if publish_ok:
-                    self.last_post_time = datetime.now(timezone.utc)
-                    self._save_state('last_post_time', self.last_post_time.isoformat())
-                    self._current_pipeline_status = {
-                        "status": "idle", "current_step": "", "progress": 100,
-                        "topic": getattr(wf_result, 'topic', ''),
-                        "platforms": [],
-                    }
-                    logger.info("PostPublishWorkflow completed successfully (%.0fms)", wf_result.total_ms)
-                    return
-
-                failed = [s.step_name for s in wf_result.steps if not s.ok]
-                self._current_pipeline_status = {
-                    "status": "error", "current_step": failed[0] if failed else "unknown",
-                    "progress": 0, "topic": "", "platforms": [],
-                }
-                logger.warning("PostPublishWorkflow publish step failed %s", failed)
-                return
-
-            except Exception as exc:
-                self._current_pipeline_status = {
-                    "status": "error", "current_step": "workflow", "progress": 0,
-                    "topic": "", "platforms": [],
-                }
-                logger.error("PostPublishWorkflow raised unexpectedly: %s", exc)
-
-        # ── No workflow factory: fail closed rather than bypass governance ──
-        self._current_pipeline_status = {
-            "status": "error", "current_step": "governance", "progress": 0,
-            "topic": "", "platforms": [],
-        }
-        logger.error("PostScheduler: workflow_factory is not configured; refusing direct plugin publication")
-        return
+        """Compatibility guard for callers of the former inner workflow runner."""
+        self._hold_legacy_content("do_publish_content")
 
     def _publish_news(self, category: str = None):
         # V71.15: legacy direct news publication has no canonical governed capability.
@@ -573,92 +530,16 @@ class PostScheduler:
     # ═══════════════════════════════════════════════════════════════════════
 
     def force_post(self) -> bool:
-        from services.content_routing import director_content_routing_enabled
-        if not director_content_routing_enabled():
-            logger.warning(
-                "PostScheduler.force_post held reason=content_routing_disabled_globally"
-            )
-            return False
-        try:
-            self._job_queue.put(("content", {}), timeout=5)
-            return True
-        except queue.Full:
-            return False
+        self._hold_legacy_content("force_post")
+        return False
 
     def post_now(self) -> str:
-        queued = self.force_post()
-        return "content post queued" if queued else "queue full — try again shortly"
+        result = self._hold_legacy_content("post_now")
+        return f"held: {result['error']}"
 
     def run_content_now(self) -> dict:
-        """Run the configured canonical workflow; never bypass governance."""
-        from services.content_routing import director_content_routing_enabled
-        if not director_content_routing_enabled():
-            self._current_pipeline_status = {
-                "status": "held", "current_step": "content_routing_disabled",
-                "progress": 0, "topic": "", "platforms": [],
-            }
-            logger.warning(
-                "PostScheduler.run_content_now held reason=content_routing_disabled_globally"
-            )
-            return {
-                "ok": False,
-                "held": True,
-                "reason_code": "content_routing_disabled_globally",
-                "error": "Content publishing is disabled by the global content-routing control",
-            }
-        if not self._publish_lock.acquire(blocking=False):
-            return {"ok": False, "error": "a publish is already in progress — try again shortly"}
-        try:
-            if self.workflow_factory is None:
-                self._current_pipeline_status = {
-                    "status": "error", "current_step": "governance", "progress": 0,
-                    "topic": "", "platforms": [],
-                }
-                return {"ok": False, "error": "Canonical workflow factory is not configured; direct publishing is disabled"}
-
-            self._current_pipeline_status = {
-                "status": "running", "current_step": "trigger", "progress": 10,
-                "topic": "", "platforms": [],
-            }
-            workflow = self.workflow_factory()
-            wf_result = workflow.run()
-            topic = ""
-            publish_result = {}
-            for step in wf_result.steps:
-                if step.step_name == "select_topic" and step.ok:
-                    topic = (step.output or {}).get("topic", "")
-                elif step.step_name == "publish" and step.ok:
-                    publish_result = step.output if isinstance(step.output, dict) else {}
-
-            if publish_result.get("queued"):
-                self._current_pipeline_status = {
-                    "status": "queued", "current_step": "outbox", "progress": 90,
-                    "topic": topic, "platforms": [],
-                }
-                return {"ok": True, "queued": True, "topic": topic, "results": publish_result, "duration_ms": round(wf_result.total_ms)}
-
-            if publish_result.get("ok"):
-                self._current_pipeline_status = {
-                    "status": "idle", "current_step": "", "progress": 100,
-                    "topic": topic, "platforms": [publish_result.get("platform", "")],
-                }
-                return {"ok": True, "topic": topic, "results": publish_result, "duration_ms": round(wf_result.total_ms)}
-
-            failed = [s.step_name for s in wf_result.steps if not s.ok]
-            self._current_pipeline_status = {
-                "status": "error", "current_step": failed[0] if failed else "publish", "progress": 0,
-                "topic": topic, "platforms": [],
-            }
-            return {"ok": False, "error": f"workflow failed: {failed}", "topic": topic}
-        except Exception as exc:
-            self._current_pipeline_status = {
-                "status": "error", "current_step": "workflow", "progress": 0,
-                "topic": "", "platforms": [],
-            }
-            logger.error("run_content_now failed: %s", exc, exc_info=True)
-            return {"ok": False, "error": str(exc)}
-        finally:
-            self._publish_lock.release()
+        """Legacy direct-run compatibility endpoint; always returns a safe hold."""
+        return self._hold_legacy_content("run_content_now")
 
     def post_news_now(self) -> str:
         queued = self.force_news()
@@ -725,6 +606,9 @@ class PostScheduler:
             "queue_size": self._job_queue.qsize(),
             "running": self._running,
             "publish_busy": self._publish_lock.locked(),
+            "pipeline_status": self._current_pipeline_status.get("status", "idle"),
+            "pipeline_reason_code": self._current_pipeline_status.get("reason_code"),
+            "pipeline_entry_point": self._current_pipeline_status.get("entry_point"),
             "current_step": self._current_pipeline_status.get("current_step", ""),
             "progress": self._current_pipeline_status.get("progress", 0),
             "topic": self._current_pipeline_status.get("topic", ""),
