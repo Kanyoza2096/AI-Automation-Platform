@@ -1,0 +1,85 @@
+name: Verified Outcome Projection (Postgres)
+
+on:
+  pull_request:
+    paths:
+      - "services/verification/verified_outcomes.py"
+      - "services/verification/postgres_store.py"
+      - "services/verification/db_boundary.py"
+      - "services/director/evidence_verification.py"
+      - "migrations/20261216103000_native_kdo_verification_records.sql"
+      - "migrations/20261221120000_kdo_verified_outcomes.sql"
+      - "tests/test_verification_verified_outcomes.py"
+      - "tests/test_verification_verified_outcomes_postgres.py"
+      - "tests/test_director_verified_outcomes_migration.py"
+      - ".github/workflows/verified-outcome-projection-postgres.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verified-outcome-projection-postgres-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libcairo2-dev pkg-config python3-dev
+      - name: Install application and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+      - name: Run verified-outcome contract tests
+        run: |
+          python -m pytest -q \
+            tests/test_verification_verified_outcomes.py \
+            tests/test_director_verified_outcomes_migration.py
+
+  postgres:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: verified-outcome-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d verified-outcome-tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libcairo2-dev pkg-config python3-dev
+      - name: Install application and PostgreSQL test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest "psycopg[binary]"
+      - name: Run real migration, RLS, append-only and projection tests
+        env:
+          DIRECTOR_VERIFIED_OUTCOME_TEST_DSN: postgresql://postgres:test-password@localhost:5432/verified-outcome-tests
+          DIRECTOR_VERIFIED_OUTCOME_ALLOW_SCHEMA_RESET: "1"
+        run: python -m pytest -q tests/test_verification_verified_outcomes_postgres.py
