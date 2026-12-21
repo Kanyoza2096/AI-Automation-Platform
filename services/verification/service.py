@@ -32,6 +32,8 @@ def create_verification_app(
     canonical_task_source: Any,
     expected_director_service_id: str,
     readiness_probes: Mapping[str, Any] | None = None,
+    verified_outcome_writer: Any = None,
+    attribution_resolver: Any = None,
 ) -> FastAPI:
     """Compose the verifier API from isolated, explicitly supplied dependencies.
 
@@ -64,6 +66,8 @@ def create_verification_app(
         evidence_source=evidence_source,
         reviewer=reviewer,
         record_store=record_store,
+        verified_outcome_writer=verified_outcome_writer,
+        attribution_resolver=attribution_resolver,
     )
     app = FastAPI(title="KDO Native Verification Engine", docs_url=None, redoc_url=None)
     app.state.kdo_verification_signing_key_id = key.key_id

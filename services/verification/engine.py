@@ -19,6 +19,11 @@ from ..director.evidence_verification import (
     build_verification_record,
     sign_verification_record,
 )
+from .verified_outcomes import (
+    OUTCOME_RESULTS,
+    AttributionResolution,
+    project_verified_outcome,
+)
 
 
 class VerificationEngineError(RuntimeError):
@@ -64,6 +69,14 @@ class VerificationRecordStore(Protocol):
     async def persist(self, record: VerificationRecord) -> None: ...
 
 
+class AttributionResolver(Protocol):
+    def resolve(self, record: VerificationRecord) -> AttributionResolution: ...
+
+
+class VerifiedOutcomeWriter(Protocol):
+    def persist(self, outcome: Any) -> None: ...
+
+
 class NativeKdoVerificationEngine:
     """Independent signer/reviewer boundary hosted inside the KDO platform.
 
@@ -71,6 +84,12 @@ class NativeKdoVerificationEngine:
     Director receives only the public key and persisted signed records. The
     verifier's private key is supplied directly by its secret provider at
     composition time; this class deliberately has no environment-key fallback.
+
+    ``verified_outcome_writer`` and ``attribution_resolver`` are optional. When
+    both are supplied the engine also projects a signed, durable verified
+    outcome for a PASS/FAIL result whose attribution resolves unambiguously
+    inside the verifier trust boundary. A projection failure never fails the
+    signed verification: the projection is derived and advisory.
     """
 
     MAX_EVIDENCE_RECORDS = 100
@@ -83,6 +102,8 @@ class NativeKdoVerificationEngine:
         evidence_source: TaskEvidenceSource,
         reviewer: IndependentReviewer,
         record_store: VerificationRecordStore,
+        verified_outcome_writer: VerifiedOutcomeWriter | None = None,
+        attribution_resolver: AttributionResolver | None = None,
     ) -> None:
         identity = str(verifier_id or "").strip()
         if not identity:
@@ -101,6 +122,8 @@ class NativeKdoVerificationEngine:
         self._evidence_source = evidence_source
         self._reviewer = reviewer
         self._record_store = record_store
+        self._verified_outcome_writer = verified_outcome_writer
+        self._attribution_resolver = attribution_resolver
 
     @property
     def verifier_id(self) -> str:
@@ -202,10 +225,37 @@ class NativeKdoVerificationEngine:
                 await persist_result
         except Exception as exc:
             raise VerificationEngineError("verification_record_persistence_failed") from exc
+        await self._maybe_project_verified_outcome(signed)
         return signed
+
+    async def _maybe_project_verified_outcome(self, record: VerificationRecord) -> None:
+        """Project a durable verified outcome, never failing the signed record."""
+        if self._verified_outcome_writer is None or self._attribution_resolver is None:
+            return
+        if not isinstance(record, VerificationRecord) or record.result not in OUTCOME_RESULTS:
+            return
+        try:
+            resolution = self._attribution_resolver.resolve(record)
+            if inspect.isawaitable(resolution):
+                resolution = await resolution
+            outcome = project_verified_outcome(
+                record=record,
+                resolution=resolution,
+                private_key=self.__private_signing_key,
+            )
+            if outcome is None:
+                return
+            persisted = self._verified_outcome_writer.persist(outcome)
+            if inspect.isawaitable(persisted):
+                await persisted
+        except Exception:
+            # The projection is derived and advisory. A failure here must never
+            # turn an already-persisted signed verification into an error.
+            return
 
 
 __all__ = [
+    "AttributionResolver",
     "IndependentReviewer",
     "NativeKdoVerificationEngine",
     "TaskEvidenceSource",
@@ -213,4 +263,5 @@ __all__ = [
     "VerificationEngineError",
     "VerificationRecordStore",
     "VerificationTask",
+    "VerifiedOutcomeWriter",
 ]

@@ -66,6 +66,7 @@ REVIEWER_CALLER_ENV = "KDO_VERIFICATION_REVIEWER_CALLER"
 REVIEWER_PROVIDERS_ENV = "KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS"
 REVIEWER_MAX_TOKENS_ENV = "KDO_VERIFICATION_REVIEWER_MAX_TOKENS"
 MAX_CHAIN_RECORDS_ENV = "KDO_VERIFICATION_MAX_CHAIN_RECORDS"
+VERIFIED_OUTCOMES_ENABLED_ENV = "KDO_VERIFICATION_VERIFIED_OUTCOMES_ENABLED"
 
 REQUIRED_ENVIRONMENT = (
     VERIFIER_ID_ENV,
@@ -577,6 +578,23 @@ def create_app_from_environment(
     probes["dpop_redis"] = _redis_probe(settings.dpop_redis_url, settings.dpop_redis_token)
     probes["reviewer"] = _reviewer_probe(gateway, settings.reviewer_caller)
 
+    # Durable verified-outcome projection is opt-in. When disabled (the
+    # default) the verifier persists only the signed record, exactly as before.
+    verified_outcome_writer = None
+    attribution_resolver = None
+    if _text(os.getenv(VERIFIED_OUTCOMES_ENABLED_ENV)).lower() in {"1", "true", "yes", "on"}:
+        from .verified_outcomes import (
+            PostgresAttributionResolver,
+            PostgresVerifiedOutcomeStore,
+        )
+
+        verified_outcome_writer = PostgresVerifiedOutcomeStore(
+            database_url=settings.database_url
+        )
+        attribution_resolver = PostgresAttributionResolver(
+            database_url=settings.database_url
+        )
+
     return create_verification_app(
         signing_key=signing_key,
         evidence_source=evidence_source,
@@ -586,6 +604,8 @@ def create_app_from_environment(
         canonical_task_source=DirectorCanonicalTaskSource(task_reader),
         expected_director_service_id=settings.expected_director_service_id,
         readiness_probes=probes,
+        verified_outcome_writer=verified_outcome_writer,
+        attribution_resolver=attribution_resolver,
     )
 
 
@@ -626,6 +646,7 @@ __all__ = [
     "SIGNING_PRIVATE_KEY_ENV",
     "StaticEd25519PublicKeyProvider",
     "VERIFIER_ID_ENV",
+    "VERIFIED_OUTCOMES_ENABLED_ENV",
     "VerificationRuntimeConfig",
     "VerificationRuntimeConfigurationError",
     "UpstashRESTDPoPClient",
