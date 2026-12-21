@@ -29,6 +29,15 @@ from .state_machine import (
     MissionTransitionRejected,
 )
 from .swarm_planning import SwarmCandidate, SwarmLimits, SwarmPlan, plan_swarm
+from .review_policy import (
+    REVIEW_DEPTH_BLOCKED,
+    REVIEW_DEPTH_INDEPENDENT,
+    REVIEW_DEPTH_NONE,
+    ReviewPolicy,
+    acceptance_criteria_from_task_payload,
+    derive_review_policy,
+    normalize_review_policy,
+)
 from .workspace_authorization import (
     StoreWorkspacePolicyProvider,
     WorkspaceAuthorizationDecision,
@@ -69,6 +78,13 @@ __all__ = [
     "SwarmLimits",
     "SwarmPlan",
     "plan_swarm",
+    "REVIEW_DEPTH_BLOCKED",
+    "REVIEW_DEPTH_INDEPENDENT",
+    "REVIEW_DEPTH_NONE",
+    "ReviewPolicy",
+    "acceptance_criteria_from_task_payload",
+    "derive_review_policy",
+    "normalize_review_policy",
     "StoreWorkspacePolicyProvider",
     "WorkspaceAuthorizationDecision",
     "WorkspaceAuthorizationDenied",
