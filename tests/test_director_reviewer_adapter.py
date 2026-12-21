@@ -1,6 +1,7 @@
 """Tests for the independent evidence-bound Director reviewer adapter."""
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,7 @@ from services.director.orchestration.independent_review_adapter import (
 
 REF = "evidence://task-source/one"
 SNIPPET = "The persisted source states the relevant criterion in full."
-DIGEST = "a" * 64
+DIGEST = hashlib.sha256(SNIPPET.encode("utf-8")).hexdigest()
 RESULT_DIGEST = "b" * 64
 
 
