@@ -4,6 +4,12 @@ on:
   pull_request:
     paths:
       - "services/director/orchestration/**"
+      - "ai/gateway.py"
+      - "services/ai_policy.py"
+      - "tests/test_director_adaptive_review.py"
+      - "tests/test_director_reviewer_adapter.py"
+      - "tests/test_director_auth_boundary.py"
+      - "tests/test_director_collaboration_api.py"
       - "tests/test_director_colony_blackboard_integration.py"
       - "migrations/203_director_engine_capacity_leases.sql"
       - "tests/test_director_engine_capacity.py"
@@ -249,6 +255,8 @@ jobs:
           python -m pytest -q tests/test_director_plan_revision_contract.py
           python -m pytest -q tests/test_director_cognition_control_plane.py -k "pending_outcome_and_preserves_origin_trace"
           python -m pytest -q tests/test_director_authority_api.py -k "cognition_assessment"
+          python -m pytest -q tests/test_director_adaptive_review.py tests/test_director_reviewer_adapter.py tests/test_director_auth_boundary.py
+          python -m pytest -q tests/test_director_collaboration_api.py
 
   production-db-readonly-contract:
     runs-on: ubuntu-22.04
