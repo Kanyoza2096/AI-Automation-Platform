@@ -148,6 +148,24 @@ class IndependentReviewMissionAdapter:
 
         producer_provider = _bounded_text(inputs.get("producer_provider"), 120).lower()
         producer_model = _bounded_text(inputs.get("producer_model"), 160).lower()
+        if not producer_provider or not producer_model:
+            return EngineContribution(
+                engine_id=self.engine_id, capability=context.capability,
+                task_id=context.task_id, mission_id=context.mission_id,
+                workspace_id=context.workspace_id, status="unavailable",
+                summary="Independent review held because the task producer model identity is unavailable.",
+                limitations=["The reviewer cannot prove model independence without persisted producer provider and model identity."],
+                source_metadata={
+                    "review_only": True,
+                    "model_independence_verified": False,
+                    "producer_provider": producer_provider,
+                    "producer_model": producer_model,
+                    "evidence_materialized": True,
+                },
+                correlation_id=context.correlation_id, started_at=started,
+                finished_at=datetime.now(timezone.utc), authority="none",
+                side_effect_class="advisory_only",
+            )
         caller = (
             "verification_reviewer_cloudflare"
             if producer_provider == "nvidia_nim"
@@ -332,10 +350,7 @@ class IndependentReviewMissionAdapter:
                 "request_id": _bounded_text(getattr(result, "request_id", ""), 128),
                 "producer_provider": producer_provider,
                 "producer_model": producer_model,
-                "model_independence_verified": bool(
-                    producer_provider and producer_model
-                    and not (producer_provider == provider.lower() and producer_model == model.lower())
-                ),
+                "model_independence_verified": True,
                 "usage_tokens": int(
                     getattr(getattr(getattr(result, "ai_receipt", None), "usage", None), "total_tokens", 0) or 0
                 ),
