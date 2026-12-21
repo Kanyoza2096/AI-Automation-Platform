@@ -367,8 +367,13 @@ BEGIN
             'reviewed_by', p_actor_id,
             'review_reason', p_reason
         );
+    ELSIF p_expected_status = 'APPROVED' AND p_new_status = 'ACTIVE' THEN
+        v_payload := v_payload || jsonb_build_object('activated_by', p_actor_id);
     ELSIF p_new_status = 'ROLLED_BACK' THEN
-        v_payload := v_payload || jsonb_build_object('review_reason', p_reason);
+        v_payload := v_payload || jsonb_build_object(
+            'review_reason', p_reason,
+            'rolled_back_by', p_actor_id
+        );
     END IF;
 
     UPDATE public.director_ooda_policy_proposals
