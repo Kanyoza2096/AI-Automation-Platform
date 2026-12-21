@@ -111,7 +111,7 @@ class IndependentReviewMissionAdapter:
                 source_metadata={"review_only": True, "evidence_materialized": False},
                 correlation_id=context.correlation_id, started_at=started,
                 finished_at=datetime.now(timezone.utc), authority="none",
-                side_effect_class="read_only",
+                side_effect_class="advisory_only",
             )
 
         bounded_evidence: list[dict[str, str]] = []
@@ -141,7 +141,7 @@ class IndependentReviewMissionAdapter:
                 source_metadata={"review_only": True, "evidence_materialized": False},
                 correlation_id=context.correlation_id, started_at=started,
                 finished_at=datetime.now(timezone.utc), authority="none",
-                side_effect_class="read_only",
+                side_effect_class="advisory_only",
             )
 
         producer_provider = _bounded_text(inputs.get("producer_provider"), 120).lower()
@@ -213,7 +213,7 @@ class IndependentReviewMissionAdapter:
                 },
                 correlation_id=context.correlation_id, started_at=started,
                 finished_at=datetime.now(timezone.utc), authority="none",
-                side_effect_class="read_only",
+                side_effect_class="advisory_only",
             )
 
         provider = _bounded_text(getattr(result, "provider", ""), 120)
@@ -234,7 +234,7 @@ class IndependentReviewMissionAdapter:
                 },
                 correlation_id=context.correlation_id, started_at=started,
                 finished_at=datetime.now(timezone.utc), authority="none",
-                side_effect_class="read_only",
+                side_effect_class="advisory_only",
             )
 
         return EngineContribution(
@@ -272,7 +272,7 @@ class IndependentReviewMissionAdapter:
             started_at=started,
             finished_at=datetime.now(timezone.utc),
             authority="none",
-            side_effect_class="read_only",
+            side_effect_class="advisory_only",
         )
 
 
