@@ -289,11 +289,17 @@ async def test_full_lifecycle_wave_to_verified_outcome_to_ooda_signal():
 
     # Learning may propose a policy change, but it never activates itself.
     proposal = runtime.ooda_learner.propose(
-        signal_id=signals[0].signal_id, change="Prefer evidence-dense research prompts."
+        workspace_id=store.workspace_id,
+        signal_id=signals[0].signal_id,
+        change="Prefer evidence-dense research prompts.",
     )
     assert proposal.status == "PROPOSED"
     with pytest.raises(OODALearningError):
-        runtime.ooda_learner.activate(proposal_id=proposal.proposal_id, activated_by="director")
+        runtime.ooda_learner.activate(
+            workspace_id=store.workspace_id,
+            proposal_id=proposal.proposal_id,
+            activated_by="director",
+        )
 
 
 @pytest.mark.asyncio

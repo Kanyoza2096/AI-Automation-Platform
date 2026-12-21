@@ -299,14 +299,19 @@ class OODALearner:
     def propose(
         self,
         *,
+        workspace_id: str,
         signal_id: str,
         change: str,
         rollback_to: str | None = None,
     ) -> PolicyProposal:
+        workspace = _text(workspace_id, "proposal_workspace", limit=128)
         signal = self._signals.get(str(signal_id))
+        if signal is not None and signal.workspace_id != workspace:
+            # The cache spans workspaces; never propose against a foreign signal.
+            raise OODALearningError("proposal_signal_not_found")
         if signal is None and self.store is not None:
             try:
-                persisted_signal = self.store.get_signal(str(signal_id))
+                persisted_signal = self.store.get_signal(workspace, str(signal_id))
                 signal = (
                     self._signal_from_dict(persisted_signal)
                     if isinstance(persisted_signal, Mapping)
@@ -315,6 +320,8 @@ class OODALearner:
             except Exception as exc:
                 raise OODALearningError("ooda_signal_read_unavailable") from exc
             if signal is not None:
+                if signal.workspace_id != workspace:
+                    raise OODALearningError("proposal_signal_not_found")
                 self._signals[signal.signal_id] = signal
                 self._by_cycle[signal.cycle_id] = signal.signal_id
         if signal is None:
@@ -342,12 +349,14 @@ class OODALearner:
     def review(
         self,
         *,
+        workspace_id: str,
         proposal_id: str,
         reviewer: str,
         approve: bool,
         reason: str,
     ) -> PolicyProposal:
-        proposal = self._proposal(proposal_id)
+        workspace = _text(workspace_id, "proposal_workspace", limit=128)
+        proposal = self._proposal(workspace, proposal_id)
         reviewer_id = _text(reviewer, "proposal_reviewer")
         review_reason = _text(reason, "proposal_review_reason", limit=1000)
         new_status = "APPROVED" if approve else "REJECTED"
@@ -364,7 +373,7 @@ class OODALearner:
             try:
                 updated = self._proposal_from_dict(
                     self.store.transition_proposal(
-                        workspace_id=proposal.workspace_id,
+                        workspace_id=workspace,
                         proposal_id=proposal.proposal_id,
                         expected_status="PROPOSED",
                         new_status=new_status,
@@ -384,8 +393,9 @@ class OODALearner:
         self._proposals[proposal_id] = updated
         return updated
 
-    def activate(self, *, proposal_id: str, activated_by: str) -> PolicyProposal:
-        proposal = self._proposal(proposal_id)
+    def activate(self, *, workspace_id: str, proposal_id: str, activated_by: str) -> PolicyProposal:
+        workspace = _text(workspace_id, "proposal_workspace", limit=128)
+        proposal = self._proposal(workspace, proposal_id)
         actor_id = _text(activated_by, "proposal_activated_by")
         if proposal.status != "APPROVED":
             if self.store is not None and proposal.status == "ACTIVE" and proposal.activated_by == actor_id:
@@ -395,7 +405,7 @@ class OODALearner:
             try:
                 updated = self._proposal_from_dict(
                     self.store.transition_proposal(
-                        workspace_id=proposal.workspace_id,
+                        workspace_id=workspace,
                         proposal_id=proposal.proposal_id,
                         expected_status="APPROVED",
                         new_status="ACTIVE",
@@ -411,9 +421,10 @@ class OODALearner:
         return updated
 
     def rollback(
-        self, *, proposal_id: str, rolled_back_by: str, reason: str
+        self, *, workspace_id: str, proposal_id: str, rolled_back_by: str, reason: str
     ) -> PolicyProposal:
-        proposal = self._proposal(proposal_id)
+        workspace = _text(workspace_id, "proposal_workspace", limit=128)
+        proposal = self._proposal(workspace, proposal_id)
         actor_id = _text(rolled_back_by, "proposal_rolled_back_by")
         rollback_reason = _text(reason, "proposal_rollback_reason", limit=1000)
         if proposal.status != "ACTIVE":
@@ -429,7 +440,7 @@ class OODALearner:
             try:
                 updated = self._proposal_from_dict(
                     self.store.transition_proposal(
-                        workspace_id=proposal.workspace_id,
+                        workspace_id=workspace,
                         proposal_id=proposal.proposal_id,
                         expected_status="ACTIVE",
                         new_status="ROLLED_BACK",
@@ -448,24 +459,29 @@ class OODALearner:
         self._proposals[proposal_id] = updated
         return updated
 
-    def proposal(self, proposal_id: str) -> PolicyProposal | None:
+    def proposal(self, workspace_id: str, proposal_id: str) -> PolicyProposal | None:
+        workspace = _text(workspace_id, "proposal_workspace", limit=128)
         proposal = self._proposals.get(str(proposal_id))
         if proposal is not None:
+            if proposal.workspace_id != workspace:
+                return None
             return proposal
         if self.store is None:
             return None
         try:
-            persisted = self.store.get_proposal(str(proposal_id))
+            persisted = self.store.get_proposal(workspace, str(proposal_id))
         except Exception as exc:
             raise OODALearningError("ooda_proposal_read_unavailable") from exc
         if not isinstance(persisted, Mapping):
             return None
         proposal = self._proposal_from_dict(persisted)
+        if proposal.workspace_id != workspace:
+            return None
         self._proposals[proposal.proposal_id] = proposal
         return proposal
 
-    def _proposal(self, proposal_id: str) -> PolicyProposal:
-        proposal = self.proposal(proposal_id)
+    def _proposal(self, workspace_id: str, proposal_id: str) -> PolicyProposal:
+        proposal = self.proposal(workspace_id, proposal_id)
         if proposal is None:
             raise OODALearningError("proposal_not_found")
         return proposal
