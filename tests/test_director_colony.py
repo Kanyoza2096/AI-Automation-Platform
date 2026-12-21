@@ -363,9 +363,18 @@ class FakeColonyStore:
         self.agent_results = {}
 
     async def read_colony_board(self, **kwargs):
+        workspace_id = kwargs.get("workspace_id", "workspace-a")
+        mission_id = kwargs.get("mission_id", "mission-a")
+
+        def _scoped(rows):
+            return [
+                {**row, "workspace_id": workspace_id, "mission_id": mission_id}
+                for row in (rows or [])
+            ]
+
         return {
-            "artifacts": list(self.board.get("artifacts") or []),
-            "signals": list(self.board.get("signals") or []),
+            "artifacts": _scoped(self.board.get("artifacts")),
+            "signals": _scoped(self.board.get("signals")),
             "claims": list(self.board.get("claims") or []),
         }
 
@@ -628,7 +637,11 @@ async def test_coordinated_wave_replay_returns_receipt_without_claims_or_adapter
     assert result["results"][0]["summary"] == "stored"
     assert runtime.calls == []
     assert store.claim_attempts == []
-    assert store.published_artifacts == []
+    # A crash after the durable receipt but before publication is repaired from
+    # the persisted result, without a second adapter invocation or new claim.
+    assert len(store.published_artifacts) == 1
+    assert store.published_artifacts[0]["kind"] == "finding"
+    assert result["colony"]["persistence_degraded"] is False
 
 
 @pytest.mark.asyncio
