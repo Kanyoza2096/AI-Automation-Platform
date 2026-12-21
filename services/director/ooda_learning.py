@@ -93,6 +93,7 @@ class LearningSignal:
     verification_id: str = ""
     verifier_id: str = ""
     producer_id: str = ""
+    verification_record: Mapping[str, Any] = field(default_factory=dict)
     recorded_at: str = field(default_factory=_now)
     schema_version: str = "kdo.director.ooda-learning-signal.v1"
 
@@ -110,6 +111,7 @@ class LearningSignal:
             "verification_id": self.verification_id,
             "verifier_id": self.verifier_id,
             "producer_id": self.producer_id,
+            "verification_record": dict(self.verification_record),
             "recorded_at": self.recorded_at,
             "execution_authority_granted": False,
         }
@@ -184,6 +186,7 @@ class OODALearner:
             verification_id=str(value.get("verification_id") or ""),
             verifier_id=str(value.get("verifier_id") or ""),
             producer_id=str(value.get("producer_id") or ""),
+            verification_record=dict(value.get("verification_record") or {}),
             recorded_at=str(value.get("recorded_at") or _now()),
             schema_version=str(value.get("schema_version") or "kdo.director.ooda-learning-signal.v1"),
         )
@@ -261,6 +264,7 @@ class OODALearner:
             verification_id=str(getattr(verification, "verification_id", "") or ""),
             verifier_id=str(getattr(verification, "verifier_id", "") or ""),
             producer_id=str(getattr(verification, "producer_id", "") or ""),
+            verification_record=verification.to_dict(),
         )
         if self.store is not None:
             try:
