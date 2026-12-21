@@ -4,8 +4,13 @@ on:
   pull_request:
     paths:
       - "scheduler/post_scheduler.py"
+      - "scheduler/brand_scheduler.py"
+      - "services/content_routing.py"
+      - "api/routers/bot_control.py"
       - "routes/owner.py"
       - "routes/owner_commands.py"
+      - "tests/test_scheduler_manual_publishing_fence.py"
+      - "tests/test_universal_brand_content_routing.py"
       - "tests/test_post_scheduler_director_only.py"
       - "tests/test_legacy_owner_news_safe_hold.py"
       - ".github/workflows/post-scheduler-director-hold-tests.yml"
@@ -34,17 +39,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest beautifulsoup4
-      - name: Run Director-only legacy scheduler regressions when supplied by the PR
+      - name: Run Director-only legacy scheduler safe-hold regressions
         run: |
-          test_files=()
+          test_files=(
+            tests/test_scheduler_manual_publishing_fence.py
+            tests/test_universal_brand_content_routing.py
+          )
           if [ -f tests/test_post_scheduler_director_only.py ]; then
             test_files+=(tests/test_post_scheduler_director_only.py)
           fi
           if [ -f tests/test_legacy_owner_news_safe_hold.py ]; then
             test_files+=(tests/test_legacy_owner_news_safe_hold.py)
           fi
-          if [ "${#test_files[@]}" -gt 0 ]; then
-            python -m pytest -q "${test_files[@]}"
-          else
-            echo "The focused scheduler tests are introduced by the dependent safe-hold PR."
-          fi
+          python -m pytest -q "${test_files[@]}"

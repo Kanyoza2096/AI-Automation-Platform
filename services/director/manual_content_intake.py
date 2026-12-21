@@ -90,15 +90,24 @@ async def submit_manual_content_mission(
     objective: str | None = None,
     expected_outcome: str | None = None,
     publication_intent: bool = True,
+    idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """Durably record one manual Director intake request.
+
+    When the caller supplies an idempotency key, the request nonce is derived
+    deterministically from it so a retry maps to the same ``request_id`` and the
+    durable inbox dedupes it to a single mission. Without a key each call mints
+    a fresh request.
 
     Returns a response body. ``ok`` is False when the request was durable but
     the Director event could not be dispatched. Raises
     :class:`ManualContentIntakeError` when no durable receipt could be obtained.
     """
     from services.director import get_director
-    from services.director.scheduled_mission_requests import build_manual_mission_request
+    from services.director.scheduled_mission_requests import (
+        build_manual_mission_request,
+        derive_manual_request_nonce,
+    )
 
     director = await get_director()
     store = getattr(director, "store", None) if director is not None else None
@@ -110,13 +119,14 @@ async def submit_manual_content_mission(
             status_code=503,
         )
 
+    request_nonce = derive_manual_request_nonce(workspace_id, idempotency_key) or str(uuid4())
     request = build_manual_mission_request(
         workspace_id=workspace_id,
         brand_id=brand_id,
         platform=platform,
         objective=objective or DEFAULT_MANUAL_OBJECTIVE,
         expected_outcome=expected_outcome or DEFAULT_MANUAL_EXPECTED_OUTCOME,
-        request_nonce=str(uuid4()),
+        request_nonce=request_nonce,
         publication_intent=publication_intent,
     )
     receipt_response = await asyncio.to_thread(

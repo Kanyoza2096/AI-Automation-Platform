@@ -567,12 +567,14 @@ class ScheduledMissionProposalProcessor:
             # This does not grant publication or external-action authority.
             brand_id = str(proposal.get("brand_id") or "").strip()
             brand_row: Mapping[str, Any] | None = None
+            eligibility_lookup_failed = False
             if brand_id and self.supabase is not None:
                 try:
                     brand_row = await self._load_brand(
                         workspace_id=workspace_id, brand_id=brand_id,
                     )
                 except Exception as exc:
+                    eligibility_lookup_failed = True
                     log.warning(
                         "Director content dispatch eligibility lookup failed "
                         "brand_id=%s mission_id=%s error_type=%s",
@@ -580,6 +582,12 @@ class ScheduledMissionProposalProcessor:
                         mission or "missing",
                         type(exc).__name__,
                     )
+            if eligibility_lookup_failed:
+                # A transient eligibility lookup failure must not be treated as
+                # "brand not found". Acknowledging the source event here would
+                # permanently strand the already-admitted mission with no retry.
+                # Return retryable so the durable inbox lease re-delivers it.
+                return False
             decision = evaluate_brand_content_eligibility(
                 brand_row,
                 workspace_id=workspace_id,

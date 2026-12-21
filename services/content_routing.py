@@ -57,26 +57,44 @@ def normalize_brand_status(brand: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def director_content_routing_flag_status() -> str:
+    """Classify the global content-routing flag for operators and health checks.
+
+    Returns ``enabled`` (unset or an explicit truthy value), ``disabled`` (an
+    explicit falsy value) or ``invalid`` (an unrecognised value). An ``invalid``
+    value is a fail-closed hold, never an implicit enable.
+    """
+    raw = os.getenv(ROUTING_FLAG)
+    if raw is None or not str(raw).strip():
+        return "enabled"
+    value = str(raw).strip().lower()
+    if value in _FALSY:
+        return "disabled"
+    if value in _TRUTHY:
+        return "enabled"
+    return "invalid"
+
+
 def director_content_routing_enabled() -> bool:
     """Return whether the shared Director content pipeline is the active route.
 
     Enabled by default so every active brand is picked up automatically without
     an allowlist edit. The flag is a global kill switch only.
+
+    A malformed value (for example a typo of ``false``) fails closed: the
+    content route holds rather than silently continuing. The invalid value is
+    surfaced through :func:`director_content_routing_flag_status` and an error
+    log so an operator can correct it.
     """
-    raw = os.getenv(ROUTING_FLAG)
-    if raw is None or not str(raw).strip():
-        return True
-    value = str(raw).strip().lower()
-    if value in _FALSY:
+    status = director_content_routing_flag_status()
+    if status == "invalid":
+        log.error(
+            "content.routing.invalid_flag_value value=%r; failing closed "
+            "(content routing held until corrected)",
+            os.getenv(ROUTING_FLAG),
+        )
         return False
-    if value in _TRUTHY:
-        return True
-    # Unknown values must not silently disable a safety-relevant route.
-    log.warning(
-        "content.routing.unknown_flag_value value=%r; treating as enabled",
-        raw,
-    )
-    return True
+    return status == "enabled"
 
 
 def legacy_brand_allowlist_configured() -> bool:
@@ -253,6 +271,7 @@ __all__ = [
     "brand_field",
     "concrete_workspace_id",
     "director_content_routing_enabled",
+    "director_content_routing_flag_status",
     "evaluate_brand_content_eligibility",
     "hold_decision",
     "legacy_brand_allowlist_configured",

@@ -2557,6 +2557,30 @@ class BrandScheduler:
                 "[%s] job=%s — refusing legacy direct publish: content must route through the Director pipeline",
                 self.brand.name, job_id,
             )
+            if (
+                automation_job is not None
+                and getattr(automation_job, "status", None) == JobStatus.RUNNING
+            ):
+                # The job was optimistically claimed RUNNING above before this
+                # fence. Park it in an explicit, non-FAILED hold (STALE) so it is
+                # never left RUNNING/leased and is never auto-requeued by the
+                # FAILED-job sweeper.
+                try:
+                    _job_call(
+                        self._job_service,
+                        "hold_for_reconciliation",
+                        automation_job,
+                        error=(
+                            "Legacy direct publish fenced; content must route "
+                            "through the Director pipeline"
+                        ),
+                        error_code="LEGACY_PUBLISH_FENCED",
+                    )
+                except Exception as fence_error:
+                    logger.error(
+                        "[%s] job=%s — failed to record fenced job hold: %s",
+                        self.brand.name, job_id, fence_error,
+                    )
             _release_publish_resources()
             return False
 
