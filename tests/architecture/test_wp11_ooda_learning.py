@@ -39,7 +39,66 @@ def cycle(**overrides):
     return OODACycle(**values)
 
 
-def _trusted_cycle(**overrides):
+class MemoryOodaStore:
+    """Shared durable-store double used to exercise learner restart hydration."""
+
+    def __init__(self):
+        self.signals = {}
+        self.proposals = {}
+
+    def record_signal(self, payload):
+        existing = self.signals.get(payload["signal_id"])
+        if existing is not None:
+            stable = {key: value for key, value in payload.items() if key != "recorded_at"}
+            prior = {key: value for key, value in existing.items() if key != "recorded_at"}
+            if stable != prior:
+                raise RuntimeError("signal_replay_conflict")
+            return dict(existing)
+        self.signals[payload["signal_id"]] = dict(payload)
+        return dict(payload)
+
+    def get_signal(self, signal_id):
+        value = self.signals.get(signal_id)
+        return dict(value) if value else None
+
+    def list_signals(self, workspace_id, *, limit=100):
+        return tuple(
+            dict(value) for value in self.signals.values()
+            if value["workspace_id"] == workspace_id
+        )[:limit]
+
+    def record_proposal(self, payload):
+        existing = self.proposals.get(payload["proposal_id"])
+        if existing is not None:
+            for key in ("workspace_id", "signal_id", "change", "rollback_to"):
+                if existing.get(key) != payload.get(key):
+                    raise RuntimeError("proposal_replay_conflict")
+            return dict(existing)
+        self.proposals[payload["proposal_id"]] = dict(payload)
+        return dict(payload)
+
+    def get_proposal(self, proposal_id):
+        value = self.proposals.get(proposal_id)
+        return dict(value) if value else None
+
+    def transition_proposal(
+        self, *, workspace_id, proposal_id, expected_status, new_status, actor_id, reason
+    ):
+        current = self.proposals.get(proposal_id)
+        if current is None or current["workspace_id"] != workspace_id:
+            raise RuntimeError("proposal_not_found")
+        if current["status"] != expected_status:
+            raise RuntimeError("proposal_status_conflict")
+        updated = dict(current, status=new_status)
+        if expected_status == "PROPOSED":
+            updated.update(reviewed_by=actor_id, review_reason=reason)
+        elif new_status == "ROLLED_BACK":
+            updated["review_reason"] = reason
+        self.proposals[proposal_id] = updated
+        return dict(updated)
+
+
+def _trusted_cycle(*, store=None, **overrides):
     candidate = cycle(**overrides)
     authority, _, _ = trusted_authority("independent-reviewer")
     registry = EvidenceRegistry(verification_authority=authority)
@@ -71,6 +130,7 @@ def _trusted_cycle(**overrides):
     learner = OODALearner(
         verification_authority=authority,
         evidence_registry=registry,
+        store=store,
     )
     return learner, verified_cycle
 
@@ -171,3 +231,68 @@ def test_active_proposal_can_be_rolled_back():
 
     assert rolled_back.status == "ROLLED_BACK"
     assert rolled_back.to_dict()["execution_authority_granted"] is False
+
+
+
+def test_durable_signals_and_policy_proposals_survive_learner_restart():
+    store = MemoryOodaStore()
+    first, verified_cycle = _trusted_cycle(store=store)
+    signal = first.ingest(verified_cycle)
+    proposal = first.propose(
+        signal_id=signal.signal_id,
+        change="increase planning weight",
+        rollback_to="policy:v1",
+    )
+
+    restarted = OODALearner(
+        verification_authority=first.verification_authority,
+        evidence_registry=first.evidence_registry,
+        store=store,
+    )
+    assert restarted.signals_for("ws-a") == (signal,)
+    replayed = restarted.ingest(verified_cycle)
+    assert replayed.signal_id == signal.signal_id
+    assert len(store.signals) == 1
+    assert restarted.proposal(proposal.proposal_id).status == "PROPOSED"
+
+    approved = restarted.review(
+        proposal_id=proposal.proposal_id,
+        reviewer="workspace-owner",
+        approve=True,
+        reason="verified outcomes justify a bounded proposal",
+    )
+    after_restart = OODALearner(
+        verification_authority=first.verification_authority,
+        evidence_registry=first.evidence_registry,
+        store=store,
+    )
+    assert after_restart.proposal(proposal.proposal_id).status == "APPROVED"
+    active = after_restart.activate(
+        proposal_id=proposal.proposal_id,
+        activated_by="workspace-owner",
+    )
+    final_restart = OODALearner(
+        verification_authority=first.verification_authority,
+        evidence_registry=first.evidence_registry,
+        store=store,
+    )
+    assert final_restart.proposal(proposal.proposal_id).status == "ACTIVE"
+    rolled_back = final_restart.rollback(
+        proposal_id=proposal.proposal_id,
+        rolled_back_by="workspace-owner",
+        reason="measured outcomes regressed",
+    )
+    assert rolled_back.status == "ROLLED_BACK"
+    assert approved.status == "APPROVED"
+    assert active.status == "ACTIVE"
+
+
+def test_durable_ooda_does_not_fall_back_to_memory_when_store_fails():
+    class UnavailableStore(MemoryOodaStore):
+        def record_signal(self, payload):
+            raise ConnectionError("database unavailable")
+
+    learner, verified_cycle = _trusted_cycle(store=UnavailableStore())
+    with pytest.raises(OODALearningError, match="ooda_signal_persistence_unavailable"):
+        learner.ingest(verified_cycle)
+    assert learner.signals_for("ws-a") == ()
