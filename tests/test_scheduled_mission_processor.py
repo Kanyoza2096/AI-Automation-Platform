@@ -1501,6 +1501,7 @@ async def test_scheduled_dispatch_uses_workspace_scoped_active_brand_not_retired
     assert dispatch_calls[0]["publish_handoff"] is True
 
 
+@pytest.mark.asyncio
 async def test_scheduled_dispatch_holds_when_brand_is_not_in_requested_workspace_registry(monkeypatch):
     from services.director import workspace_mission_admission_store as admission_module
     from services import director_workload_identity_client as client_module
