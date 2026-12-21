@@ -1495,6 +1495,8 @@ class MissionOrchestrationRuntime:
                     ("source", 120),
                     ("snippet", 2000),
                     ("content", 2000),
+                    ("content_sha256", 64),
+                    ("sha256", 64),
                 ):
                     value = item.get(field)
                     if isinstance(value, str) and value.strip():
@@ -2306,6 +2308,8 @@ class MissionOrchestrationRuntime:
                 "confidence": contribution.confidence,
                 "completed_at": contribution.finished_at.isoformat(),
                 "execution_attempt_id": idempotency_prefix[:150],
+                "source_provider": str(contribution.source_metadata.get("provider") or "")[:120],
+                "source_model": str(contribution.source_metadata.get("model") or "")[:160],
                 **self._usage_metadata(contribution),
             },
         )
@@ -3007,6 +3011,89 @@ class MissionOrchestrationRuntime:
             f"Acceptance criteria: {json.dumps(list(criteria)[:10], ensure_ascii=False)}"
         )[:4000]
 
+    async def _materialize_task_review_evidence(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        task_result: Mapping[str, Any],
+        expected_engine_id: str,
+    ) -> list[dict[str, str]]:
+        """Resolve the exact completed execution's persisted evidence payload."""
+        attempt_id = str(task_result.get("execution_attempt_id") or "").strip()
+        engine_id = str(task_result.get("engine_id") or "").strip()
+        if not attempt_id or len(attempt_id) > 150:
+            raise MissionTransitionRejected("review_source_execution_attempt_missing")
+        if not engine_id or engine_id != str(expected_engine_id or "").strip():
+            raise MissionTransitionRejected("review_source_executor_identity_mismatch")
+        expected_refs = {
+            str(value).strip()
+            for value in (task_result.get("evidence_refs") or [])
+            if str(value).strip()
+        }
+        if not expected_refs:
+            raise MissionTransitionRejected("review_evidence_not_persisted")
+        try:
+            event = await self.store.find_event(
+                mission_id=mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+                idempotency_key=f"{attempt_id}:evidence",
+                event_type="engine.evidence.submitted",
+                task_id=task_id,
+            )
+        except Exception as exc:
+            raise MissionTransitionRejected("review_evidence_storage_unavailable") from exc
+        if not isinstance(event, Mapping):
+            raise MissionTransitionRejected("review_evidence_event_missing")
+        if (
+            event.get("scope_type") != "workspace"
+            or event.get("workspace_id") != workspace_id
+            or event.get("mission_id") != mission_id
+            or event.get("task_id") != task_id
+            or event.get("event_type") != "engine.evidence.submitted"
+            or event.get("idempotency_key") != f"{attempt_id}:evidence"
+            or str(event.get("actor_id") or "").strip() != engine_id
+        ):
+            raise MissionTransitionRejected("review_evidence_scope_mismatch")
+        rows = event.get("evidence_refs")
+        if not isinstance(rows, (list, tuple)):
+            raise MissionTransitionRejected("review_evidence_payload_invalid")
+        by_ref: dict[str, Mapping[str, Any]] = {}
+        for row in rows:
+            if not isinstance(row, Mapping):
+                raise MissionTransitionRejected("review_evidence_payload_invalid")
+            ref = str(row.get("ref") or "").strip()
+            if ref:
+                if ref in by_ref:
+                    raise MissionTransitionRejected("review_evidence_duplicate_reference")
+                by_ref[ref] = row
+        materialized: list[dict[str, str]] = []
+        for ref in sorted(expected_refs):
+            row = by_ref.get(ref)
+            if row is None:
+                raise MissionTransitionRejected("review_evidence_reference_not_in_source_event")
+            body = str(row.get("snippet") or row.get("content") or "").strip()
+            if not body:
+                raise MissionTransitionRejected("review_evidence_content_missing")
+            body = body[:2000]
+            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            declared = str(row.get("content_sha256") or row.get("sha256") or "").strip().lower()
+            if declared and declared not in {digest, f"sha256:{digest}"}:
+                raise MissionTransitionRejected("review_evidence_content_hash_mismatch")
+            materialized.append({
+                "ref": ref[:500],
+                "title": str(row.get("title") or "")[:200],
+                "source": str(row.get("source") or "")[:120],
+                "url": str(row.get("url") or "")[:1000],
+                "snippet": body,
+                "evidence_sha256": digest,
+            })
+        if not materialized:
+            raise MissionTransitionRejected("review_evidence_content_missing")
+        return materialized
+
     @staticmethod
     def _review_inputs(
         task_payload: Mapping[str, Any],
@@ -3018,6 +3105,7 @@ class MissionOrchestrationRuntime:
         policy: Any,
         prior_review: Mapping[str, Any] | None = None,
         revision_context: Mapping[str, Any] | None = None,
+        review_evidence: Sequence[Mapping[str, Any]] = (),
     ) -> dict[str, Any]:
         criteria = acceptance_criteria_from_task_payload(task_payload)
         evidence_refs = [
@@ -3066,6 +3154,20 @@ class MissionOrchestrationRuntime:
             "completed_summary": str(task_result.get("summary") or "")[:2000],
             "completed_findings": completed_findings,
             "completed_evidence_refs": evidence_refs,
+            "review_evidence": [
+                {
+                    "ref": str(item.get("ref") or "")[:500],
+                    "title": str(item.get("title") or "")[:200],
+                    "source": str(item.get("source") or "")[:120],
+                    "url": str(item.get("url") or "")[:1000],
+                    "snippet": str(item.get("snippet") or "")[:2000],
+                    "evidence_sha256": str(item.get("evidence_sha256") or "")[:64],
+                }
+                for item in list(review_evidence)[:8]
+                if isinstance(item, Mapping)
+            ],
+            "producer_provider": str(task_result.get("source_provider") or "")[:120],
+            "producer_model": str(task_result.get("source_model") or "")[:160],
             "source_material": "\n\n".join(source_parts)[:6000],
             "review_policy": json.dumps(
                 policy.to_dict() if hasattr(policy, "to_dict") else {},
@@ -3290,6 +3392,13 @@ class MissionOrchestrationRuntime:
             review_round=review_round,
             estimated_tokens=estimated_tokens,
         )
+        review_evidence = await self._materialize_task_review_evidence(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            task_id=task_id,
+            task_result=task_result,
+            expected_engine_id=str((state.get("task_assignments") or {}).get(task_id, {}).get("engine_id") or ""),
+        )
         latest = current
         existing_agent = (state.get("agents") or {}).get(candidate["agent_id"])
         if existing_agent is None:
@@ -3369,6 +3478,7 @@ class MissionOrchestrationRuntime:
                         policy=policy,
                         prior_review=latest_review,
                         revision_context=revision_context,
+                        review_evidence=review_evidence,
                     )
                 },
                 idempotency_prefix=wave_prefix,
