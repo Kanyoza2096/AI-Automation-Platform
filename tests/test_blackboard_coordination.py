@@ -93,7 +93,9 @@ class InMemoryBlackboardPort:
         existing = self.artifacts.get(kwargs["entry_id"])
         if existing is not None:
             if any(
-                existing[key] != kwargs[key]
+                existing[key] != (
+                    list(kwargs[key]) if key == "provenance" else kwargs[key]
+                )
                 for key in (
                     "kind", "author_role", "author_agent_id", "task_id", "version",
                     "content_ref", "content_summary", "content_digest", "supersedes",
