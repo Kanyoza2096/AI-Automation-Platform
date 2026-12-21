@@ -51,6 +51,24 @@ class RecordingColonyStore:
     async def read_colony_board(self, **kwargs):
         return {"artifacts": [], "signals": [], "claims": []}
 
+    async def read_colony_artifact_stream(
+        self, *, workspace_id, mission_id, kind, author_role, task_id
+    ):
+        versions = [
+            row["version"]
+            for row in self.artifacts
+            if row.get("kind") == kind
+            and row.get("author_role") == author_role
+            and row.get("task_id") == task_id
+        ]
+        return {"max_version": max(versions) if versions else 0}
+
+    async def read_colony_artifact(self, *, workspace_id, mission_id, entry_id):
+        for row in self.artifacts:
+            if row.get("entry_id") == entry_id:
+                return {**row, "workspace_id": workspace_id, "mission_id": mission_id}
+        return None
+
     async def claim_colony_work(self, **kwargs):
         self.events.append(("claim", kwargs))
         self.claims.append(kwargs)
@@ -255,6 +273,35 @@ def test_permitted_context_proceeds_into_colony_after_guard(monkeypatch, wave_sp
     assert context_call["agent_ids"] == ["agent-a"]
     assert context_call["wave_budget_seconds"] == 120
     assert "Canonical persisted task brief" in context_call["brief"]
+
+
+def test_publication_failure_is_surfaced_without_relabeling_execution(monkeypatch, wave_spy):
+    store = RecordingColonyStore()
+
+    async def board_write_down(**kwargs):
+        raise RuntimeError("board write down")
+
+    store.publish_colony_artifact = board_write_down
+    runtime = RecordingRuntime(
+        store,
+        context_result=SimpleNamespace(dispatch_permitted=True, dispatch_blockers=()),
+    )
+    client = TestClient(_app(monkeypatch, runtime))
+
+    response = client.post(PATH, headers=HEADERS, json=BODY)
+
+    assert response.status_code == 200
+    body = response.json()
+    # The durable executor's terminal status is authoritative and must not be
+    # rewritten because an advisory coordination write failed.
+    assert body["status"] == "completed"
+    assert body["coordination_degraded"] is True
+    assert body["requires_operator_attention"] is True
+    assert body["colony"]["persistence_degraded"] is True
+    assert any(
+        "artifact_publish_failed" in error
+        for error in body["colony"]["publication_errors"]
+    )
 
 
 def test_caller_supplied_objectives_and_inputs_are_never_trusted(monkeypatch, wave_spy):
