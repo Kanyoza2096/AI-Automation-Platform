@@ -1318,6 +1318,25 @@ def create_app(director: Director, *, redis_client=None):
                     "Director native verifier client disabled; trusted verifier identity/origin is not fully configured"
                 )
 
+            # OODA learning is enabled only when the canonical Director store
+            # is durable and has its service-role RPC client. Never silently
+            # fall back to process-local learning in the production runtime.
+            ooda_learner = None
+            durable_supabase = getattr(director.store, "supabase", None)
+            if getattr(director.store, "durable", False) is True and durable_supabase is not None:
+                from .ooda_learning import OODALearner
+                from .ooda_store import SupabaseOODALearningStore
+
+                ooda_learner = OODALearner(
+                    verification_authority=verification_authority,
+                    evidence_registry=evidence_registry,
+                    store=SupabaseOODALearningStore(durable_supabase),
+                )
+            else:
+                log.warning(
+                    "Director OODA learning unavailable: canonical durable Supabase store required"
+                )
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
@@ -1328,6 +1347,7 @@ def create_app(director: Director, *, redis_client=None):
                 verification_authority=verification_authority,
                 evidence_registry=evidence_registry,
                 native_verification_client=native_verification_client,
+                ooda_learner=ooda_learner,
             )
             app.state.director_verification_authority = verification_authority
             app.state.director_evidence_registry = evidence_registry
