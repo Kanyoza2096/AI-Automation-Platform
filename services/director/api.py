@@ -4456,6 +4456,13 @@ def create_app(director: Director, *, redis_client=None):
             "workspace_id": workspace_id,
             "configured": configured,
             "storage_available": storage_available,
+            "trusted_verifier_available": bool(
+                getattr(
+                    getattr(runtime, "verification_authority", None),
+                    "has_trusted_verifiers",
+                    False,
+                )
+            ),
             "status": "ready" if storage_available else (
                 "not_configured" if not configured else "storage_unavailable"
             ),
