@@ -223,3 +223,102 @@ def test_renewal_extends_only_the_current_owner_lease():
         ).fetchone()[0]
     assert renewed["renewed"] is True
     assert foreign["renewed"] is False
+
+
+def _targeted_stream_max(conn, mission, *, kind="finding", role="research", task="task-a"):
+    return conn.execute(
+        "SELECT COALESCE(MAX(version), 0) FROM public.director_colony_blackboard "
+        "WHERE workspace_id = %s AND mission_id = %s AND kind = %s "
+        "AND author_role = %s AND task_id = %s",
+        (WS, mission, kind, role, task),
+    ).fetchone()[0]
+
+
+def _insert_filler_artifacts(mission, count=201):
+    """Insert newer rows on distinct streams so a created_at DESC LIMIT 200
+    board snapshot no longer contains the target stream."""
+    with psycopg.connect(DSN) as conn:
+        for index in range(count):
+            entry = _sha(f"filler:{mission}:{index}")
+            conn.execute(
+                "INSERT INTO public.director_colony_blackboard "
+                "(entry_id, mission_id, workspace_id, kind, author_role, "
+                "author_agent_id, task_id, version, content_ref, content_summary, "
+                "content_digest, supersedes, provenance, created_at) "
+                "VALUES (%s,%s,%s,'finding',%s,'','task-a',1,'','filler',%s,'','[]'::jsonb, "
+                "NOW() + (%s || ' seconds')::interval)",
+                (entry, mission, WS, f"filler-role-{index}", _sha(f"filler-summary:{index}"), index),
+            )
+
+
+def _publish_with_targeted_read(conn, mission, *, label, barrier=None, attempts=12):
+    for _ in range(attempts):
+        version = _targeted_stream_max(conn, mission) + 1
+        if barrier is not None:
+            barrier.wait(timeout=10)
+            barrier = None
+        entry = _sha(f"target:{mission}:{label}:{version}")
+        try:
+            return publish_artifact(
+                conn, mission, entry=entry, version=version, digest=_sha(label)
+            )
+        except psycopg.Error as exc:
+            message = str(exc)
+            if isinstance(exc, psycopg.errors.UniqueViolation) or (
+                "director_colony_artifact_version_conflict" in message
+                or "director_colony_artifact_version_gap" in message
+            ):
+                continue
+            raise
+    raise AssertionError("targeted version allocation did not converge")
+
+
+def test_targeted_version_read_survives_truncated_board_window_and_concurrent_writers():
+    mission = create_mission()
+    with psycopg.connect(DSN) as conn:
+        for version in (1, 2, 3):
+            publish_artifact(
+                conn, mission, entry=_sha(f"seed:{version}"), version=version,
+                digest=_sha(f"seed-summary:{version}"),
+            )
+
+    _insert_filler_artifacts(mission)
+
+    with psycopg.connect(DSN) as conn:
+        window = conn.execute(
+            "SELECT entry_id FROM public.director_colony_blackboard "
+            "WHERE workspace_id = %s AND mission_id = %s "
+            "ORDER BY created_at DESC LIMIT 200",
+            (WS, mission),
+        ).fetchall()
+        target_in_window = any(
+            row[0] == _sha(f"seed:{version}") for row in window for version in (1, 2, 3)
+        )
+        # The bounded board window no longer contains the target stream, yet the
+        # targeted per-stream read still sees the true maximum.
+        assert target_in_window is False
+        assert _targeted_stream_max(conn, mission) == 3
+
+    barrier = threading.Barrier(4)
+
+    def writer(label):
+        # Autocommit: a losing insert aborts only its own statement, so the
+        # retry loop can re-read the stream on the same connection.
+        with psycopg.connect(DSN, autocommit=True) as conn:
+            return _publish_with_targeted_read(conn, mission, label=label, barrier=barrier)
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(writer, ("w1", "w2", "w3", "w4")))
+
+    with psycopg.connect(DSN) as conn:
+        versions = [
+            row[0]
+            for row in conn.execute(
+                "SELECT version FROM public.director_colony_blackboard "
+                "WHERE workspace_id = %s AND mission_id = %s AND kind = 'finding' "
+                "AND author_role = 'research' AND task_id = 'task-a' ORDER BY version",
+                (WS, mission),
+            ).fetchall()
+        ]
+    assert versions == [1, 2, 3, 4, 5, 6, 7]
+    assert sorted(result["version"] for result in results) == [4, 5, 6, 7]

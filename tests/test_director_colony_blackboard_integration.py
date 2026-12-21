@@ -66,6 +66,28 @@ class DurableColonyPort:
             )[:limit],
         }
 
+    async def read_colony_artifact_stream(
+        self, *, workspace_id, mission_id, kind, author_role, task_id
+    ):
+        versions = [
+            row["version"]
+            for row in self.artifacts.values()
+            if row["workspace_id"] == workspace_id
+            and row["mission_id"] == mission_id
+            and row["kind"] == kind
+            and row["author_role"] == author_role
+            and row["task_id"] == task_id
+        ]
+        return {"max_version": max(versions) if versions else 0}
+
+    async def read_colony_artifact(self, *, workspace_id, mission_id, entry_id):
+        row = self.artifacts.get(entry_id)
+        if row is None:
+            return None
+        if row["workspace_id"] != workspace_id or row["mission_id"] != mission_id:
+            return None
+        return dict(row)
+
     # --- artifact / signal writes ---------------------------------------
 
     async def publish_colony_artifact(self, **kwargs):
@@ -87,20 +109,19 @@ class DurableColonyPort:
                 "version": existing["version"],
                 "replayed": True,
             }
-        if kwargs["version"] == 1:
-            if any(
-                row["kind"] == kwargs["kind"]
-                and row["author_role"] == kwargs["author_role"]
-                and row["task_id"] == kwargs["task_id"]
-                for row in self.artifacts.values()
-            ):
-                raise ValueError("colony_artifact_version_conflict")
-        elif not any(
-            row["kind"] == kwargs["kind"]
+        same_stream = [
+            row
+            for row in self.artifacts.values()
+            if row["kind"] == kwargs["kind"]
             and row["author_role"] == kwargs["author_role"]
             and row["task_id"] == kwargs["task_id"]
-            and row["version"] == kwargs["version"] - 1
-            for row in self.artifacts.values()
+        ]
+        # The migration's unique index is (mission, kind, author_role, task,
+        # version); enforce it so concurrency tests cannot pass vacuously.
+        if any(row["version"] == kwargs["version"] for row in same_stream):
+            raise ValueError("colony_artifact_version_conflict")
+        if kwargs["version"] > 1 and not any(
+            row["version"] == kwargs["version"] - 1 for row in same_stream
         ):
             raise ValueError("colony_artifact_version_gap")
         if kwargs["supersedes"] and kwargs["supersedes"] not in self.artifacts:
@@ -369,12 +390,16 @@ def test_build_colony_context_consumes_discoveries_and_all_shared_kinds():
         ColonyArtifactView("d" * 64, "revision", "t2", "research", 2, "added source"),
         ColonyArtifactView("e" * 64, "source", "t2", "research", 1, "canonical reference"),
         ColonyArtifactView("f" * 64, "critique", "t1", "review", 1, "own task critique"),
+        ColonyArtifactView("9" * 64, "draft", "t2", "research", 1, "unrevised private draft"),
     ]
 
-    block = build_colony_context(signals=signals, artifacts=artifacts, current_task_id="t1")
+    block = build_colony_context(mission_id="mission-a", workspace_id="workspace-a", signals=signals, artifacts=artifacts, current_task_id="t1")
 
     for expected in ("DISCOVERY", "CRITIQUE", "VERDICT", "REVISION", "SOURCE", "FINDING"):
         assert expected in block
+    # A draft is private working state and must never leak into peer context.
+    assert "DRAFT" not in block
+    assert "unrevised private draft" not in block
     assert "UTC timestamps" in block
     assert "open blocker" in block
     assert "resolved blocker" not in block
@@ -442,8 +467,8 @@ async def test_live_wave_reads_discoveries_and_all_shared_kinds_before_dispatch(
 
 
 @pytest.mark.asyncio
-async def test_peer_context_is_read_before_fingerprint_and_is_deterministic():
-    async def fingerprint(discovery: str) -> str:
+async def test_peer_context_is_delivered_but_excluded_from_the_durable_fingerprint():
+    async def fingerprint(discovery: str):
         port = DurableColonyPort()
         coordinator = await _seed(port)
         await coordinator.publish_signal(
@@ -452,14 +477,20 @@ async def test_peer_context_is_read_before_fingerprint_and_is_deterministic():
         runtime = DurableColonyRuntime(port)
         await _run(runtime)
         assert runtime.calls[0]["inputs"]["source_material"].count(discovery) == 1
-        return port.admissions[0]["request_fingerprint"]
+        return (
+            port.admissions[0]["request_fingerprint"],
+            port.admissions[0]["agents"][0]["input_sha256"],
+        )
 
     first = await fingerprint("stable discovery")
     second = await fingerprint("stable discovery")
     different = await fingerprint("different discovery")
 
     assert first == second
-    assert first != different, "peer context must be inside the dispatched fingerprint"
+    # Derived peer context must reach the adapter but must not change the
+    # durable request identity, or a replay after the board changes is rejected.
+    assert first[0] == different[0]
+    assert first[1] == different[1]
 
 
 # --- crash / replay repair --------------------------------------------------

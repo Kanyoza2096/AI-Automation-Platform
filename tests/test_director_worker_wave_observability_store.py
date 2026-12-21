@@ -156,3 +156,154 @@ async def test_stale_worker_wave_assessment_can_filter_mission_and_never_retry()
     assert [item["wave_id"] for item in result] == ["a"]
     assert result[0]["recovery_classification"] == "not_dispatched"
     assert result[0]["automatic_retry_permitted"] is False
+
+
+@pytest.mark.asyncio
+async def test_worker_wave_detail_projects_both_request_fingerprints_for_replay_guard():
+    # The replay guard compares the persisted objective and input fingerprints.
+    # If get_worker_wave omits either hash the guard silently skips, so a reused
+    # idempotency key with a changed objective or changed inputs replays.
+    wave = {
+        "wave_id": "a", "workspace_id": "ws-a", "mission_id": "m-a",
+        "request_fingerprint": "d" * 64,
+    }
+    agents = [{
+        "wave_id": "a", "mission_id": "m-a", "agent_id": "agent-a",
+        "objective_sha256": "c" * 64,
+        "input_sha256": "e" * 64,
+    }]
+    director_store = FakeDirectorStore({
+        "director_worker_waves": [wave],
+        "director_worker_wave_agents": agents,
+    })
+    store = MissionRuntimeStore(director_store)
+    result = await store.get_worker_wave(workspace_id="ws-a", mission_id="m-a", wave_id="a")
+
+    assert result["request_fingerprint"] == "d" * 64
+    assert result["agents"][0]["objective_sha256"] == "c" * 64
+    assert result["agents"][0]["input_sha256"] == "e" * 64
+    wave_queries = [
+        query for name, query in director_store.supabase.queries
+        if name == "director_worker_waves"
+    ]
+    agent_queries = [
+        query for name, query in director_store.supabase.queries
+        if name == "director_worker_wave_agents"
+    ]
+    assert wave_queries, "expected a worker-wave query"
+    assert agent_queries, "expected a worker-wave agent query"
+    assert "request_fingerprint" in wave_queries[-1].fields
+    assert "objective_sha256" in agent_queries[0].fields
+    assert "input_sha256" in agent_queries[0].fields
+
+
+class _ReplayRuntime:
+    def __init__(self, store):
+        self.store = store
+
+    @staticmethod
+    def _bounded_input_mapping(values):
+        return dict(values or {})
+
+    async def load_snapshot(self, *, mission_id, workspace_id):
+        return SimpleNamespace(
+            state_snapshot={
+                "agents": {
+                    "agent-a": {
+                        "task_id": "task-a",
+                        "capability": "research",
+                        "engine_id": "engine-a",
+                        "status": "spawned",
+                    }
+                },
+                "task_status": {"task-a": "approved"},
+            },
+            task_ids=["task-a"],
+            version=3,
+        )
+
+
+def _replay_store(*, objective_sha256, input_sha256):
+    return MissionRuntimeStore(FakeDirectorStore({
+        "director_worker_waves": [{
+            "wave_id": "wave-a",
+            "mission_id": "m-a",
+            "workspace_id": "ws-a",
+            "idempotency_key": "wave-a",
+            "status": "completed",
+            "selected_agent_ids": ["agent-a"],
+        }],
+        "director_worker_wave_agents": [{
+            "wave_id": "wave-a",
+            "mission_id": "m-a",
+            "agent_id": "agent-a",
+            "task_id": "task-a",
+            "capability": "research",
+            "objective_sha256": objective_sha256,
+            "input_sha256": input_sha256,
+        }],
+    }))
+
+
+@pytest.mark.asyncio
+async def test_colony_replay_guard_rejects_changed_inputs_through_real_store_projection():
+    from services.director.orchestration.colony import run_coordinated_wave
+    from services.director.orchestration.state_machine import MissionTransitionRejected
+    from services.director.orchestration.worker_loop import _sha256_json
+
+    store = _replay_store(
+        objective_sha256=_sha256_json("do a"),
+        input_sha256=_sha256_json({"task_id": "task-a", "capability": "research", "brief": "different"}),
+    )
+    runtime = _ReplayRuntime(store)
+
+    with pytest.raises(
+        MissionTransitionRejected, match="colony_wave_replay_request_mismatch"
+    ):
+        await run_coordinated_wave(
+            runtime,
+            mission_id="m-a",
+            workspace_id="ws-a",
+            agent_ids=["agent-a"],
+            objectives={"agent-a": "do a"},
+            inputs_by_agent={
+                "agent-a": {"task_id": "task-a", "capability": "research", "brief": "own"}
+            },
+            idempotency_prefix="wave-a",
+            correlation_id="corr-a",
+        )
+
+
+@pytest.mark.asyncio
+async def test_colony_replay_guard_rejects_changed_objective_through_real_store_projection():
+    from services.director.orchestration.colony import run_coordinated_wave
+    from services.director.orchestration.state_machine import MissionTransitionRejected
+    from services.director.orchestration.worker_loop import _sha256_json
+
+    stable = {
+        "task_id": "task-a",
+        "capability": "research",
+        "brief": "own",
+        "colony_work_key": "task-a:research",
+    }
+    store = _replay_store(
+        objective_sha256=_sha256_json("a different objective"),
+        input_sha256=_sha256_json(stable),
+    )
+    runtime = _ReplayRuntime(store)
+
+    with pytest.raises(
+        MissionTransitionRejected, match="colony_wave_replay_request_mismatch"
+    ):
+        await run_coordinated_wave(
+            runtime,
+            mission_id="m-a",
+            workspace_id="ws-a",
+            agent_ids=["agent-a"],
+            objectives={"agent-a": "do a"},
+            inputs_by_agent={
+                "agent-a": {"task_id": "task-a", "capability": "research", "brief": "own"}
+            },
+            idempotency_prefix="wave-a",
+            correlation_id="corr-a",
+        )

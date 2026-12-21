@@ -224,7 +224,7 @@ def test_context_excludes_own_task_and_resolved_blockers():
         ColonyArtifactView("f" * 64, "finding", "t3", "research", 1, "own finding"),
     ]
 
-    block = build_colony_context(signals=signals, artifacts=artifacts, current_task_id="t3")
+    block = build_colony_context(mission_id="mission-a", workspace_id="workspace-a", signals=signals, artifacts=artifacts, current_task_id="t3")
 
     assert "needs source" in block
     assert "peer finding" in block
@@ -377,6 +377,27 @@ class FakeColonyStore:
             "signals": _scoped(self.board.get("signals")),
             "claims": list(self.board.get("claims") or []),
         }
+
+    async def read_colony_artifact_stream(
+        self, *, workspace_id, mission_id, kind, author_role, task_id
+    ):
+        versions = [
+            row["version"]
+            for row in self.published_artifacts
+            if row.get("kind") == kind
+            and row.get("author_role") == author_role
+            and row.get("task_id") == task_id
+        ]
+        return {"max_version": max(versions) if versions else 0}
+
+    async def read_colony_artifact(self, *, workspace_id, mission_id, entry_id):
+        for row in self.published_artifacts:
+            if row.get("entry_id") == entry_id:
+                return {**row, "workspace_id": workspace_id, "mission_id": mission_id}
+        for row in self.board.get("artifacts") or []:
+            if row.get("entry_id") == entry_id:
+                return {**row, "workspace_id": workspace_id, "mission_id": mission_id}
+        return None
 
     async def find_worker_wave_by_idempotency_key(self, **kwargs):
         return self.existing_wave
@@ -661,6 +682,83 @@ async def test_coordinated_wave_rejects_replay_with_a_different_objective():
         await _run(runtime, agent_ids=("a",))
 
 
+def _expected_replay_fingerprints(agent_id="a"):
+    from services.director.orchestration.worker_loop import _sha256_json
+
+    inputs = _inputs()[agent_id]
+    stable_inputs = {**inputs, "colony_work_key": work_key(inputs["task_id"], inputs["capability"])}
+    return {
+        "objective_sha256": _sha256_json(f"do {agent_id}"),
+        "input_sha256": _sha256_json(stable_inputs),
+    }
+
+
+def _replay_store(*, objective_sha256, input_sha256, agent_id="a"):
+    return FakeColonyStore(
+        existing_wave={"wave_id": "wave-9", "status": "completed"},
+        wave_detail={
+            "wave_id": "wave-9",
+            "status": "completed",
+            "selected_agent_ids": [agent_id],
+            "agents": [{
+                "agent_id": agent_id,
+                "task_id": _inputs()[agent_id]["task_id"],
+                "capability": _inputs()[agent_id]["capability"],
+                "objective_sha256": objective_sha256,
+                "input_sha256": input_sha256,
+            }],
+            "result_summary": {"results": [], "mission_version": 7},
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_coordinated_wave_replays_when_both_fingerprints_match():
+    # get_worker_wave projects objective_sha256 and input_sha256. A replay with
+    # the same objective and the same durable inputs must pass the guard.
+    expected = _expected_replay_fingerprints()
+    store = _replay_store(**expected)
+    runtime = FakeRuntime(store=store)
+
+    result = await _run(runtime, agent_ids=("a",))
+
+    assert result["replayed"] is True
+    assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_coordinated_wave_rejects_replay_with_changed_inputs():
+    from services.director.orchestration.worker_loop import _sha256_json
+
+    expected = _expected_replay_fingerprints()
+    changed_inputs = {**(_inputs()["a"]), "brief": "different"}
+    store = _replay_store(
+        objective_sha256=expected["objective_sha256"],
+        input_sha256=_sha256_json(changed_inputs),
+    )
+    runtime = FakeRuntime(store=store)
+
+    with pytest.raises(MissionTransitionRejected, match="colony_wave_replay_request_mismatch"):
+        await _run(runtime, agent_ids=("a",))
+    assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_coordinated_wave_rejects_replay_with_changed_objective():
+    from services.director.orchestration.worker_loop import _sha256_json
+
+    expected = _expected_replay_fingerprints()
+    store = _replay_store(
+        objective_sha256=_sha256_json("a different objective"),
+        input_sha256=expected["input_sha256"],
+    )
+    runtime = FakeRuntime(store=store)
+
+    with pytest.raises(MissionTransitionRejected, match="colony_wave_replay_request_mismatch"):
+        await _run(runtime, agent_ids=("a",))
+    assert runtime.calls == []
+
+
 def test_context_budget_keeps_the_task_brief_and_the_peer_block():
     block = "COLONY_CONTEXT:\n- BLOCKER on task t9: source missing"
     merged = _with_colony_context({"source_material": "brief " * 500}, block, "t1:research")
@@ -749,3 +847,45 @@ async def test_coordinated_wave_isolates_by_workspace_and_mission_at_the_store_b
     assert store.claim_attempts[0]["mission_id"] == "mission-a"
     assert store.admissions[0]["workspace_id"] == "workspace-a"
     assert store.admissions[0]["mission_id"] == "mission-a"
+
+
+@pytest.mark.asyncio
+async def test_coordinated_wave_surfaces_publication_failure_for_operator_attention():
+    # The durable wave status stays owned by the executor, but a lost
+    # coordination write must be visible at the top level, not only nested.
+    store = FakeColonyStore(fail_publish=True)
+    runtime = FakeRuntime(store=store)
+
+    result = await _run(runtime, agent_ids=("a",))
+
+    assert result["status"] == "completed"
+    assert result["colony"]["persistence_degraded"] is True
+    assert result["coordination_degraded"] is True
+    assert result["requires_operator_attention"] is True
+
+
+@pytest.mark.asyncio
+async def test_live_wave_publishes_only_findings_and_never_draft_artifacts():
+    # F11/F12: the live path currently publishes only ``finding`` artifacts.
+    # critique/verdict/revision/source are consumable but not produced here, and
+    # draft is never shared. This test pins that reachability boundary.
+    store = FakeColonyStore()
+    runtime = FakeRuntime(store=store)
+
+    await _run(runtime, agent_ids=("a",))
+
+    assert [row["kind"] for row in store.published_artifacts] == ["finding"]
+    assert all(row["kind"] != "draft" for row in store.published_artifacts)
+    assert all(row["supersedes"] == "" for row in store.published_artifacts)
+
+
+def test_build_colony_context_requires_explicit_scope():
+    # F10: the legacy renderer must not fabricate an empty-scope snapshot.
+    with pytest.raises(MissionTransitionRejected, match="colony_context_scope_required"):
+        build_colony_context(
+            mission_id="",
+            workspace_id="workspace-a",
+            signals=[],
+            artifacts=[],
+            current_task_id="t1",
+        )
