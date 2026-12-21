@@ -928,6 +928,7 @@ class MissionStateMachine:
                 or contribution.get("status") != "completed"
                 or contribution.get("authority") != "none"
                 or contribution.get("side_effect_class") != "advisory_only"
+                or contribution.get("model_independence_verified") is not True
                 or contribution.get("execution_provenance")
                 != "advisory_adapter_invocation"
                 or contribution.get("adapter_invoked") is not True
@@ -936,6 +937,17 @@ class MissionStateMachine:
                 raise MissionTransitionRejected(
                     "task_review_requires_persisted_reviewer_execution"
                 )
+            task_result = task_results.get(task_id) or {}
+            producer_provider = str(task_result.get("source_provider") or "").strip().lower()
+            producer_model = str(task_result.get("source_model") or "").strip().lower()
+            reviewer_provider = str(contribution.get("source_provider") or "").strip().lower()
+            reviewer_model = str(contribution.get("source_model") or "").strip().lower()
+            if (
+                not producer_provider or not producer_model
+                or not reviewer_provider or not reviewer_model
+                or (producer_provider == reviewer_provider and producer_model == reviewer_model)
+            ):
+                raise MissionTransitionRejected("task_review_model_independence_unproven")
             persisted_refs = {
                 str(item.get("ref") or "").strip()
                 for item in (contribution.get("evidence") or [])
@@ -1632,6 +1644,7 @@ class MissionStateMachine:
                 "native_side_effect_class": str(payload.get("native_side_effect_class") or "")[:64],
                 "source_provider": str(payload.get("source_provider") or "")[:120],
                 "source_model": str(payload.get("source_model") or "")[:160],
+                "model_independence_verified": payload.get("model_independence_verified") is True,
                 "review_result": normalize_review_result(payload.get("review_result")),
                 **(token_breakdown or {}),
                 "recorded_at": str(payload.get("recorded_at") or "")[:64],
