@@ -20,7 +20,6 @@ No database, provider, network or production resource is used.
 """
 from __future__ import annotations
 
-import hashlib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
@@ -85,11 +84,6 @@ class InMemoryDurableColonyStore:
         self.fail_artifact_writes = 0
         self.fail_signal_writes = 0
 
-        # The real store projection omits objective_sha256, so the wrapper's
-        # objective-binding check is skipped in production. Tests that need to
-        # exercise that branch opt in and bind a comparable hash.
-        self.expose_receipt_objective_hash = False
-
         self._claim_counter = 0
         self._wave_counter = 0
         self._clock = 0
@@ -133,6 +127,40 @@ class InMemoryDurableColonyStore:
         }
 
     # --- artifact / signal writes ---------------------------------------
+
+    async def read_colony_artifact_stream(
+        self, *, workspace_id: str, mission_id: str, kind: str,
+        author_role: str, task_id: str,
+    ) -> Mapping[str, Any]:
+        versions = [
+            int(row["version"])
+            for row in self.artifacts.values()
+            if row["workspace_id"] == workspace_id
+            and row["mission_id"] == mission_id
+            and row["kind"] == kind
+            and row["author_role"] == author_role
+            and row["task_id"] == task_id
+        ]
+        return {
+            "workspace_id": workspace_id,
+            "mission_id": mission_id,
+            "kind": kind,
+            "author_role": author_role,
+            "task_id": task_id,
+            "max_version": max(versions) if versions else 0,
+        }
+
+    async def read_colony_artifact(
+        self, *, workspace_id: str, mission_id: str, entry_id: str,
+    ) -> Mapping[str, Any] | None:
+        row = self.artifacts.get(entry_id)
+        if (
+            row is None
+            or row["workspace_id"] != workspace_id
+            or row["mission_id"] != mission_id
+        ):
+            return None
+        return dict(row)
 
     async def publish_colony_artifact(self, **kwargs: Any) -> Mapping[str, Any]:
         self.artifact_calls.append(dict(kwargs))
@@ -383,6 +411,9 @@ class InMemoryDurableColonyStore:
         }
 
     def _agent_projection(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        # Mirrors MissionRuntimeStore.get_worker_wave, which projects both the
+        # objective and input fingerprints so the colony replay guard can bind
+        # a retry to the exact durable request.
         projected = {
             key: row.get(key)
             for key in (
@@ -392,14 +423,14 @@ class InMemoryDurableColonyStore:
                 "task_id",
                 "engine_id",
                 "capability",
+                "objective_sha256",
+                "input_sha256",
                 "estimated_tokens",
                 "status",
                 "result_summary",
                 "stop_reason",
             )
         }
-        if self.expose_receipt_objective_hash:
-            projected["objective_sha256"] = row.get("objective_sha256", "")
         return projected
 
     async def admit_worker_wave(self, **kwargs: Any) -> Mapping[str, Any]:
@@ -506,24 +537,6 @@ class InMemoryDurableColonyStore:
         wave["result_summary"] = dict(result_summary or {})
         wave["updated_at"] = self._stamp()
         return {"status": status}
-
-    # --- receipt helpers -------------------------------------------------
-
-    def set_receipt_objective_hash(
-        self, *, wave_id: str, agent_id: str, objective: str
-    ) -> None:
-        """Bind a receipt to an objective using the hash the wrapper compares.
-
-        The real store projection omits this column today; tests opt in through
-        ``expose_receipt_objective_hash`` to prove the wrapper's branch.
-        """
-        for row in self.waves[wave_id]["agents"]:
-            if row["agent_id"] == agent_id:
-                row["objective_sha256"] = hashlib.sha256(
-                    str(objective or "").strip()[:4000].encode("utf-8")
-                ).hexdigest()
-                return
-        raise KeyError(agent_id)
 
 
 class DeterministicColonyRuntime:

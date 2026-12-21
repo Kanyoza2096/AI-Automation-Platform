@@ -51,19 +51,31 @@ and covers:
   releases them, and a publication failure after a completed wave is surfaced
   as degraded rather than fabricated as persisted success.
 
-## Known projection caveat (not fixed here)
+## Request-fingerprint contract
 
-The proof is test-only. Two production details remain outside its scope:
+The durable receipt binds each wave agent to its request through two
+fingerprints, both persisted by the real admission RPC and projected by the real
+`MissionRuntimeStore.get_worker_wave`:
 
-1. `MissionRuntimeStore.get_worker_wave` does not select `objective_sha256`, so
-   the wrapper's objective-binding check is skipped in production.
-2. `worker_loop` stores `sha256(json.dumps(objective))` while `colony` compares
-   `sha256(objective)`. Even if the column were projected, an identical replay
-   would be rejected.
+1. `objective_sha256` — canonical hash of the normalized objective.
+2. `input_sha256` — canonical hash of the stable durable inputs (caller inputs
+   plus the deterministic colony work key), never the derived peer-context
+   block.
 
-The objective-rejection test therefore opts the in-memory receipt into exposing
-a comparable hash, which proves the wrapper branch. Wiring the real projection
-or aligning the hash functions is a separate production change.
+The colony replay path compares both before repairing publications or
+dispatching anything. A same-key retry with a changed objective or changed
+inputs is rejected as `colony_wave_replay_request_mismatch`; an identical retry
+replays the persisted receipt without re-running an adapter or reacquiring a
+claim.
+
+`tests/test_director_colony_receipt_fingerprint_regression.py` pins this
+contract against the real wrapper and the real store projection: changed
+objective, changed inputs, stale/uncertain receipt, idempotent retry, tenant
+scoping, and digest determinism.
+
+The harness mirrors the real projection (it always exposes both fingerprints),
+so the replay tests exercise the production branch rather than an opt-in
+test-double flag.
 
 ## Run
 
