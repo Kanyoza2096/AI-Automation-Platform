@@ -250,7 +250,12 @@ def test_durable_signals_and_policy_proposals_survive_learner_restart():
         store=store,
     )
     assert restarted.signals_for("ws-a") == (signal,)
-    replayed = restarted.ingest(verified_cycle)
+    replay_learner = OODALearner(
+        verification_authority=first.verification_authority,
+        evidence_registry=first.evidence_registry,
+        store=store,
+    )
+    replayed = replay_learner.ingest(verified_cycle)
     assert replayed.signal_id == signal.signal_id
     assert len(store.signals) == 1
     assert restarted.proposal(proposal.proposal_id).status == "PROPOSED"
