@@ -1313,3 +1313,45 @@ async def test_review_materialization_preserves_long_evidence_reference_ids():
     assert long_ref in materialized_refs
     assert REVIEW_REF in materialized_refs
     assert store.task["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_auto_review_permission_hold_preserves_completed_task_result():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.9)
+    writer = ScriptedAdapter(
+        WRITER_ENGINE,
+        WRITER_CAPABILITY,
+        [{"summary": "The writer completed its task with persisted evidence."}],
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE,
+        REVIEWER_CAPABILITY,
+        [{"summary": "Independent review must remain held without workspace permission."}],
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await _complete_task(runtime, store, prefix="auto-review-permission-hold")
+
+    store.workspace_admission_policy["allowed_specialists"] = [
+        pair for pair in store.workspace_admission_policy["allowed_specialists"]
+        if pair != {"engine_id": REVIEWER_ENGINE, "capability": REVIEWER_CAPABILITY}
+    ]
+
+    snapshot, contribution, review_error = await runtime.execute_approved_task_with_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id=WRITER_ENGINE,
+        objective="Draft the requested task.",
+        inputs={"reference": "Proverbs 3:5-6"},
+        idempotency_prefix="execute:auto-review-permission-hold",
+        correlation_id="corr:auto-review-permission-hold",
+        operator_id="operator-1",
+    )
+
+    assert contribution.status == "completed"
+    assert review_error == "specialist_not_authorized"
+    assert snapshot.state_snapshot["task_status"][store.task_id] == "completed"
+    assert not snapshot.state_snapshot.get("task_reviews", {}).get(store.task_id)
+    assert len(writer.calls) == 1
+    assert reviewer.calls == []
