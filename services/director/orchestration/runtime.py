@@ -3197,45 +3197,48 @@ class MissionOrchestrationRuntime:
         review_round: int,
         estimated_tokens: int,
     ) -> dict[str, Any]:
-        """Select one registered, independent reviewer pair for the task.
+        """Select a registered, explicitly review-capable workspace adapter.
 
-        The reviewer must be a registered adapter pair, must not be the
-        canonical executor, and must satisfy the task's persisted specialist
-        allowlist when one exists. No capability is invented or registered.
+        The task-level allowed_specialists list binds the task executor. Review
+        is a separate governed boundary: only adapters that explicitly declare
+        review_capabilities are candidates, and the persisted workspace policy
+        is checked independently by spawn_agent and the registry's final invoke
+        guard. This avoids silently widening the task executor's specialist
+        roster and never bypasses workspace authorization.
         """
         executor_engine = str(assignment.get("engine_id") or "").strip()
         if not executor_engine:
             raise MissionTransitionRejected("task_review_requires_canonical_assignment")
-        allowed_raw = task_payload.get("allowed_specialists")
-        if not isinstance(allowed_raw, (list, tuple)) or not allowed_raw:
-            raise MissionTransitionRejected("review_specialist_allowlist_required")
-        allowed_pairs = {
-            (str(item.get("engine_id") or "").strip(), str(item.get("capability") or "").strip())
-            for item in allowed_raw[:16]
-            if isinstance(item, Mapping)
-            and str(item.get("engine_id") or "").strip()
-            and str(item.get("capability") or "").strip()
-        }
         eligible: list[tuple[str, str]] = []
         for adapter in self.adapters.describe():
             if not isinstance(adapter, Mapping):
                 continue
             engine_id = str(adapter.get("engine_id") or "").strip()
-            if not engine_id or engine_id == executor_engine:
+            if (
+                not engine_id
+                or engine_id == executor_engine
+                or adapter.get("scope_type") != "workspace"
+                or adapter.get("authority") != "none"
+            ):
                 continue
-            declared_review = {
-                str(capability).strip()
-                for capability in (adapter.get("review_capabilities") or [])
-                if str(capability).strip()
+            registered_capabilities = {
+                str(value).strip()
+                for value in (adapter.get("capabilities") or [])
+                if str(value).strip()
             }
-            for capability in declared_review:
-                pair = (engine_id, capability)
-                if pair in allowed_pairs:
-                    eligible.append(pair)
+            declared_review = {
+                str(value).strip()
+                for value in (adapter.get("review_capabilities") or [])
+                if str(value).strip()
+            }
+            for capability in declared_review & registered_capabilities:
+                if self.adapters.is_review_capable(engine_id, capability):
+                    eligible.append((engine_id, capability))
         if not eligible:
             raise MissionTransitionRejected("review_blocked_no_authorized_reviewer")
-        # Prefer a stable ordering among explicitly review-capable, allowlisted
-        # pairs. No ordinary drafting/health/platform capability is eligible.
+        # Stable selection among genuine review adapters only. The separate
+        # persisted workspace policy remains the permission source at spawn
+        # and invoke; registry metadata alone never authorizes a reviewer.
         engine_id, capability = min(set(eligible))
         identity = f"{mission_id}|{task_id}|{engine_id}|{capability}|{review_round}"
         agent_id = "review-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
