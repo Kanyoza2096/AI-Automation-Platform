@@ -62,6 +62,12 @@ The proof is based on the corrected #870 runtime contract:
 - The in-memory durable store projects both hashes, so identical replays pass
   and changed objectives or durable inputs fail before adapter redispatch.
 
+`tests/test_director_colony_receipt_fingerprint_regression.py` pins this
+contract against the real wrapper and the real store projection: changed
+objective, changed inputs, stale/uncertain receipt, idempotent retry, tenant
+scoping, and digest determinism. The Phase 5 replay tests use the real persisted
+fingerprint rather than a test-double hash injection.
+
 The proof remains a deterministic integration test: it exercises the real
 colony wrapper and replay checks but does not replace PostgreSQL concurrency
 tests or certify production operations.

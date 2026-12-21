@@ -486,17 +486,12 @@ async def test_same_key_with_changed_agent_set_is_rejected():
     assert len(harness.store.claim_attempts) == claims
 
 
-async def test_same_key_with_changed_objective_is_rejected_when_receipt_binds_it():
+async def test_same_key_with_changed_objective_is_rejected():
     harness = _harness({"agent-a": _agent("task-1", "research")})
     await harness.run_colony(
         agent_ids=["agent-a"],
         objectives={"agent-a": "original objective"},
         idempotency_prefix="colony-objective-0001",
-    )
-    wave_id = next(iter(harness.store.waves))
-    harness.store.expose_receipt_objective_hash = True
-    harness.store.set_receipt_objective_hash(
-        wave_id=wave_id, agent_id="agent-a", objective="original objective"
     )
     calls = len(harness.runtime.calls)
 
@@ -510,17 +505,12 @@ async def test_same_key_with_changed_objective_is_rejected_when_receipt_binds_it
     assert len(harness.runtime.calls) == calls
 
 
-async def test_same_key_with_identical_objective_and_bound_receipt_replays():
+async def test_same_key_with_identical_objective_replays_from_real_receipt():
     harness = _harness({"agent-a": _agent("task-1", "research")})
     await harness.run_colony(
         agent_ids=["agent-a"],
         objectives={"agent-a": "original objective"},
         idempotency_prefix="colony-objective-0002",
-    )
-    wave_id = next(iter(harness.store.waves))
-    harness.store.expose_receipt_objective_hash = True
-    harness.store.set_receipt_objective_hash(
-        wave_id=wave_id, agent_id="agent-a", objective="original objective"
     )
     calls = len(harness.runtime.calls)
 
