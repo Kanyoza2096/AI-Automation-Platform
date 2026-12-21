@@ -121,6 +121,7 @@ class MemoryMissionStore:
             "allowed_specialists": [
                 {"engine_id": "content_intelligence", "capability": "research.analyze"},
                 {"engine_id": "meta_engine", "capability": "research.analyze"},
+                {"engine_id": "meta_engine", "capability": "review.analyze"},
                 {"engine_id": "independent_reviewer", "capability": "review.evaluate"},
                 {"engine_id": "condition_engine", "capability": "research.analyze"},
                 {"engine_id": "condition_engine", "capability": "calculate_brand_health"},
@@ -1711,8 +1712,11 @@ def test_default_registry_requires_explicit_workspace_brand_verifier():
     descriptions = {item["engine_id"]: item for item in registry.describe()}
     assert set(descriptions) == {
         "content_intelligence", "content_drafting", "condition_engine",
-        "knowledge_base", "meta_engine",
+        "independent_reviewer", "knowledge_base", "meta_engine",
     }
+    assert descriptions["independent_reviewer"]["scope_type"] == "workspace"
+    assert descriptions["independent_reviewer"]["authority"] == "none"
+    assert descriptions["independent_reviewer"]["review_capabilities"] == ["review.evaluate"]
     assert descriptions["knowledge_base"]["scope_type"] == "workspace"
     assert descriptions["knowledge_base"]["authority"] == "none"
     assert "knowledge.retrieve_brand_material" in descriptions["knowledge_base"]["capabilities"]
