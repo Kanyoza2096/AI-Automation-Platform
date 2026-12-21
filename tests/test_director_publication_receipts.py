@@ -423,3 +423,79 @@ def test_publication_projection_does_not_invent_a_success_when_outbox_is_missing
     assert projection["classification"] == "receipt_recorded_outbox_missing"
     assert projection["outbox_record_found"] is False
     assert projection["canonical_tasks_executed"] is False
+
+
+def test_summary_distinguishes_outbox_lookup_failure_from_missing_row():
+    receipt = _receipt(status="published", platform_post_reference_present=True)
+    summary = summarize_publication_receipts(
+        [receipt],
+        outbox_states={"obx_director_1": {"lookup_error": True}},
+        task_statuses={"task-runtime-test": "planned"},
+    )
+
+    assert summary["classification"] == "outbox_lookup_unavailable"
+    assert summary["outbox_record_found"] is False
+    assert summary["provider_outcome_uncertain"] is True
+    assert summary["canonical_tasks_executed"] is False
+    assert summary["canonical_tasks_verified"] is False
+
+
+def test_projection_preserves_outbox_lookup_error_as_uncertain(monkeypatch):
+    from services.director import api
+    import core.publish_outbox as outbox_module
+
+    def unavailable(item_id, workspace_id=None):
+        raise RuntimeError("temporary storage read failure")
+
+    monkeypatch.setattr(outbox_module.publish_outbox, "get", unavailable)
+    projection = api._publication_projection(
+        {
+            "publication_receipts": [
+                _receipt(status="queued")
+            ],
+            "task_status": {"task-runtime-test": "planned"},
+        },
+        workspace_id="workspace-runtime-test",
+    )
+
+    assert projection["classification"] == "outbox_lookup_unavailable"
+    assert projection["provider_outcome_uncertain"] is True
+    assert projection["outbox_record_found"] is False
+
+
+def test_summary_reports_missing_outbox_for_queued_receipt_after_successful_lookup():
+    summary = summarize_publication_receipts(
+        [_receipt(status="queued")],
+        outbox_states={},
+        task_statuses={"task-runtime-test": "planned"},
+    )
+
+    assert summary["classification"] == "receipt_recorded_outbox_missing"
+    assert summary["outbox_record_found"] is False
+    assert summary["canonical_tasks_executed"] is False
+    assert summary["canonical_tasks_verified"] is False
+    assert summary["execution_authority_granted"] is False
+
+
+def test_projection_reports_missing_outbox_for_queued_receipt(monkeypatch):
+    from services.director import api
+    import core.publish_outbox as outbox_module
+
+    monkeypatch.setattr(
+        outbox_module.publish_outbox,
+        "get",
+        lambda item_id, workspace_id=None: None,
+    )
+
+    projection = api._publication_projection(
+        {
+            "publication_receipts": [_receipt(status="queued")],
+            "task_status": {"task-runtime-test": "planned"},
+        },
+        workspace_id="workspace-runtime-test",
+    )
+
+    assert projection["classification"] == "receipt_recorded_outbox_missing"
+    assert projection["outbox_record_found"] is False
+    assert projection["canonical_tasks_executed"] is False
+    assert projection["canonical_tasks_verified"] is False

@@ -1,0 +1,50 @@
+name: PostScheduler Director-Hold Regression Tests
+
+on:
+  pull_request:
+    paths:
+      - "scheduler/post_scheduler.py"
+      - "routes/owner.py"
+      - "routes/owner_commands.py"
+      - "tests/test_post_scheduler_director_only.py"
+      - "tests/test_legacy_owner_news_safe_hold.py"
+      - ".github/workflows/post-scheduler-director-hold-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: post-scheduler-director-hold-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  post-scheduler-director-hold:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out pull request source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest beautifulsoup4
+      - name: Run Director-only legacy scheduler regressions when supplied by the PR
+        run: |
+          test_files=()
+          if [ -f tests/test_post_scheduler_director_only.py ]; then
+            test_files+=(tests/test_post_scheduler_director_only.py)
+          fi
+          if [ -f tests/test_legacy_owner_news_safe_hold.py ]; then
+            test_files+=(tests/test_legacy_owner_news_safe_hold.py)
+          fi
+          if [ "${#test_files[@]}" -gt 0 ]; then
+            python -m pytest -q "${test_files[@]}"
+          else
+            echo "The focused scheduler tests are introduced by the dependent safe-hold PR."
+          fi
