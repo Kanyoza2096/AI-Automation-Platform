@@ -28,12 +28,21 @@ from services.director.orchestration.review_policy import (
     REVIEW_DEPTH_NONE,
     derive_review_policy,
 )
+from services.director.evidence_verification import (
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
 from tests.test_director_mission_runtime import MemoryMissionStore
+from tests.verification_support import (
+    attach_trusted_verification,
+    issue_with_authority_key,
+)
 
 
 class ScriptedAdapter:
     """Registered advisory adapter with deterministic, per-call scripted output."""
 
+    scope_type = "workspace"
     max_concurrency = 1
     timeout_seconds = 5.0
 
@@ -59,6 +68,7 @@ class ScriptedAdapter:
         self.calls.append(context)
         step = self.script[min(len(self.calls) - 1, len(self.script) - 1)]
         review_result = {}
+        review_evidence = []
         if self.review_capabilities and step.get("review") is not False:
             explicit = step.get("review")
             review_result = dict(explicit) if isinstance(explicit, dict) else {}
@@ -142,13 +152,14 @@ class ScriptedAdapter:
 class FailingReviewerAdapter:
     """Review-capable adapter whose invocation outcome is unknown."""
 
+    scope_type = "workspace"
     max_concurrency = 1
     timeout_seconds = 5.0
 
     def __init__(self):
-        self.engine_id = "review_engine"
-        self.capabilities = frozenset({"review.verify_task"})
-        self.review_capabilities = frozenset({"review.verify_task"})
+        self.engine_id = "independent_reviewer"
+        self.capabilities = frozenset({"review.evaluate"})
+        self.review_capabilities = frozenset({"review.evaluate"})
         self.calls = []
 
     async def invoke(self, context):
@@ -156,8 +167,8 @@ class FailingReviewerAdapter:
         raise RuntimeError("seeded_reviewer_outcome_unknown")
 
 
-WRITER_ENGINE = "content_intelligence"
-WRITER_CAPABILITY = "draft.write"
+WRITER_ENGINE = "content_drafting"
+WRITER_CAPABILITY = "content.draft_text"
 REVIEWER_ENGINE = "independent_reviewer"
 REVIEWER_CAPABILITY = "review.evaluate"
 REVIEW_REF = "witness:hebrew-text:proverbs-3-5-6"
@@ -257,6 +268,35 @@ def _seed_task_payload(
         store.task["payload"]["success_criteria"] = [ACCEPTANCE_CRITERION]
 
 
+def _independent_verification_record(store: MemoryMissionStore, runtime, *, verification_id: str):
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    evidence_refs = tuple(task_result.get("evidence_refs") or ())
+    authority, _, registry = attach_trusted_verification(
+        runtime,
+        evidence_refs,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+    )
+    record = build_verification_record(
+        verification_id=verification_id,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        verifier_id="independent-reviewer",
+        producer_id=str(task_result.get("engine_id") or ""),
+        method="independent_review",
+        independent=True,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        result="PASS",
+        reason="independent review of persisted task evidence",
+    )
+    issued = issue_with_authority_key(authority, record)
+    registry.add_verification(issued)
+    return issued
+
+
 @pytest.mark.asyncio
 async def test_simple_task_selects_minimal_workforce_and_skips_review():
     store = MemoryMissionStore()
@@ -296,6 +336,9 @@ async def test_simple_task_selects_minimal_workforce_and_skips_review():
         idempotency_key="verify-simple",
         correlation_id="corr:simple",
         auto_complete=True,
+        verification=_independent_verification_record(
+            store, runtime, verification_id="verification-simple"
+        ),
     )
     assert verified.state_snapshot["task_status"][store.task_id] == "verified"
     assert verified.status == "completed"
@@ -642,6 +685,9 @@ async def test_reviewer_challenge_causes_bounded_revision_and_re_review():
             }
         ],
         auto_complete=True,
+        verification=_independent_verification_record(
+            store, runtime, verification_id="verification-fixture"
+        ),
     )
     assert verified.state_snapshot["task_status"][store.task_id] == "verified"
     assert verified.status == "completed"
@@ -930,7 +976,15 @@ async def test_review_depth_cannot_be_downgraded_by_caller_overrides():
     store = MemoryMissionStore()
     _seed_task_payload(store, complexity=0.85, risk="critical")
     writer = ScriptedAdapter(
-        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "High-risk task completed."}]
+        WRITER_ENGINE,
+        WRITER_CAPABILITY,
+        [{
+            "summary": "High-risk task completed.",
+            "evidence": ({
+                "ref": "witness:critical-second-source",
+                "snippet": "Second persisted source for the critical review.",
+            },),
+        }],
     )
     reviewer = ScriptedAdapter(
         REVIEWER_ENGINE, REVIEWER_CAPABILITY,
@@ -1048,7 +1102,7 @@ async def test_review_fails_closed_without_a_registered_review_specialist():
     store = MemoryMissionStore()
     _seed_task_payload(store, complexity=0.9)
     writer = ScriptedAdapter(
-        "test_writer", "draft.write", [{"summary": "High-complexity draft."}]
+        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "High-complexity draft."}]
     )
     registry = AdapterRegistry()
     registry.register(writer)
@@ -1057,7 +1111,7 @@ async def test_review_fails_closed_without_a_registered_review_specialist():
     )
     await runtime.assign_task(
         mission_id=store.mission_id, workspace_id=store.workspace_id,
-        task_id=store.task_id, engine_id="test_writer", capability="draft.write",
+        task_id=store.task_id, engine_id=WRITER_ENGINE, capability=WRITER_CAPABILITY,
         idempotency_key="assign:prod-no-review", correlation_id="corr:prod-no-review",
     )
     approved_at = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
@@ -1069,7 +1123,7 @@ async def test_review_fails_closed_without_a_registered_review_specialist():
     )
     await runtime.execute_approved_task(
         mission_id=store.mission_id, workspace_id=store.workspace_id,
-        task_id=store.task_id, engine_id="test_writer",
+        task_id=store.task_id, engine_id=WRITER_ENGINE,
         objective="Draft the requested task.", inputs={},
         idempotency_prefix="execute:prod-no-review",
         correlation_id="corr:prod-no-review", operator_id="operator-1",
@@ -1200,7 +1254,7 @@ async def test_reviewer_unknown_outcome_blocks_acceptance():
     _seed_task_payload(store, complexity=0.7)
     store.task["payload"]["allowed_specialists"] = [
         {"engine_id": WRITER_ENGINE, "capability": WRITER_CAPABILITY},
-        {"engine_id": "review_engine", "capability": "review.verify_task"},
+        {"engine_id": REVIEWER_ENGINE, "capability": REVIEWER_CAPABILITY},
     ]
     writer = ScriptedAdapter(
         WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "Draft."}]

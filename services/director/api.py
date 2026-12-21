@@ -4934,7 +4934,6 @@ def create_app(director: Director, *, redis_client=None):
                     task_id=task_id,
                     verification=body.verification,
                 )
-                verification=body.verification,
             verify_kwargs = {
                 "mission_id": mission_id,
                 "workspace_id": workspace_id,
@@ -4944,6 +4943,7 @@ def create_app(director: Director, *, redis_client=None):
                 "idempotency_key": body.idempotency_key,
                 "correlation_id": body.correlation_id,
                 "auto_complete": body.auto_complete,
+                "verification": body.verification,
             }
             if body.acceptance_evidence:
                 verify_kwargs["acceptance_evidence"] = [

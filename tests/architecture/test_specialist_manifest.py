@@ -171,7 +171,7 @@ def test_default_adapter_registry_has_validated_manifests_for_every_adapter() ->
         'independent_reviewer', 'knowledge_base', 'meta_engine',
     }
     reviewer = next(item for item in descriptions if item["engine_id"] == "independent_reviewer")
-    assert reviewer["capabilities"] == []
+    assert reviewer["capabilities"] == ["review.evaluate"]
     assert reviewer["review_capabilities"] == ["review.evaluate"]
     assert reviewer["scope_type"] == "workspace"
     assert reviewer["authority"] == "none"

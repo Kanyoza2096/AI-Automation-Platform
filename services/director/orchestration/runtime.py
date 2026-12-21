@@ -1545,11 +1545,36 @@ class MissionOrchestrationRuntime:
                 bounded[name] = value
             elif isinstance(value, (list, tuple)):
                 bounded[name] = [
-                    item[:500] if isinstance(item, str) else item
+                    MissionOrchestrationRuntime._bounded_input_item(item)
                     for item in list(value)[:10]
-                    if isinstance(item, (str, int, float, bool)) or item is None
                 ]
+                bounded[name] = [item for item in bounded[name] if item is not None]
         return bounded
+
+    @staticmethod
+    def _bounded_input_item(item: Any) -> Any:
+        """Bound one list item, preserving small structured mappings.
+
+        Review dispatch carries materialized evidence as a list of mappings.
+        Dropping those items would silently starve the reviewer, so nested
+        mappings are bounded field-by-field instead of discarded.
+        """
+        if isinstance(item, str):
+            return item[:500]
+        if isinstance(item, bool) or item is None or isinstance(item, (int, float)):
+            return item
+        if isinstance(item, Mapping):
+            bounded_item: dict[str, Any] = {}
+            for key, value in list(item.items())[:12]:
+                name = str(key).strip()[:80]
+                if not name:
+                    continue
+                if isinstance(value, str):
+                    bounded_item[name] = value[:2000]
+                elif isinstance(value, bool) or value is None or isinstance(value, (int, float)):
+                    bounded_item[name] = value
+            return bounded_item or None
+        return None
 
     @staticmethod
     def _sha256_json(value: Any) -> str:
@@ -3086,14 +3111,16 @@ class MissionOrchestrationRuntime:
                 if ref in by_ref:
                     raise MissionTransitionRejected("review_evidence_duplicate_reference")
                 by_ref[ref] = row
+        # task_result.evidence_refs is a bounded, accumulated projection. The
+        # exact attempt's persisted evidence event is the canonical source, so
+        # materialize from the event itself. Reference-only rows are omitted
+        # rather than treated as reviewable content; if nothing materializes,
+        # review fails closed.
         materialized: list[dict[str, str]] = []
-        for ref in sorted(expected_refs):
-            row = by_ref.get(ref)
-            if row is None:
-                raise MissionTransitionRejected("review_evidence_reference_not_in_source_event")
+        for ref, row in by_ref.items():
             body = str(row.get("snippet") or row.get("content") or "").strip()
             if not body:
-                raise MissionTransitionRejected("review_evidence_content_missing")
+                continue
             body = body[:2000]
             digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
             declared = str(row.get("snippet_sha256") or "").strip().lower()
@@ -3107,6 +3134,8 @@ class MissionOrchestrationRuntime:
                 "snippet": body,
                 "evidence_sha256": digest,
             })
+            if len(materialized) >= 8:
+                break
         if not materialized:
             raise MissionTransitionRejected("review_evidence_content_missing")
         return materialized
