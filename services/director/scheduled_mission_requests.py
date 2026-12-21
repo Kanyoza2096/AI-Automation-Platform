@@ -14,8 +14,31 @@ from typing import Any, Mapping
 
 REQUEST_SCHEMA = "kdo.director.scheduled-content-mission-request.v1"
 _REQUEST_NAMESPACE = uuid.UUID("3e6957fd-b34e-44e4-83f7-c96a59b4e63d")
+_MANUAL_IDEMPOTENCY_NAMESPACE = uuid.UUID("a1f4c2d6-6b7e-4c2a-9d3f-1e5b8c7a2f90")
 _VALID_SOURCES = {"scheduled", "queued_retry", "dead_letter_retry"}
 _INVALID_WORKSPACE_IDS = {"", "default", "unbound", "platform"}
+
+
+def derive_manual_request_nonce(
+    workspace_id: str, idempotency_key: str | None,
+) -> str | None:
+    """Map a client idempotency key to a stable manual Director request nonce.
+
+    A manual retry that presents the same idempotency key inside the same
+    workspace must resolve to the same ``request_id`` (and therefore the same
+    correlation id and request fingerprint) so the durable inbox dedupes it to a
+    single mission. ``None`` is returned when no key is supplied so the caller
+    can mint a fresh nonce for a genuinely new request.
+    """
+    key = str(idempotency_key or "").strip()
+    workspace = str(workspace_id or "").strip()
+    if not key or not workspace:
+        return None
+    return str(
+        uuid.uuid5(
+            _MANUAL_IDEMPOTENCY_NAMESPACE, f"manual-intake|{workspace}|{key}"
+        )
+    )
 
 
 def _canonical_sha256(value: Mapping[str, Any]) -> str:
@@ -333,6 +356,7 @@ __all__ = [
     "REQUEST_SCHEMA",
     "build_scheduled_mission_request",
     "build_manual_mission_request",
+    "derive_manual_request_nonce",
     "validate_scheduled_mission_request",
     "validate_manual_mission_request",
     "validate_director_mission_request",

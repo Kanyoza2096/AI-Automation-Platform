@@ -271,13 +271,26 @@ async def workflow_trigger(
                 )
             from uuid import uuid4
             from services.director import get_director
-            from services.director.scheduled_mission_requests import build_manual_mission_request
+            from services.director.scheduled_mission_requests import (
+                build_manual_mission_request,
+                derive_manual_request_nonce,
+            )
             objective = body.get("objective") if isinstance(body, dict) else None
             if objective is not None and (not isinstance(objective, str) or not objective.strip() or len(objective) > 4000):
                 return _err("objective must be a non-empty string of at most 4000 characters", 400)
             platform = body.get("platform", "facebook") if isinstance(body, dict) else "facebook"
             if not isinstance(platform, str) or not platform.strip() or len(platform) > 40:
                 return _err("platform must be a non-empty string of at most 40 characters", 400)
+            idempotency_key = (
+                request.headers.get("Idempotency-Key")
+                or (body.get("idempotency_key") if isinstance(body, dict) else None)
+            )
+            if idempotency_key is not None:
+                if not isinstance(idempotency_key, str) or len(idempotency_key) > 256:
+                    return _err(
+                        "Idempotency-Key must be a string of at most 256 characters", 400
+                    )
+                idempotency_key = idempotency_key.strip() or None
 
             director = await get_director()
             director_store = getattr(director, "store", None) if director else None
@@ -285,6 +298,9 @@ async def workflow_trigger(
             if supabase is None:
                 return _err("Director intake is unavailable; no publishing job was created", 503)
 
+            request_nonce = (
+                derive_manual_request_nonce(workspace_id, idempotency_key) or str(uuid4())
+            )
             request_envelope = build_manual_mission_request(
                 workspace_id=workspace_id,
                 brand_id=brand_id,
@@ -300,7 +316,7 @@ async def workflow_trigger(
                     "checks, hand it to the existing governed publishing pipeline. "
                     "The trigger itself grants no execution or publishing authority."
                 ),
-                request_nonce=str(uuid4()),
+                request_nonce=request_nonce,
                 publication_intent=True,
             )
             receipt_response = await _async_wrap(

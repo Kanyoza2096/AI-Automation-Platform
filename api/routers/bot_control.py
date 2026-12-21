@@ -133,6 +133,16 @@ async def force_post(
                 platform = _brand_publish_platform(brand)
             if not isinstance(platform, str) or not platform.strip() or len(platform) > 40:
                 return _err("platform must be a non-empty string of at most 40 characters", 400)
+            idempotency_key = (
+                request.headers.get("Idempotency-Key")
+                or (body.get("idempotency_key") if isinstance(body, dict) else None)
+            )
+            if idempotency_key is not None:
+                if not isinstance(idempotency_key, str) or len(idempotency_key) > 256:
+                    return _err(
+                        "Idempotency-Key must be a string of at most 256 characters", 400
+                    )
+                idempotency_key = idempotency_key.strip() or None
             try:
                 intake = await submit_manual_content_mission(
                     container=container,
@@ -140,6 +150,7 @@ async def force_post(
                     brand_id=brand_id,
                     platform=platform,
                     objective=objective,
+                    idempotency_key=idempotency_key,
                 )
             except ManualContentIntakeError as exc:
                 return _err(str(exc), exc.status_code)
