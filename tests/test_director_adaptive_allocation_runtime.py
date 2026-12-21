@@ -6,7 +6,7 @@ registered and no workspace policy is exercised.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -20,8 +20,10 @@ from services.director.orchestration.swarm_planning import SwarmCandidate, Swarm
 from tests.test_director_mission_runtime import FakeNativeAdapter, MemoryMissionStore
 from tests.workforce_support import workspace_manifest
 
-NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
-OBSERVED = NOW.replace(hour=10).isoformat()
+NOW = datetime.now(timezone.utc)
+# Keep the verified signal fresh relative to wall-clock: the default signal TTL
+# is 24h, so a hard-coded date silently rots into a false failure.
+OBSERVED = (NOW - timedelta(hours=2)).isoformat()
 
 TASK_ID = "task-runtime-test"
 MISSION_ID = "mission-runtime-test"

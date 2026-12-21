@@ -289,3 +289,66 @@ single decision path, blackboard wiring into the worker runtime.
 - This AGENTS.md is untracked and uncommitted; it is NOT part of PR #818.
 - Running pytest in this repo mutates tracked `*.pyc` files; restore with
   `git checkout -- '*.pyc'` before committing.
+
+## Durable verified-outcome performance signals (2026-12-21)
+
+Branch `feat/director-verified-performance-projection`, stacked on #860 head
+(`feat/director-bounded-adaptive-allocation`, `ad1a544`). No migration applied,
+no config/permissions/deploy/merge, no job execution.
+
+Answers the #860 gap: a durable, engine-level, independently verified performance
+source. Honours the #868 isolation finding (ledger stays `kdo_verification_writer`
+only; Director/service_role get nothing; attribution never from agent bindings).
+
+- `services/verification/verified_outcomes.py` (verifier): `resolve_canonical_attribution`
+  (from `task_results`, cross-checks `task_assignments`, ignores `agents`),
+  `VerifiedOutcome` (engine==producer, verifier!=producer, PASS/FAIL only),
+  `project_verified_outcome` (returns None on every unsafe case),
+  `sign/verify_verified_outcome_signature`, `PostgresVerifiedOutcomeStore`
+  (append-only, idempotent, row cap), `PostgresVerifiedOutcomeReader`,
+  `PostgresAttributionResolver`.
+- `migrations/20261221120000_kdo_verified_outcomes.sql` (NOT applied): FK to
+  `kdo_verification_records`, forced workspace RLS, append-only trigger, only
+  `kdo_verification_writer` granted; guard rejects `service_role` SELECT.
+- `services/verification/engine.py`: optional projection after signed persist;
+  failure swallowed. Verifier runtime constructs adapters only when
+  `KDO_VERIFICATION_VERIFIED_OUTCOMES_ENABLED` (default off).
+- `services/director/orchestration/verified_outcome_signals.py`: advisory-only
+  `VerifiedOutcomeSignalProvider`, default off, signature-verified via public
+  keys, fail-closed, no authority. Env `KDO_DIRECTOR_VERIFIED_PERFORMANCE_ENABLED`.
+- `docs/VERIFIED_OUTCOME_PERFORMANCE_SIGNAL.md`: design, attribution blocker
+  analysis, transport gap, risks.
+
+Key finding: attribution (engine_id == signed producer_id, capability from
+canonical `task_results`) IS resolvable inside the verifier for unambiguous
+single-agent tasks; ambiguous multi-agent tasks fail closed. Capability is not in
+the signed record, so the verifier captures it in a signed append-only projection
+row bound by `record_hash`. Production transport (verifier internal API -> Director
+reader) is NOT wired; adaptive allocation stays default-off.
+
+Tests: 34 verifier + 16 provider + 6 wiring + 8 migration = 64 unit, plus 11 real
+`postgres:16` path tests in `tests/test_verification_verified_outcomes_postgres.py`.
+The pre-existing #860 TTL rot (`test_director_adaptive_allocation_runtime.py`
+hard-coded `2026-12-20T10:00` against a 24h TTL) is fixed in `4f88860d` by
+deriving the observation from wall-clock; both allocation modules are now gated
+in `director-swarm-focused-tests.yml`.
+
+### Consolidation with #888 (2026-12-21)
+
+#888 (`feat/director-verified-engine-outcome-attribution`, head `0fb5545`) was a
+competing, standalone `staging` implementation on a *different* table
+(`kdo_verified_engine_outcomes`, migration `241_...`). It is CLOSED and must not
+be merged. #889 is canonical because it is a strict superset in trust terms:
+FK to the signed ledger, an Ed25519-signed projection row bound by `record_hash`,
+the verifier-side writer wiring, and the Director-side default-off provider.
+Unique real-Postgres coverage from #888 was ported onto #889's single table:
+FK binding to a persisted signed record and a real-DB producer-mismatch refusal
+(`f404ca25`), plus workflow gating of the provider/wiring suites. No second
+table or schema exists; `tests/test_verification_verified_outcomes_postgres.py`
+asserts `kdo_verified_engine_outcomes` is absent.
+
+Neither #888 nor #889 contains a `SECURITY DEFINER` function: RLS is enforced by
+`FORCE ROW LEVEL SECURITY` + workspace-binding policies, not by definer RPCs.
+The provider stays default-off because the authenticated verifier→Director
+transport is still unimplemented.
+
