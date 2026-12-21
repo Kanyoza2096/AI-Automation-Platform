@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.director.ooda_store import (
+    OODALearningStoreError,
     SupabaseOODALearningStore,
     build_durable_ooda_learner,
 )
