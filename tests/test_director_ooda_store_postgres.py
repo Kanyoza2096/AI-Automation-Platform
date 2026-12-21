@@ -108,7 +108,15 @@ def test_ooda_migration_rpc_scope_replay_and_proposal_state_are_durable():
                     (json.dumps(conflicting), "c" * 64),
                 )
 
-            cross_workspace = dict(signal, signal_id="signal:" + "d" * 32, cycle_id="cycle-b", workspace_id="ws-b")
+            cross_workspace = dict(
+                signal,
+                signal_id="signal:" + "d" * 32,
+                cycle_id="cycle-b",
+                workspace_id="ws-b",
+                verification_record=dict(
+                    signal["verification_record"], workspace_id="ws-b"
+                ),
+            )
             with pytest.raises(psycopg.Error, match="director_ooda_mission_scope_not_found"):
                 cur.execute(
                     "SELECT public.record_director_ooda_learning_signal(%s::jsonb, %s)",
