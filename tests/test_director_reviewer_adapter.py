@@ -185,3 +185,17 @@ async def test_invalid_workspace_scope_and_capability_are_rejected():
             correlation_id=context.correlation_id,
             scope_type="workspace",
         ))
+
+
+@pytest.mark.asyncio
+async def test_reviewer_holds_when_producer_model_identity_is_unknown():
+    gateway = FakeGateway()
+    adapter = IndependentReviewMissionAdapter(gateway)
+
+    result = await adapter.invoke(_context(producer_provider="", producer_model=""))
+
+    assert result.status == "unavailable"
+    assert result.source_metadata["model_independence_verified"] is False
+    assert result.source_metadata["producer_provider"] == ""
+    assert result.source_metadata["producer_model"] == ""
+    assert gateway.calls == []
