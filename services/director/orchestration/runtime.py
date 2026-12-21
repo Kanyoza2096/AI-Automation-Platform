@@ -2541,7 +2541,7 @@ class MissionOrchestrationRuntime:
             },
             evidence_refs=commit_refs,
         )
-        self._ingest_verified_cycle(
+        await self._ingest_verified_cycle(
             snapshot=snapshot,
             task_id=task_id,
             record=record,
@@ -2715,7 +2715,7 @@ class MissionOrchestrationRuntime:
             },
             evidence_refs=evidence_refs,
         )
-        self._ingest_verified_cycle(
+        await self._ingest_verified_cycle(
             snapshot=snapshot,
             task_id=task_id,
             record=verification_record,
@@ -3780,7 +3780,7 @@ class MissionOrchestrationRuntime:
         )
         return assemble_mission_context(request, memory=memory)
 
-    def _ingest_verified_cycle(
+    async def _ingest_verified_cycle(
         self,
         *,
         snapshot: MissionRuntimeSnapshot,
@@ -3833,7 +3833,7 @@ class MissionOrchestrationRuntime:
                 evidence_refs=evidence_refs,
                 verification=record,
             )
-            self.ooda_learner.ingest(cycle)
+            await asyncio.to_thread(self.ooda_learner.ingest, cycle)
         except Exception:
             logger.warning("director_ooda_ingest_failed", exc_info=True)
 
