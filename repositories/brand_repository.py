@@ -187,6 +187,46 @@ class BrandRepository(Repository[Brand]):
                 if b.workspace_id == workspace_id
             ]
 
+    def find_active_by_workspace(self, workspace_id: str) -> List[Brand]:
+        """Return only active brands owned by one workspace."""
+        return [
+            brand for brand in self.find_by_workspace(workspace_id)
+            if str(getattr(getattr(brand, "status", None), "value",
+                          getattr(brand, "status", ""))).lower() == "active"
+        ]
+
+    def list_workspace_ids(self) -> List[str]:
+        """Return distinct concrete workspace ids without reading brand rows.
+
+        This is a metadata projection for the platform scheduler's tenant-root
+        enumeration. It never returns tenant-sensitive brand records.
+        """
+        def concrete(value) -> str:
+            text = str(value or "").strip()
+            return "" if text.lower() in {"", "default", "unbound", "platform"} else text
+
+        if not self.supabase:
+            return sorted({
+                concrete(getattr(brand, "workspace_id", None))
+                for brand in self._in_memory.values()
+            } - {""})
+        try:
+            res = self.supabase.table("brands").select("workspace_id").execute()
+            return sorted({
+                concrete((row or {}).get("workspace_id"))
+                for row in (res.data or [])
+            } - {""})
+        except Exception as e:
+            logger.error(
+                "Failed to list workspace ids: error_type=%s error=%s",
+                type(e).__name__,
+                str(e)[:300],
+            )
+            return sorted({
+                concrete(getattr(brand, "workspace_id", None))
+                for brand in self._in_memory.values()
+            } - {""})
+
     def find_all(self) -> List[Brand]:
         """Return all brands regardless of workspace.
 

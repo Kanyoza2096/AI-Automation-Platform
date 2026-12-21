@@ -6,11 +6,19 @@ from models.automation_job import JobStatus, WorkflowType
 from scheduler import brand_scheduler as scheduler_module
 
 
-def test_manual_queue_processor_only_dispatches_owned_manual_jobs(monkeypatch):
+def test_manual_queue_processor_holds_without_dispatching(monkeypatch):
+    """Queued manual jobs are never dispatched by the scheduler.
+
+    Manual content must enter through the shared Director mission intake. The
+    consumer holds for every flag state and never reads or executes a legacy
+    manual job.
+    """
     scheduler = object.__new__(scheduler_module.BrandScheduler)
     scheduler._job_service = object()
     scheduler.ai_profile = object()
-    scheduler.brand = SimpleNamespace(id="brand-a", workspace_id="workspace-a", name="Brand A")
+    scheduler.brand = SimpleNamespace(
+        id="brand-a", workspace_id="workspace-a", name="Brand A", status="active",
+    )
     scheduler._trigger_workflow = Mock(return_value=True)
 
     owned_manual = SimpleNamespace(
@@ -31,14 +39,16 @@ def test_manual_queue_processor_only_dispatches_owned_manual_jobs(monkeypatch):
         brand_id="brand-a", workspace_id="workspace-a",
         scheduled_for=datetime.now(timezone.utc),
     )
-    monkeypatch.setattr(
-        scheduler_module, "_job_call",
-        lambda *_args, **_kwargs: [owned_manual, other_workspace, scheduled],
-    )
+    find_calls = []
+
+    def _job_call(_service, method, *args, **kwargs):
+        find_calls.append(method)
+        return [owned_manual, other_workspace, scheduled]
+
+    monkeypatch.setattr(scheduler_module, "_job_call", _job_call)
 
     processed = scheduler._process_queued_manual_jobs()
 
-    assert processed == 1
-    scheduler._trigger_workflow.assert_called_once_with(
-        source="manual", existing_job=owned_manual,
-    )
+    assert processed == 0
+    assert find_calls == []
+    scheduler._trigger_workflow.assert_not_called()

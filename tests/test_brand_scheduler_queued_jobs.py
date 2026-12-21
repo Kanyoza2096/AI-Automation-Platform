@@ -17,6 +17,9 @@ class FakeJobService:
         self.archive_calls.append(kwargs)
         return {"job_id": kwargs.get("job_id"), "archived": True} if self.archive_result else None
 
+    def has_recent_provider_outage(self, **_kwargs):
+        return False
+
     def find_by_brand(
         self, brand_id, status=None, limit=50, *, oldest_first=False,
         workspace_id=None, workflow_type=None, source=None,
@@ -37,6 +40,7 @@ def make_job(**overrides):
     now = datetime.now(timezone.utc)
     slot = now - timedelta(hours=2)
     values = {
+        "id": "db-job-default",
         "job_id": "pub_due_slot",
         "brand_id": "brand-a",
         "workspace_id": "workspace-a",
@@ -150,22 +154,38 @@ def test_missing_job_service_is_a_noop():
 
 
 
-def test_workflow_is_not_executed_when_job_transition_to_running_fails():
+def test_workflow_is_not_executed_when_routing_is_disabled(monkeypatch):
+    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
     job = make_job()
     scheduler, service = make_scheduler([job])
     service.transition = Mock(side_effect=RuntimeError("database unavailable"))
     scheduler._trigger_workflow = BrandScheduler._trigger_workflow.__get__(
         scheduler, BrandScheduler
     )
+    scheduler._distributed_lock = SimpleNamespace(
+        acquire=Mock(return_value=True),
+        release=Mock(),
+        is_degraded_local=False,
+    )
+    scheduler._publish_semaphore = SimpleNamespace(
+        acquire=Mock(return_value=True),
+        release=Mock(),
+    )
     scheduler._container = Mock()
 
     assert scheduler._trigger_workflow(source="manual", existing_job=job) is False
-    service.transition.assert_called_once()
+    service.transition.assert_not_called()
+    scheduler._distributed_lock.acquire.assert_not_called()
+    scheduler._publish_semaphore.acquire.assert_not_called()
     scheduler._container.resolve.assert_not_called()
 
-def test_global_publish_lock_released_before_optional_notifications():
+def test_disabled_routing_holds_before_publish_lock_and_notifications(monkeypatch):
+    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
     job = make_job()
     scheduler, _ = make_scheduler([job])
+    scheduler._trigger_workflow = BrandScheduler._trigger_workflow.__get__(
+        scheduler, BrandScheduler
+    )
     lock = SimpleNamespace(
         acquire=Mock(return_value=True),
         release=Mock(),
@@ -178,42 +198,23 @@ def test_global_publish_lock_released_before_optional_notifications():
     scheduler._distributed_lock = lock
     scheduler._publish_semaphore = semaphore
     scheduler._container = Mock()
-    scheduler._container.resolve.return_value = lambda **kwargs: object()
-    scheduler._execute_workflow = Mock(return_value=SimpleNamespace(steps=[
-        SimpleNamespace(step_name="select_topic", ok=True, output={"topic": "Test"}),
-        SimpleNamespace(
-            step_name="publish", ok=True,
-            output={"ok": True, "status": "published", "post_id": "provider-post-1"},
-        ),
-    ]))
+    scheduler._execute_workflow = Mock()
     scheduler._emit = Mock()
-
-    def assert_resources_released():
-        assert lock.release.call_count == 1
-        assert semaphore.release.call_count == 1
-
     job_service = SimpleNamespace(
         transition=Mock(return_value=job),
-        mark_published=Mock(side_effect=lambda *args, **kwargs: assert_resources_released()),
+        mark_published=Mock(),
     )
     scheduler._job_service = job_service
 
-    def assert_released(*args, **kwargs):
-        payload = args[1] if len(args) > 1 else kwargs
-        if payload.get("stage") == "Complete":
-            assert_resources_released()
+    assert scheduler._trigger_workflow(source="manual", existing_job=job) is False
+    lock.acquire.assert_not_called()
+    semaphore.acquire.assert_not_called()
+    scheduler._execute_workflow.assert_not_called()
+    job_service.transition.assert_not_called()
+    job_service.mark_published.assert_not_called()
 
-    scheduler._emit_dashboard = Mock(side_effect=assert_released)
-    scheduler._notify_webhooks = Mock(side_effect=assert_released)
-    scheduler._metrics.record_publish_success = Mock()
-
-    assert scheduler._trigger_workflow(source="manual", existing_job=job) is True
-    job_service.mark_published.assert_called_once()
-    assert_resources_released()
-
-
-
-def test_due_manual_job_query_is_workspace_scoped():
+def test_due_manual_jobs_are_held_without_a_legacy_query(monkeypatch):
+    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
     job = make_job(
         job_id="manual-job",
         workflow_type=WorkflowType.MANUAL_PUBLISH,
@@ -221,10 +222,8 @@ def test_due_manual_job_query_is_workspace_scoped():
     )
     scheduler, service = make_scheduler([job])
 
-    assert scheduler._process_queued_manual_jobs() == 1
-    assert service.calls[0]["workspace_id"] == "workspace-a"
-    assert service.calls[0]["workflow_type"] == WorkflowType.MANUAL_PUBLISH
-    assert service.calls[0]["source"] == "manual"
+    assert scheduler._process_queued_manual_jobs() == 0
+    assert service.calls == []
 
 def test_delegated_slot_is_not_recreated_or_retried():
     delegated = make_job(status=JobStatus.DELEGATED)
@@ -244,10 +243,11 @@ def test_delegated_slot_is_not_recreated_or_retried():
     assert signal == "SLOT_DELEGATED"
     service.find_by_idempotency_key.assert_called_once()
 
-def test_scheduled_director_handoff_moves_job_out_of_queued(monkeypatch):
-    job = make_job(id="db-job-1")
+def test_scheduled_director_handoff_moves_retry_pending_job_to_delegated(monkeypatch):
+    job = make_job(id="db-job-1", status=JobStatus.RETRY_PENDING)
     scheduler, service = make_scheduler([])
     service.find_by_idempotency_key = Mock(return_value=job)
+    service.reset_to_pending = Mock(return_value=job)
     service.transition = Mock(
         side_effect=lambda current, status: (
             setattr(current, "status", status) or current
@@ -267,9 +267,11 @@ def test_scheduled_director_handoff_moves_job_out_of_queued(monkeypatch):
     )
     scheduler._emit = Mock(return_value=True)
     scheduler._container = Mock()
-    monkeypatch.setattr(
-        "scheduler.brand_scheduler._director_delegation_enabled_for_brand",
-        lambda brand_id: True,
+    monkeypatch.delenv(
+        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False,
+    )
+    monkeypatch.delenv(
+        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", raising=False,
     )
 
     accepted = scheduler._trigger_workflow(
@@ -286,9 +288,10 @@ def test_scheduled_director_handoff_moves_job_out_of_queued(monkeypatch):
     scheduler._container.resolve.assert_not_called()
 
 def test_director_handoff_state_write_failure_keeps_slot_retryable(monkeypatch):
-    job = make_job(id="db-job-2")
+    job = make_job(id="db-job-2", status=JobStatus.RETRY_PENDING)
     scheduler, service = make_scheduler([])
     service.find_by_idempotency_key = Mock(return_value=job)
+    service.reset_to_pending = Mock(return_value=job)
     service.transition = Mock(side_effect=RuntimeError("database unavailable"))
     scheduler._trigger_workflow = BrandScheduler._trigger_workflow.__get__(
         scheduler, BrandScheduler
@@ -304,9 +307,11 @@ def test_director_handoff_state_write_failure_keeps_slot_retryable(monkeypatch):
     )
     scheduler._emit = Mock(return_value=True)
     scheduler._container = Mock()
-    monkeypatch.setattr(
-        "scheduler.brand_scheduler._director_delegation_enabled_for_brand",
-        lambda brand_id: True,
+    monkeypatch.delenv(
+        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False,
+    )
+    monkeypatch.delenv(
+        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", raising=False,
     )
 
     accepted = scheduler._trigger_workflow(
@@ -316,7 +321,7 @@ def test_director_handoff_state_write_failure_keeps_slot_retryable(monkeypatch):
     )
 
     assert accepted is False
-    assert job.status is JobStatus.QUEUED
+    assert job.status is JobStatus.RETRY_PENDING
     assert scheduler._emit.call_count == 1
     assert scheduler._emit.call_args.args[0] == "director.scheduled_content_mission.requested"
     scheduler._container.resolve.assert_not_called()
