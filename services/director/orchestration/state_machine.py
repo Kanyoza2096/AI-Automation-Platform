@@ -822,16 +822,6 @@ class MissionStateMachine:
             event_task_id = task_id
             next_phase = "verification"
 
-                    "review": latest_review,
-                    "acceptance": acceptance_record,
-            else:
-                existing_result = task_results.get(task_id)
-                existing_result = existing_result if isinstance(existing_result, Mapping) else {}
-                task_results[task_id] = {
-                    **dict(existing_result),
-                    "review": latest_review,
-                    "acceptance": acceptance_record,
-                }
         elif event_type == "task.review.required":
             self._require_active(current.status)
             if command.actor_type not in {"director", "system"}:
