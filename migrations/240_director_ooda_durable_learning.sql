@@ -101,14 +101,14 @@ BEGIN
        OR p_signal->>'verification_id' IS NULL OR length(p_signal->>'verification_id') NOT BETWEEN 1 AND 160
        OR p_signal->>'verifier_id' IS NULL OR length(p_signal->>'verifier_id') NOT BETWEEN 1 AND 128
        OR p_signal->>'producer_id' IS NULL OR length(p_signal->>'producer_id') NOT BETWEEN 1 AND 128
-       OR jsonb_typeof(p_signal->'value') <> 'number'
+       OR jsonb_typeof(p_signal->'value') IS DISTINCT FROM 'number'
        OR (p_signal->>'value')::NUMERIC NOT BETWEEN 0 AND 1
-       OR jsonb_typeof(p_signal->'evidence_refs') <> 'array'
+       OR jsonb_typeof(p_signal->'evidence_refs') IS DISTINCT FROM 'array'
        OR jsonb_array_length(p_signal->'evidence_refs') NOT BETWEEN 1 AND 20
        OR EXISTS (
-            SELECT 1 FROM jsonb_array_elements(p_signal->'evidence_refs') AS item
-             WHERE jsonb_typeof(item) <> 'string'
-                OR length(trim(item #>> '{}')) NOT BETWEEN 1 AND 512
+            SELECT 1 FROM jsonb_array_elements(p_signal->'evidence_refs') AS items(value)
+             WHERE jsonb_typeof(items.value) <> 'string'
+                OR length(trim(items.value #>> '{}')) NOT BETWEEN 1 AND 512
        ) THEN
         RAISE EXCEPTION 'director_ooda_signal_request_invalid';
     END IF;
@@ -244,24 +244,25 @@ BEGIN
         RAISE EXCEPTION 'director_ooda_proposal_signal_scope_not_found';
     END IF;
 
-    SELECT * INTO v_existing
-      FROM public.director_ooda_policy_proposals
-     WHERE proposal_id = v_proposal_id
-     FOR UPDATE;
-    IF FOUND THEN
-        IF v_existing.workspace_id <> v_workspace
-           OR v_existing.signal_id <> v_signal_id
-           OR v_existing.request_fingerprint <> p_request_fingerprint THEN
-            RAISE EXCEPTION 'director_ooda_proposal_replay_conflict';
-        END IF;
-        RETURN v_existing.payload;
-    END IF;
-
     INSERT INTO public.director_ooda_policy_proposals (
         proposal_id, workspace_id, signal_id, request_fingerprint, status, payload
     ) VALUES (
         v_proposal_id, v_workspace, v_signal_id, p_request_fingerprint, 'PROPOSED', p_proposal
-    );
+    ) ON CONFLICT (proposal_id) DO NOTHING;
+
+    SELECT * INTO v_existing
+      FROM public.director_ooda_policy_proposals
+     WHERE proposal_id = v_proposal_id
+     FOR UPDATE;
+    IF NOT FOUND
+       OR v_existing.workspace_id <> v_workspace
+       OR v_existing.signal_id <> v_signal_id
+       OR v_existing.request_fingerprint <> p_request_fingerprint THEN
+        RAISE EXCEPTION 'director_ooda_proposal_replay_conflict';
+    END IF;
+    IF v_existing.status <> 'PROPOSED' THEN
+        RETURN v_existing.payload;
+    END IF;
 
     INSERT INTO public.director_ooda_policy_proposal_events (
         event_id, proposal_id, workspace_id, from_status, to_status, actor_id, reason
