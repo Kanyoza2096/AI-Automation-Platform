@@ -889,3 +889,31 @@ def test_build_colony_context_requires_explicit_scope():
             artifacts=[],
             current_task_id="t1",
         )
+
+
+
+@pytest.mark.parametrize(("timeout", "lease"), [(120, 149), (60, 89), (1, 30)])
+@pytest.mark.asyncio
+async def test_coordinated_wave_rejects_claim_lease_that_can_expire_during_worker(timeout, lease):
+    store = FakeColonyStore()
+    runtime = FakeRuntime(store=store)
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="colony_claim_lease_shorter_than_worker_timeout",
+    ):
+        await run_coordinated_wave(
+            runtime,
+            mission_id="mission-a",
+            workspace_id="workspace-a",
+            agent_ids=["a"],
+            objectives={"a": "do a"},
+            inputs_by_agent=_inputs(),
+            idempotency_prefix="colony-short-lease",
+            correlation_id="correlation-short-lease",
+            timeout_seconds=timeout,
+            claim_lease_seconds=lease,
+        )
+
+    assert store.claim_attempts == []
+    assert runtime.calls == []

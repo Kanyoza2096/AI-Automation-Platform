@@ -88,11 +88,12 @@ def publish_artifact(conn, mission, *, entry=None, kind="finding", role="researc
 
 
 def publish_signal(conn, mission, *, signal=None, kind="discovery", summary="found",
-                   task="task-a", resolves=""):
+                   task="task-a", resolves="", role="research", owner="agent-a",
+                   evidence_ref=""):
     signal = signal or _sha(uuid.uuid4())
     return conn.execute(
         "SELECT public.publish_director_colony_signal(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (WS, mission, signal, kind, task, "research", "agent-a", summary, resolves, ""),
+        (WS, mission, signal, kind, task, role, owner, summary, resolves, evidence_ref),
     ).fetchone()[0]
 
 
@@ -322,3 +323,46 @@ def test_targeted_version_read_survives_truncated_board_window_and_concurrent_wr
         ]
     assert versions == [1, 2, 3, 4, 5, 6, 7]
     assert sorted(result["version"] for result in results) == [4, 5, 6, 7]
+
+
+
+def test_artifact_supersedes_must_stay_within_the_same_task():
+    mission = create_mission()
+    first = _sha("task-a-finding")
+    with psycopg.connect(DSN) as conn:
+        publish_artifact(conn, mission, entry=first, task="task-a")
+    with psycopg.connect(DSN) as conn:
+        with pytest.raises(psycopg.Error, match="supersedes_cross_task"):
+            publish_artifact(
+                conn,
+                mission,
+                task="task-b",
+                supersedes=first,
+            )
+
+
+def test_signal_replay_rejects_changed_author_or_evidence_reference():
+    mission = create_mission()
+    signal = _sha("signal-provenance")
+    with psycopg.connect(DSN) as conn:
+        first = publish_signal(
+            conn, mission, signal=signal, evidence_ref="evidence://source-a"
+        )
+    with psycopg.connect(DSN) as conn:
+        replay = publish_signal(
+            conn, mission, signal=signal, evidence_ref="evidence://source-a"
+        )
+    assert first["replayed"] is False
+    assert replay["replayed"] is True
+
+    with psycopg.connect(DSN) as conn:
+        with pytest.raises(psycopg.Error, match="signal_id_conflict"):
+            publish_signal(
+                conn, mission, signal=signal, evidence_ref="evidence://source-b"
+            )
+    with psycopg.connect(DSN) as conn:
+        with pytest.raises(psycopg.Error, match="signal_id_conflict"):
+            publish_signal(
+                conn, mission, signal=signal, owner="agent-b",
+                evidence_ref="evidence://source-a"
+            )

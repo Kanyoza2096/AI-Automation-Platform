@@ -211,12 +211,16 @@ BEGIN
     END IF;
 
     IF p_supersedes <> '' THEN
-        IF NOT EXISTS (
-            SELECT 1 FROM public.director_colony_blackboard
-             WHERE entry_id = p_supersedes
-               AND mission_id = p_mission_id
-        ) THEN
+        SELECT * INTO v_existing
+          FROM public.director_colony_blackboard
+         WHERE entry_id = p_supersedes
+           AND mission_id = p_mission_id
+           AND workspace_id = p_workspace_id;
+        IF NOT FOUND THEN
             RAISE EXCEPTION 'director_colony_artifact_supersedes_unknown';
+        END IF;
+        IF v_existing.task_id <> p_task_id THEN
+            RAISE EXCEPTION 'director_colony_artifact_supersedes_cross_task';
         END IF;
     END IF;
 
@@ -303,8 +307,11 @@ BEGIN
            OR v_existing.workspace_id <> p_workspace_id
            OR v_existing.kind <> p_kind
            OR v_existing.task_id <> p_task_id
+           OR v_existing.author_role <> p_author_role
+           OR v_existing.author_agent_id <> p_author_agent_id
            OR v_existing.summary <> p_summary
-           OR v_existing.resolves_signal_id <> p_resolves_signal_id THEN
+           OR v_existing.resolves_signal_id <> p_resolves_signal_id
+           OR v_existing.evidence_ref <> p_evidence_ref THEN
             RAISE EXCEPTION 'director_colony_signal_id_conflict';
         END IF;
         RETURN jsonb_build_object('signal_id', v_existing.signal_id, 'replayed', TRUE);

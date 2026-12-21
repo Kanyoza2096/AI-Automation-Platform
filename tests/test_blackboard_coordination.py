@@ -144,7 +144,10 @@ class InMemoryBlackboardPort:
         if existing is not None:
             if any(
                 existing[key] != kwargs[key]
-                for key in ("kind", "task_id", "summary", "resolves_signal_id")
+                for key in (
+                    "kind", "task_id", "author_role", "author_agent_id",
+                    "summary", "resolves_signal_id", "evidence_ref",
+                )
             ):
                 raise ValueError("colony_signal_id_conflict")
             return {"signal_id": existing["signal_id"], "replayed": True}
@@ -1042,3 +1045,56 @@ async def test_artifact_publish_retry_is_bounded_and_preserves_reason():
     assert excinfo.value.reason == "blackboard_artifact_publish_failed"
     assert excinfo.value.detail == "RuntimeError"
     assert len(port.artifact_calls) == MAX_ARTIFACT_PUBLISH_ATTEMPTS
+
+
+
+@pytest.mark.asyncio
+async def test_signal_replay_rejects_author_or_evidence_provenance_drift():
+    port = InMemoryBlackboardPort()
+    coordinator = BlackboardCoordinator(
+        port, mission_id="mission-a", workspace_id="workspace-a"
+    )
+    await coordinator.rehydrate()
+
+    first = await coordinator.publish_signal(
+        kind="discovery",
+        task_id="task-2",
+        author_role="research",
+        author_agent_id="agent-a",
+        summary="canonical source located",
+        evidence_ref="evidence://source-a",
+    )
+    exact_replay = await coordinator.publish_signal(
+        kind="discovery",
+        task_id="task-2",
+        author_role="research",
+        author_agent_id="agent-a",
+        summary="canonical source located",
+        evidence_ref="evidence://source-a",
+    )
+
+    assert first["replayed"] is False
+    assert exact_replay["replayed"] is True
+    with pytest.raises(CoordinationError, match="blackboard_signal_id_conflict"):
+        await coordinator.publish_signal(
+            kind="discovery",
+            task_id="task-2",
+            author_role="research",
+            author_agent_id="agent-a",
+            summary="canonical source located",
+            evidence_ref="evidence://different-source",
+        )
+    with pytest.raises(CoordinationError, match="blackboard_signal_id_conflict"):
+        await coordinator.publish_signal(
+            kind="discovery",
+            task_id="task-2",
+            author_role="research",
+            author_agent_id="agent-b",
+            summary="canonical source located",
+            evidence_ref="evidence://source-a",
+        )
+
+    stored = port.signals[first["signal_id"]]
+    assert stored["author_agent_id"] == "agent-a"
+    assert stored["evidence_ref"] == "evidence://source-a"
+    assert coordinator.snapshot.signals[0].evidence_ref == "evidence://source-a"
