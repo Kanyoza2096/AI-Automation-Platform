@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -706,6 +707,22 @@ async def run_coordinated_wave(
         raise MissionTransitionRejected("colony_claim_lease_invalid")
     if isinstance(max_parallel_agents, bool) or not isinstance(max_parallel_agents, int) or not 1 <= max_parallel_agents <= MAX_PARALLEL_AGENTS:
         raise MissionTransitionRejected("colony_max_parallel_out_of_range")
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(float(timeout_seconds))
+        or not 0 < float(timeout_seconds) <= MAX_RUN_SECONDS
+    ):
+        raise MissionTransitionRejected("colony_worker_timeout_invalid")
+    # Colony work claims are not renewed while an agent is executing. Keep the
+    # claim alive through the maximum provider/runtime timeout and allow time for
+    # durable finalization + claim release. This prevents another wave reclaiming
+    # the same task while the original adapter invocation is still active.
+    minimum_claim_lease = math.ceil(float(timeout_seconds)) + 30
+    if claim_lease_seconds < minimum_claim_lease:
+        raise MissionTransitionRejected(
+            "colony_claim_lease_shorter_than_worker_timeout"
+        )
 
     store = getattr(runtime, "store", None)
     for method in (

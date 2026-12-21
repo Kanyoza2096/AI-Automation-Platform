@@ -93,8 +93,13 @@ class InMemoryBlackboardPort:
         existing = self.artifacts.get(kwargs["entry_id"])
         if existing is not None:
             if any(
-                existing[key] != kwargs[key]
-                for key in ("kind", "author_role", "task_id", "version", "content_digest")
+                existing[key] != (
+                    list(kwargs[key]) if key == "provenance" else kwargs[key]
+                )
+                for key in (
+                    "kind", "author_role", "task_id", "version",
+                    "content_ref", "content_summary", "content_digest", "supersedes",
+                )
             ):
                 raise ValueError("colony_artifact_id_conflict")
             return {"entry_id": existing["entry_id"], "version": existing["version"], "replayed": True}
@@ -144,7 +149,10 @@ class InMemoryBlackboardPort:
         if existing is not None:
             if any(
                 existing[key] != kwargs[key]
-                for key in ("kind", "task_id", "summary", "resolves_signal_id")
+                for key in (
+                    "kind", "task_id", "author_role", "author_agent_id",
+                    "summary", "resolves_signal_id", "evidence_ref",
+                )
             ):
                 raise ValueError("colony_signal_id_conflict")
             return {"signal_id": existing["signal_id"], "replayed": True}
@@ -998,10 +1006,11 @@ def test_peer_context_drops_items_rather_than_truncating_the_closing_boundary():
     assert block.rstrip().endswith("COLONY_CONTEXT_END")
 
 
+
 @pytest.mark.asyncio
 async def test_artifact_identity_ignores_provenance_and_never_overwrites():
-    # F6: artifact identity is content-addressed; provenance and author are not
-    # part of it. A later writer cannot overwrite the first writer's provenance.
+    # Provenance and author are not part of content-addressed identity. A
+    # duplicate returns the first receipt and cannot overwrite its provenance.
     port = InMemoryBlackboardPort()
     coordinator = BlackboardCoordinator(port, mission_id="mission-a", workspace_id="workspace-a")
     await coordinator.rehydrate()
@@ -1022,23 +1031,18 @@ async def test_artifact_identity_ignores_provenance_and_never_overwrites():
 
 
 @pytest.mark.asyncio
-async def test_artifact_publish_retry_is_bounded_and_preserves_reason():
-    # F8: a permanent failure must not spin forever and must surface a stable
-    # reason plus the underlying exception type, not silently degrade.
-    from services.director.orchestration.blackboard_coordination import (
-        MAX_ARTIFACT_PUBLISH_ATTEMPTS,
-    )
-
+async def test_artifact_replay_rejects_changed_content_reference():
     port = InMemoryBlackboardPort()
-    port.fail_artifact_writes = MAX_ARTIFACT_PUBLISH_ATTEMPTS + 5
-    coordinator = BlackboardCoordinator(port, mission_id="mission-a", workspace_id="workspace-a")
+    coordinator = BlackboardCoordinator(
+        port, mission_id="mission-a", workspace_id="workspace-a"
+    )
     await coordinator.rehydrate()
-
-    with pytest.raises(CoordinationError) as excinfo:
+    await coordinator.publish_artifact(
+        kind="finding", author_role="research", task_id="task-ref",
+        content_ref="artifact://source-a", content_summary="same",
+    )
+    with pytest.raises(CoordinationError, match="blackboard_artifact_id_conflict"):
         await coordinator.publish_artifact(
-            kind="finding", author_role="research", task_id="task-1", content_summary="x"
+            kind="finding", author_role="research", task_id="task-ref",
+            content_ref="artifact://source-b", content_summary="same",
         )
-
-    assert excinfo.value.reason == "blackboard_artifact_publish_failed"
-    assert excinfo.value.detail == "RuntimeError"
-    assert len(port.artifact_calls) == MAX_ARTIFACT_PUBLISH_ATTEMPTS

@@ -181,6 +181,7 @@ class CoordinationSignal:
     resolves_signal_id: str = ""
     author_agent_id: str = ""
     created_at: str = ""
+    evidence_ref: str = ""
 
     def to_view(self) -> dict[str, Any]:
         return {
@@ -188,8 +189,10 @@ class CoordinationSignal:
             "kind": self.kind,
             "task_id": self.task_id,
             "author_role": self.author_role,
+            "author_agent_id": self.author_agent_id,
             "summary": self.summary,
             "resolves_signal_id": self.resolves_signal_id,
+            "evidence_ref": self.evidence_ref,
         }
 
 
@@ -380,6 +383,7 @@ def _signal_from_row(row: Mapping[str, Any], *, mission_id: str, workspace_id: s
         resolves_signal_id=str(row.get("resolves_signal_id") or "")[:128],
         author_agent_id=str(row.get("author_agent_id") or "")[:128],
         created_at=str(row.get("created_at") or "")[:64],
+        evidence_ref=str(row.get("evidence_ref") or "")[:512],
     )
 
 
@@ -719,11 +723,18 @@ class BlackboardCoordinator:
         if kind_value not in SIGNAL_KINDS:
             raise CoordinationError("blackboard_signal_kind_unsupported", detail=kind_value)
         summary_value = _text(summary, name="signal_summary", limit=MAX_SUMMARY_CHARS)
+        task_value = str(task_id or "")[:128]
+        role_value = str(author_role or "")[:128]
+        agent_value = str(author_agent_id or "")[:128]
+        evidence_value = str(evidence_ref or "")[:512]
         resolves = str(resolves_signal_id or "")
         if (kind_value == "resolution") != bool(resolves):
             raise CoordinationError("blackboard_resolution_target_invalid")
+        # Keep the established content-addressed signal ID for backward
+        # compatibility. Metadata is verified below so replays cannot silently
+        # substitute a different author or evidence reference.
         signal_id = _sha256(
-            f"{self.mission_id}|{kind_value}|{task_id}|{author_role}|{summary_value}|{resolves}"
+            f"{self.mission_id}|{kind_value}|{task_value}|{role_value}|{summary_value}|{resolves}"
         )
 
         await self._ensure_loaded()
@@ -731,6 +742,18 @@ class BlackboardCoordinator:
             (item for item in self.snapshot.signals if item.signal_id == signal_id), None
         )
         if existing is not None:
+            if (
+                existing.kind != kind_value
+                or existing.task_id != task_value
+                or existing.author_role != role_value
+                or existing.author_agent_id != agent_value
+                or existing.summary != summary_value
+                or existing.resolves_signal_id != resolves
+                or existing.evidence_ref != evidence_value
+            ):
+                raise CoordinationError(
+                    "blackboard_signal_id_conflict", detail=signal_id
+                )
             return {"signal_id": signal_id, "replayed": True}
 
         try:
@@ -739,12 +762,12 @@ class BlackboardCoordinator:
                 mission_id=self.mission_id,
                 signal_id=signal_id,
                 kind=kind_value,
-                task_id=str(task_id or "")[:128],
-                author_role=str(author_role or "")[:128],
-                author_agent_id=str(author_agent_id or "")[:128],
+                task_id=task_value,
+                author_role=role_value,
+                author_agent_id=agent_value,
                 summary=summary_value,
                 resolves_signal_id=resolves,
-                evidence_ref=str(evidence_ref or "")[:512],
+                evidence_ref=evidence_value,
             )
         except Exception as exc:
             raise CoordinationError(
@@ -758,7 +781,8 @@ class BlackboardCoordinator:
                 author_role=str(author_role or "")[:128],
                 summary=summary_value,
                 resolves_signal_id=resolves,
-                author_agent_id=str(author_agent_id or "")[:128],
+                author_agent_id=agent_value,
+                evidence_ref=evidence_value,
             )
         )
         return {
