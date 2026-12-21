@@ -1267,6 +1267,7 @@ class MissionOrchestrationRuntime:
                 "native_side_effect_class": str(contribution.side_effect_class or "")[:64],
                 "source_provider": str(contribution.source_metadata.get("provider") or "")[:120],
                 "source_model": str(contribution.source_metadata.get("model") or "")[:160],
+                "model_independence_verified": contribution.source_metadata.get("model_independence_verified") is True,
                 "review_result": (
                     normalize_review_result(contribution.review_result)
                     if str(agent.get("role") or "").strip().lower() == "reviewer"
