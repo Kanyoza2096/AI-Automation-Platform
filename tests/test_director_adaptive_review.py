@@ -19,6 +19,7 @@ from services.director.orchestration import (
     MissionTransitionRejected,
     build_default_adapter_registry,
 )
+from services.director.orchestration.workspace_authorization import WorkspaceAuthorizationDenied
 from services.director.orchestration.mission_control_projection import (
     summarize_review_lifecycle,
 )
@@ -127,8 +128,8 @@ class FailingReviewerAdapter:
 
 WRITER_ENGINE = "content_intelligence"
 WRITER_CAPABILITY = "draft.write"
-REVIEWER_ENGINE = "meta_engine"
-REVIEWER_CAPABILITY = "review.analyze"
+REVIEWER_ENGINE = "independent_reviewer"
+REVIEWER_CAPABILITY = "review.evaluate"
 REVIEW_REF = "witness:hebrew-text:proverbs-3-5-6"
 CORRECT_EXPRESSION = "אֶל־בִּינָתְךָ אַל־תִּשָּׁעֵן"
 INCORRECT_EXPRESSION = "עַל־בִּינָתְךָ אַל־תִּשָּׁעֵן"
@@ -993,29 +994,29 @@ async def test_review_path_grants_no_external_authority():
     assert not any(event["event_type"] == "external.publish" for event in store.events)
 
 
-def test_production_registry_declares_no_review_capability():
+def test_production_registry_registers_only_the_dedicated_independent_reviewer():
     registry = build_default_adapter_registry(
         director_store=SimpleNamespace(
             brand_belongs_to_workspace=lambda brand_id, workspace_id: True
         )
     )
     described = registry.describe()
-    assert described
-    assert all(item["review_capabilities"] == [] for item in described)
+    reviewers = [item for item in described if item["review_capabilities"]]
+    assert len(reviewers) == 1
+    assert reviewers[0]["engine_id"] == "independent_reviewer"
+    assert reviewers[0]["scope_type"] == "workspace"
+    assert reviewers[0]["authority"] == "none"
+    assert reviewers[0]["review_capabilities"] == ["review.evaluate"]
 
 
 @pytest.mark.asyncio
-async def test_production_registry_fails_closed_without_review_specialist():
+async def test_review_fails_closed_without_a_registered_review_specialist():
     store = MemoryMissionStore()
     _seed_task_payload(store, complexity=0.9)
     writer = ScriptedAdapter(
         "test_writer", "draft.write", [{"summary": "High-complexity draft."}]
     )
-    registry = build_default_adapter_registry(
-        director_store=SimpleNamespace(
-            brand_belongs_to_workspace=lambda brand_id, workspace_id: True
-        )
-    )
+    registry = AdapterRegistry()
     registry.register(writer)
     runtime = MissionOrchestrationRuntime(
         store=store, adapters=registry, task_state_callback=lambda *args: None
@@ -1103,9 +1104,12 @@ async def test_unauthorized_reviewer_is_not_selected():
     runtime = _build_runtime(store, writer, reviewer)
     await _complete_task(runtime, store, prefix="unauthorized")
 
-    with pytest.raises(
-        MissionTransitionRejected, match="review_blocked_no_authorized_reviewer"
-    ):
+    # Registration and review capability do not grant workspace permission.
+    store.workspace_admission_policy["allowed_specialists"] = [
+        pair for pair in store.workspace_admission_policy["allowed_specialists"]
+        if pair != {"engine_id": REVIEWER_ENGINE, "capability": REVIEWER_CAPABILITY}
+    ]
+    with pytest.raises(WorkspaceAuthorizationDenied, match="specialist_not_authorized"):
         await runtime.request_task_review(
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
