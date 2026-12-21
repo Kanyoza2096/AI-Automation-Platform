@@ -82,12 +82,13 @@ def claim(conn, mission, *, task="task-a", key="task-a:research", owner="agent-a
 
 
 def publish_artifact(conn, mission, *, entry=None, kind="finding", role="research",
-                     task="task-a", version=1, digest=None, supersedes=""):
+                     task="task-a", version=1, digest=None, supersedes="",
+                     agent="agent-a", content_ref="", summary="summary", provenance="[]"):
     entry = entry or _sha(uuid.uuid4())
     digest = digest or _sha(entry)
     return conn.execute(
         "SELECT public.publish_director_colony_artifact(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (WS, mission, entry, kind, role, "agent-a", task, version, "", "summary", digest, supersedes, "[]"),
+        (WS, mission, entry, kind, role, agent, task, version, content_ref, summary, digest, supersedes, provenance),
     ).fetchone()[0]
 
 
@@ -328,6 +329,34 @@ def test_targeted_version_read_survives_truncated_board_window_and_concurrent_wr
     assert versions == [1, 2, 3, 4, 5, 6, 7]
     assert sorted(result["version"] for result in results) == [4, 5, 6, 7]
 
+
+
+def test_artifact_replay_rejects_changed_provenance_and_payload_fields():
+    mission = create_mission()
+    entry = _sha("artifact-replay-full-payload")
+    with psycopg.connect(DSN) as conn:
+        first = publish_artifact(
+            conn, mission, entry=entry, content_ref="evidence://one",
+            summary="original summary", provenance='[{"source":"one"}]',
+        )
+    with psycopg.connect(DSN) as conn:
+        replay = publish_artifact(
+            conn, mission, entry=entry, content_ref="evidence://one",
+            summary="original summary", provenance='[{"source":"one"}]',
+        )
+    assert first["replayed"] is False
+    assert replay["replayed"] is True
+
+    changed_payloads = (
+        {"agent": "agent-b"},
+        {"content_ref": "evidence://two"},
+        {"summary": "changed summary"},
+        {"provenance": '[{"source":"two"}]'},
+    )
+    for changed in changed_payloads:
+        with psycopg.connect(DSN) as conn:
+            with pytest.raises(psycopg.Error, match="artifact_id_conflict"):
+                publish_artifact(conn, mission, entry=entry, **changed)
 
 
 def test_artifact_supersedes_must_stay_within_the_same_task():
