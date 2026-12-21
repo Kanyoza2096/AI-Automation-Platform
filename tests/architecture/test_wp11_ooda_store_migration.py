@@ -25,4 +25,8 @@ def test_ooda_migration_uses_scoped_rpc_only_persistence():
     assert "grant execute on function public.record_director_ooda_learning_signal" in normalized
     assert "grant execute on function public.transition_director_ooda_policy_proposal" in normalized
     assert "execution_authority_granted" in normalized
+    assert "kdo.verification-record.v1" in normalized
+    assert "verification_record" in normalized
+    assert "ed25519:%" in normalized
+    assert "verifier_id" in normalized
     assert "create table if not exists public.director_ooda_policy_proposal_events" in normalized
