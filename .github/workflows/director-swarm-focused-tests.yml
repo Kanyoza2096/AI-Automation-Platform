@@ -7,6 +7,7 @@ on:
       - "ai/gateway.py"
       - "services/ai_policy.py"
       - "tests/test_ai_policy_verification_review.py"
+      - "tests/architecture/test_specialist_manifest.py"
       - "tests/test_director_adaptive_review.py"
       - "tests/test_director_reviewer_adapter.py"
       - "tests/test_director_auth_boundary.py"
