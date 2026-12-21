@@ -1938,14 +1938,15 @@ class MissionStateMachine:
                     if len(state["evidence_refs"]) >= 50:
                         raise MissionTransitionRejected("mission_evidence_reference_limit_exceeded")
                     state["evidence_refs"].append({
-                        "ref": ref[:100],
+                        "ref": ref[:300],
                         "source_engine": command.actor_id[:128],
                         "task_id": command.task_id,
+                        "snippet_sha256": str(item.get("snippet_sha256") or "")[:64],
                     })
                     known.add(evidence_key)
             if command.task_id in task_results:
                 task_results[command.task_id]["evidence_refs"] = [
-                    str(item.get("ref"))[:80]
+                    str(item.get("ref"))[:300]
                     for item in state["evidence_refs"]
                     if isinstance(item, Mapping)
                     and item.get("ref")
