@@ -25,7 +25,13 @@ params = conninfo_to_dict(DSN)
 if params.get("dbname") != "wave-tests" or params.get("host") not in ("localhost", "127.0.0.1", "::1"):
     pytest.skip("Refusing destructive tests outside local wave-tests database", allow_module_level=True)
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "migrations/234_director_bounded_swarm_colony.sql"
+MIGRATIONS = (
+    ROOT / "migrations/234_director_bounded_swarm_colony.sql",
+    ROOT / "migrations/236_director_colony_integrity_fencing.sql",
+    ROOT / "migrations/237_director_colony_artifact_provenance_fencing.sql",
+    ROOT / "migrations/238_director_colony_expired_release_fencing.sql",
+    ROOT / "migrations/239_director_colony_release_linearization.sql",
+)
 WS = "colony-test-workspace"
 
 
@@ -48,7 +54,8 @@ def schema():
                 updated_at timestamptz NOT NULL DEFAULT NOW()
             );
         """)
-        conn.execute(MIGRATION.read_text())
+        for migration in MIGRATIONS:
+            conn.execute(migration.read_text())
     yield
     with psycopg.connect(DSN, autocommit=True) as conn:
         conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
@@ -78,21 +85,24 @@ def claim(conn, mission, *, task="task-a", key="task-a:research", owner="agent-a
 
 
 def publish_artifact(conn, mission, *, entry=None, kind="finding", role="research",
-                     task="task-a", version=1, digest=None, supersedes=""):
+                     task="task-a", version=1, digest=None, supersedes="",
+                     owner="agent-a", content_ref="", summary="summary",
+                     provenance="[]"):
     entry = entry or _sha(uuid.uuid4())
     digest = digest or _sha(entry)
     return conn.execute(
         "SELECT public.publish_director_colony_artifact(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (WS, mission, entry, kind, role, "agent-a", task, version, "", "summary", digest, supersedes, "[]"),
+        (WS, mission, entry, kind, role, owner, task, version, content_ref, summary, digest, supersedes, provenance),
     ).fetchone()[0]
 
 
 def publish_signal(conn, mission, *, signal=None, kind="discovery", summary="found",
-                   task="task-a", resolves=""):
+                   task="task-a", resolves="", role="research", owner="agent-a",
+                   evidence_ref=""):
     signal = signal or _sha(uuid.uuid4())
     return conn.execute(
         "SELECT public.publish_director_colony_signal(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (WS, mission, signal, kind, task, "research", "agent-a", summary, resolves, ""),
+        (WS, mission, signal, kind, task, role, owner, summary, resolves, evidence_ref),
     ).fetchone()[0]
 
 
@@ -131,7 +141,7 @@ def test_expired_claim_is_replaced_and_marked_expired():
     with psycopg.connect(DSN) as conn:
         first = claim(conn, mission, lease=60)
         conn.execute(
-            "UPDATE director_colony_claims SET lease_expires_at=NOW()-INTERVAL '1 second' "
+            "UPDATE director_colony_claims SET lease_expires_at=clock_timestamp()-INTERVAL '1 second' "
             "WHERE claim_id=%s",
             (first["claim_id"],),
         )
@@ -322,3 +332,108 @@ def test_targeted_version_read_survives_truncated_board_window_and_concurrent_wr
         ]
     assert versions == [1, 2, 3, 4, 5, 6, 7]
     assert sorted(result["version"] for result in results) == [4, 5, 6, 7]
+
+
+
+def test_artifact_supersedes_must_stay_within_the_same_task():
+    mission = create_mission()
+    first = _sha("task-a-finding")
+    with psycopg.connect(DSN) as conn:
+        publish_artifact(conn, mission, entry=first, task="task-a")
+    with psycopg.connect(DSN) as conn:
+        with pytest.raises(psycopg.Error, match="supersedes_cross_task"):
+            publish_artifact(
+                conn,
+                mission,
+                task="task-b",
+                supersedes=first,
+            )
+
+
+def test_signal_replay_rejects_changed_author_or_evidence_reference():
+    mission = create_mission()
+    signal = _sha("signal-provenance")
+    with psycopg.connect(DSN) as conn:
+        first = publish_signal(
+            conn, mission, signal=signal, evidence_ref="evidence://source-a"
+        )
+    with psycopg.connect(DSN) as conn:
+        replay = publish_signal(
+            conn, mission, signal=signal, evidence_ref="evidence://source-a"
+        )
+    assert first["replayed"] is False
+    assert replay["replayed"] is True
+
+    with psycopg.connect(DSN) as conn:
+        with pytest.raises(psycopg.Error, match="signal_id_conflict"):
+            publish_signal(
+                conn, mission, signal=signal, evidence_ref="evidence://source-b"
+            )
+    with psycopg.connect(DSN) as conn:
+        with pytest.raises(psycopg.Error, match="signal_id_conflict"):
+            publish_signal(
+                conn, mission, signal=signal, owner="agent-b",
+                evidence_ref="evidence://source-a"
+            )
+
+
+
+def test_artifact_replay_rejects_changed_content_reference_but_preserves_first_provenance():
+    mission = create_mission()
+    entry = _sha("artifact-content-reference-replay")
+    digest = _sha("same-summary")
+    with psycopg.connect(DSN) as conn:
+        first = publish_artifact(
+            conn, mission, entry=entry, digest=digest,
+            owner="agent-a", content_ref="artifact://source-a",
+            provenance='["source:one"]',
+        )
+    assert first["replayed"] is False
+
+    # The existing content-addressed contract ignores author/provenance on a
+    # replay but does not overwrite the first stored values.
+    with psycopg.connect(DSN) as conn:
+        replay = publish_artifact(
+            conn, mission, entry=entry, digest=digest,
+            owner="agent-b", content_ref="artifact://source-a",
+            provenance='["source:two"]',
+        )
+    assert replay["replayed"] is True
+
+    with psycopg.connect(DSN) as conn:
+        with pytest.raises(psycopg.Error, match="artifact_id_conflict"):
+            publish_artifact(
+                conn, mission, entry=entry, digest=digest,
+                owner="agent-a", content_ref="artifact://source-b",
+                provenance='["source:one"]',
+            )
+
+def test_expired_owner_cannot_release_or_rewrite_an_expired_claim():
+    mission = create_mission()
+    with psycopg.connect(DSN) as conn:
+        original = claim(conn, mission, owner="agent-a", lease=60)
+        conn.execute(
+            "UPDATE director_colony_claims SET lease_expires_at=NOW()-INTERVAL '1 second' "
+            "WHERE claim_id=%s",
+            (original["claim_id"],),
+        )
+
+    with psycopg.connect(DSN) as conn:
+        stale_release = conn.execute(
+            "SELECT public.release_director_colony_work(%s,%s)",
+            (original["claim_id"], "agent-a"),
+        ).fetchone()[0]
+        status, lease_expired, released_at_is_null = conn.execute(
+            "SELECT status, lease_expires_at <= NOW(), released_at IS NULL "
+            "FROM director_colony_claims WHERE claim_id=%s",
+            (original["claim_id"],),
+        ).fetchone()
+
+    assert stale_release["released"] is False
+    assert stale_release["reason"] == "claim_not_active"
+    # The expiry/reclaim path may persist the expired status independently;
+    # the stale owner must never turn this lease into a successful release.
+    assert status in {"active", "expired"}
+    assert lease_expired is True
+    assert released_at_is_null is True
+
