@@ -31,6 +31,31 @@ def _decode_data(value: Any) -> Any:
     return value
 
 
+def build_durable_ooda_learner(
+    *,
+    director_store: Any,
+    verification_authority: Any,
+    evidence_registry: Any,
+):
+    """Build OODA only on the canonical durable Supabase-backed Director store.
+
+    In-memory Director stores deliberately receive no OODA learner: creating a
+    process-local substitute would make the API report a false durable state.
+    """
+    if getattr(director_store, "durable", False) is not True:
+        return None
+    supabase = getattr(director_store, "supabase", None)
+    if supabase is None:
+        return None
+    from .ooda_learning import OODALearner
+
+    return OODALearner(
+        verification_authority=verification_authority,
+        evidence_registry=evidence_registry,
+        store=SupabaseOODALearningStore(supabase),
+    )
+
+
 class SupabaseOODALearningStore:
     """Service-role RPC surface for durable, append-only OODA evidence."""
 
@@ -137,4 +162,8 @@ class SupabaseOODALearningStore:
         return result
 
 
-__all__ = ["OODALearningStoreError", "SupabaseOODALearningStore"]
+__all__ = [
+    "OODALearningStoreError",
+    "SupabaseOODALearningStore",
+    "build_durable_ooda_learner",
+]
