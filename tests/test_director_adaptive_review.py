@@ -123,7 +123,17 @@ class ScriptedAdapter:
             recommendations=tuple(step.get("recommendations") or ()),
             evidence=tuple(contribution_evidence),
             confidence=step.get("confidence", 0.8),
-            source_metadata={"providers": ["test-provider"], "usage_tokens": 120},
+            source_metadata={
+                "providers": ["nvidia_nim" if not self.review_capabilities else "cloudflare_ai"],
+                "provider": "cloudflare_ai" if self.review_capabilities else "nvidia_nim",
+                "model": (
+                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+                    if self.review_capabilities
+                    else "poolside/laguna-xs-2.1"
+                ),
+                "model_independence_verified": bool(self.review_capabilities),
+                "usage_tokens": 120,
+            },
             review_result=review_result,
             correlation_id=context.correlation_id,
         )
