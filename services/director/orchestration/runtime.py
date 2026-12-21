@@ -1229,6 +1229,7 @@ class MissionOrchestrationRuntime:
                 "ref": str(item.get("ref") or "")[:500],
                 "title": str(item.get("title") or "")[:200],
                 "url": str(item.get("url") or "")[:1000],
+                "snippet_sha256": str(item.get("snippet_sha256") or item.get("evidence_sha256") or "")[:64],
             }
             for item in contribution.evidence[:8]
             if isinstance(item, Mapping) and item.get("ref")
@@ -1260,6 +1261,11 @@ class MissionOrchestrationRuntime:
                 "execution_provenance": "advisory_adapter_invocation",
                 "adapter_invoked": True,
                 "execution_attempt_id": idempotency_prefix[:120],
+                "authority": "none",
+                "side_effect_class": "advisory_only",
+                "native_side_effect_class": str(contribution.side_effect_class or "")[:64],
+                "source_provider": str(contribution.source_metadata.get("provider") or "")[:120],
+                "source_model": str(contribution.source_metadata.get("model") or "")[:160],
                 "review_result": (
                     normalize_review_result(contribution.review_result)
                     if str(agent.get("role") or "").strip().lower() == "reviewer"
