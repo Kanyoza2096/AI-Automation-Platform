@@ -31,6 +31,13 @@ def _decode_data(value: Any) -> Any:
     return value
 
 
+def _workspace(value: Any) -> str:
+    workspace = str(value or "").strip()
+    if not workspace:
+        raise OODALearningStoreError("ooda_learning_workspace_required")
+    return workspace
+
+
 def build_durable_ooda_learner(
     *,
     director_store: Any,
@@ -87,9 +94,10 @@ class SupabaseOODALearningStore:
             raise OODALearningStoreError("ooda_signal_record_response_invalid")
         return result
 
-    def get_signal(self, signal_id: str) -> dict[str, Any] | None:
+    def get_signal(self, workspace_id: str, signal_id: str) -> dict[str, Any] | None:
         result = self._rpc(
-            "get_director_ooda_learning_signal", {"p_signal_id": str(signal_id)},
+            "get_director_ooda_learning_signal",
+            {"p_workspace_id": _workspace(workspace_id), "p_signal_id": str(signal_id)},
             allow_none=True,
         )
         if result is None:
@@ -120,10 +128,10 @@ class SupabaseOODALearningStore:
             raise OODALearningStoreError("ooda_proposal_record_response_invalid")
         return result
 
-    def get_proposal(self, proposal_id: str) -> dict[str, Any] | None:
+    def get_proposal(self, workspace_id: str, proposal_id: str) -> dict[str, Any] | None:
         result = self._rpc(
             "get_director_ooda_policy_proposal",
-            {"p_proposal_id": str(proposal_id)},
+            {"p_workspace_id": _workspace(workspace_id), "p_proposal_id": str(proposal_id)},
             allow_none=True,
         )
         if result is None:

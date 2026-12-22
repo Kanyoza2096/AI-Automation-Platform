@@ -89,7 +89,41 @@ def test_signal_rpc_uses_stable_fingerprint_and_preserves_json_array():
 def test_missing_persisted_signal_is_a_real_not_found_not_transport_failure():
     supabase = FakeSupabase({"get_director_ooda_learning_signal": None})
     store = SupabaseOODALearningStore(supabase)
-    assert store.get_signal("signal:" + "b" * 32) is None
+    assert store.get_signal("ws-a", "signal:" + "b" * 32) is None
+
+
+def test_get_signal_rpc_is_workspace_scoped():
+    signal_id = "signal:" + "b" * 32
+    supabase = FakeSupabase({
+        "get_director_ooda_learning_signal": {"signal_id": signal_id, "workspace_id": "ws-a"},
+    })
+    store = SupabaseOODALearningStore(supabase)
+    assert store.get_signal("ws-a", signal_id)["workspace_id"] == "ws-a"
+    assert supabase.calls[-1] == (
+        "get_director_ooda_learning_signal",
+        {"p_workspace_id": "ws-a", "p_signal_id": signal_id},
+    )
+
+
+def test_get_proposal_rpc_is_workspace_scoped():
+    proposal_id = "proposal:" + "c" * 32
+    supabase = FakeSupabase({
+        "get_director_ooda_policy_proposal": {"proposal_id": proposal_id, "workspace_id": "ws-a"},
+    })
+    store = SupabaseOODALearningStore(supabase)
+    assert store.get_proposal("ws-a", proposal_id)["workspace_id"] == "ws-a"
+    assert supabase.calls[-1] == (
+        "get_director_ooda_policy_proposal",
+        {"p_workspace_id": "ws-a", "p_proposal_id": proposal_id},
+    )
+
+
+def test_id_only_lookup_without_workspace_fails_closed():
+    store = SupabaseOODALearningStore(FakeSupabase())
+    with pytest.raises(OODALearningStoreError, match="ooda_learning_workspace_required"):
+        store.get_signal("", "signal:" + "b" * 32)
+    with pytest.raises(OODALearningStoreError, match="ooda_learning_workspace_required"):
+        store.get_proposal("   ", "proposal:" + "c" * 32)
 
 
 def test_failed_durable_read_is_not_returned_as_empty_history():

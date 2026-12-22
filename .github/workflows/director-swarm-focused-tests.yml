@@ -84,12 +84,14 @@ on:
       - "tests/test_director_authority_api.py"
       - "migrations/204_director_task_dependency_atomic.sql"
       - "migrations/240_director_ooda_durable_learning.sql"
+      - "migrations/241_director_ooda_rpc_workspace_scoping.sql"
       - "services/director/ooda_learning.py"
       - "services/director/ooda_store.py"
       - "tests/architecture/test_wp11_ooda_learning.py"
       - "tests/architecture/test_wp11_ooda_store_migration.py"
       - "tests/test_director_ooda_store.py"
       - "tests/test_director_ooda_store_postgres.py"
+      - "tests/test_director_ooda_store_cross_workspace.py"
       - "tests/test_director_task_dependency_atomic.py"
       - "tests/test_director_task_dependency_atomic_postgres.py"
       - "tests/test_director_worker_wave_concurrency_postgres.py"
@@ -497,4 +499,5 @@ jobs:
             tests/architecture/test_wp11_ooda_learning.py \
             tests/test_director_ooda_store.py \
             tests/architecture/test_wp11_ooda_store_migration.py \
-            tests/test_director_ooda_store_postgres.py
+            tests/test_director_ooda_store_postgres.py \
+            tests/test_director_ooda_store_cross_workspace.py
