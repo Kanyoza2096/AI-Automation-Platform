@@ -477,6 +477,12 @@ class PostScheduler:
     # ═══════════════════════════════════════════════════════════════════════
 
     def _publish_content(self):
+        from services.content_routing import director_content_routing_enabled
+        if not director_content_routing_enabled():
+            logger.warning(
+                "PostScheduler._publish_content held reason=content_routing_disabled_globally"
+            )
+            return
         if not self._publish_lock.acquire(blocking=True, timeout=300):
             logger.warning("_publish_content: could not acquire publish lock — skipping")
             return
@@ -549,7 +555,10 @@ class PostScheduler:
 
     def _publish_news(self, category: str = None):
         # V71.15: legacy direct news publication has no canonical governed capability.
-        logger.warning("PostScheduler news publication fenced: canonical V70/V71 path required")
+        logger.warning(
+            "PostScheduler news publication fenced reason=scheduled_news_safe_hold: "
+            "canonical V70/V71 path required"
+        )
         return
         if self.last_news_post_time and datetime.now(timezone.utc) - self.last_news_post_time < timedelta(hours=3):
             return
@@ -564,6 +573,12 @@ class PostScheduler:
     # ═══════════════════════════════════════════════════════════════════════
 
     def force_post(self) -> bool:
+        from services.content_routing import director_content_routing_enabled
+        if not director_content_routing_enabled():
+            logger.warning(
+                "PostScheduler.force_post held reason=content_routing_disabled_globally"
+            )
+            return False
         try:
             self._job_queue.put(("content", {}), timeout=5)
             return True
@@ -576,6 +591,21 @@ class PostScheduler:
 
     def run_content_now(self) -> dict:
         """Run the configured canonical workflow; never bypass governance."""
+        from services.content_routing import director_content_routing_enabled
+        if not director_content_routing_enabled():
+            self._current_pipeline_status = {
+                "status": "held", "current_step": "content_routing_disabled",
+                "progress": 0, "topic": "", "platforms": [],
+            }
+            logger.warning(
+                "PostScheduler.run_content_now held reason=content_routing_disabled_globally"
+            )
+            return {
+                "ok": False,
+                "held": True,
+                "reason_code": "content_routing_disabled_globally",
+                "error": "Content publishing is disabled by the global content-routing control",
+            }
         if not self._publish_lock.acquire(blocking=False):
             return {"ok": False, "error": "a publish is already in progress — try again shortly"}
         try:
