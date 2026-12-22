@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -118,6 +119,14 @@ class _Query:
                 return _Response([])
             for row in matches:
                 row.update(deepcopy(self.values))
+            if self.table_name == "automation_jobs":
+                # Observation point: the durable publish_outbox rows and the RPCs
+                # already issued at the instant this job write happened. Used to
+                # prove reconciliation runs strictly after durable finalization.
+                self.client.job_update_snapshots.append({
+                    "outbox": deepcopy(self.client.tables["publish_outbox"]),
+                    "rpc_calls": list(self.client.rpc_calls),
+                })
             return _Response([deepcopy(row) for row in matches])
         if self.limit_value is not None:
             matches = matches[: self.limit_value]
@@ -125,6 +134,21 @@ class _Query:
 
 
 class _Rpc:
+    """Models the durable finalization RPCs, including their lease predicate.
+
+    Every finalization RPC only updates a row that is still ``processing`` and
+    still leased by the caller. Modelling that here is what makes a test able to
+    prove the reconciler re-read a row this worker actually finalized.
+    """
+
+    _STATUS_BY_RPC = {
+        "complete_publish_outbox": lambda args: args.get("p_status"),
+        "quarantine_publish_outbox": lambda args: "uncertain",
+        "fail_publish_outbox": lambda args: (
+            "dead" if args.get("p_status") == "dead" else "failed"
+        ),
+    }
+
     def __init__(self, client, name, args):
         self.client = client
         self.name = name
@@ -132,7 +156,27 @@ class _Rpc:
 
     def execute(self):
         self.client.rpc_calls.append((self.name, dict(self.args)))
-        return _Response([{"updated": not self.client.lease_lost}])
+        if self.client.lease_lost:
+            return _Response([{"updated": False}])
+        rows = self.client.tables.setdefault("publish_outbox", [])
+        row = next(
+            (
+                candidate for candidate in rows
+                if candidate.get("id") == self.args.get("p_id")
+                and candidate.get("status") == "processing"
+                and candidate.get("locked_by") == self.args.get("p_locked_by")
+            ),
+            None,
+        )
+        if row is None:
+            return _Response([{"updated": False}])
+        row["status"] = self._STATUS_BY_RPC[self.name](self.args)
+        post_id = self.args.get("p_platform_post_id")
+        if post_id:
+            row["platform_post_id"] = post_id
+        row["locked_by"] = None
+        row["locked_until"] = None
+        return _Response([{"updated": True}])
 
 
 class FakeSupabase:
@@ -145,6 +189,8 @@ class FakeSupabase:
         self.lease_lost = False
         self.outbox_read_error = None
         self.queries = []
+        # publish_outbox rows as they stood at each automation_jobs write.
+        self.job_update_snapshots = []
 
     def table(self, name):
         query = _Query(self, name)
@@ -600,8 +646,13 @@ def _outbox_with_item(client, *, automation_job_id=JOB_PK, brand_id=BRAND):
         automation_job_id=automation_job_id,
         payload={"page_id": "page-1"},
     )
-    item.locked_by = "worker-1"
+    # Mirror a real claim: the durable row must be `processing` and leased by
+    # this worker, otherwise every finalization RPC legitimately refuses it.
+    item.status = "processing"
     item.attempts = 1
+    item.locked_by = "worker-1"
+    item.locked_until = datetime.now(timezone.utc) + timedelta(seconds=300)
+    outbox._save(item)
     return outbox, item
 
 
@@ -714,3 +765,134 @@ def test_outbox_still_fails_a_non_delegated_job(monkeypatch):
 
     assert published is False
     assert client.tables["automation_jobs"][0]["status"] == "FAILED"
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Ordering, lost lease, ambiguity and no-republish guarantees
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_one_row_answering_to_both_identities_is_not_ambiguous():
+    """The same row matching both columns is one job, not two candidates."""
+    client = FakeSupabase(jobs=[_job_row(id="job_same", job_id="job_same")])
+
+    resolution = _resolve(client, "job_same")
+
+    assert resolution.reason == JOB_IDENTITY_RESOLVED
+    assert resolution.job is not None
+    assert resolution.matched_columns == ("id", "job_id")
+
+
+def test_two_durable_rows_for_one_outbox_id_are_rejected():
+    """A duplicated durable row is ambiguous and must not close the job."""
+    client = FakeSupabase(
+        jobs=[_job_row()],
+        outbox=[_outbox_row(), _outbox_row(platform_post_id="fb_post_other")],
+    )
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt())
+
+    assert excinfo.value.reason == "outbox_receipt_ambiguous"
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+def test_reconciliation_observes_the_durably_finalized_outbox_row(monkeypatch):
+    """The job write must happen after the row is durably `published`.
+
+    If reconciliation were moved before ``complete_publish_outbox``, the
+    re-read would see the still-`processing` claim and the job would stay
+    DELEGATED, so this ordering assertion is load-bearing.
+    """
+    client = FakeSupabase(jobs=[_job_row()], outbox=[])
+    outbox, item = _outbox_with_item(client)
+    _publish_returns(monkeypatch, _published_result())
+
+    assert asyncio.run(outbox.process_item(item)) is True
+
+    # Exactly one job write: the DELEGATED -> PUBLISHED CAS. A PUBLISHING
+    # transition would have produced a second write.
+    assert len(client.job_update_snapshots) == 1
+    snapshot = client.job_update_snapshots[0]
+    assert [name for name, _ in snapshot["rpc_calls"]] == ["complete_publish_outbox"]
+    assert [
+        (row["status"], row["platform_post_id"]) for row in snapshot["outbox"]
+    ] == [("published", POST_ID)]
+    assert client.tables["automation_jobs"][0]["status"] == "PUBLISHED"
+
+
+def test_lost_lease_never_writes_the_outbox_row(monkeypatch):
+    """A worker that lost the lease must not upsert its way to `published`."""
+    client = FakeSupabase(jobs=[_job_row()], outbox=[])
+    outbox, item = _outbox_with_item(client)
+    before = deepcopy(client.tables["publish_outbox"])
+    client.lease_lost = True
+    _publish_returns(monkeypatch, _published_result())
+
+    assert asyncio.run(outbox.process_item(item)) is False
+
+    assert client.tables["publish_outbox"] == before
+    assert client.job_update_snapshots == []
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+    assert client.tables["automation_jobs"][0]["platform_post_id"] is None
+
+
+def test_reconciliation_never_republishes(monkeypatch):
+    calls = []
+
+    async def _recording_publish(**kwargs):
+        calls.append(kwargs)
+        return _published_result()
+
+    client = FakeSupabase(jobs=[_job_row()], outbox=[])
+    outbox, item = _outbox_with_item(client)
+    monkeypatch.setattr(
+        "services.publish_orchestration.execute_governed_publish",
+        _recording_publish,
+    )
+
+    assert asyncio.run(outbox.process_item(item)) is True
+
+    assert len(calls) == 1
+    assert len(client.tables["publish_outbox"]) == 1
+    assert [name for name, _ in client.rpc_calls] == ["complete_publish_outbox"]
+    assert client.tables["automation_jobs"][0]["status"] == "PUBLISHED"
+
+
+def test_crash_between_finalization_and_reconciliation_is_recoverable(monkeypatch):
+    """Durable publish + still-DELEGATED job is recoverable, never republished."""
+    client = FakeSupabase(jobs=[_job_row()], outbox=[])
+    outbox, item = _outbox_with_item(client)
+    _publish_returns(monkeypatch, _published_result())
+
+    async def _died_before_reconcile(self, item, result):
+        return None
+
+    monkeypatch.setattr(
+        PublishOutbox, "_reconcile_published_job", _died_before_reconcile,
+    )
+    assert asyncio.run(outbox.process_item(item)) is True
+
+    # The outbox is durably published but the job was never closed.
+    assert [row["status"] for row in client.tables["publish_outbox"]] == ["published"]
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+    monkeypatch.undo()
+    asyncio.run(outbox._reconcile_published_job(item, None))
+
+    assert client.tables["automation_jobs"][0]["status"] == "PUBLISHED"
+    assert client.tables["automation_jobs"][0]["platform_post_id"] == POST_ID
+    assert len(client.tables["publish_outbox"]) == 1
+
+
+def test_uncertain_publish_keeps_the_delegated_handoff(monkeypatch):
+    client = FakeSupabase(jobs=[_job_row()], outbox=[])
+    outbox, item = _outbox_with_item(client)
+    _publish_returns(monkeypatch, {"status": "uncertain", "error": "provider timeout"})
+
+    assert asyncio.run(outbox.process_item(item)) is False
+
+    assert [name for name, _ in client.rpc_calls] == ["quarantine_publish_outbox"]
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+    assert client.tables["automation_jobs"][0]["platform_post_id"] is None
+    assert len(client.tables["publish_outbox"]) == 1

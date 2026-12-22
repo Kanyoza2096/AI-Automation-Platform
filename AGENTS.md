@@ -427,8 +427,20 @@ Director could publish successfully and still never close.
 - No migration, no prod writes, no backfill. Existing orphaned DELEGATED rows
   are not repaired automatically; the Director projection already reports them
   as `mission_tasks_completed_job_still_delegated`.
-- Tests: `tests/test_delegated_job_publish_reconciliation.py` (41) plus a PK
+- Tests: `tests/test_delegated_job_publish_reconciliation.py` (48) plus a PK
   case in `tests/test_job_service_safe_stale_recovery.py`.
+- Ordering guarantee (verified + regression-tested): publish -> receipt ->
+  `complete_publish_outbox` (lease-checked RPC) -> `_finalize_scheduled_post` ->
+  `_save` -> reconcile. The reconciler re-reads the row, so it can only close
+  the job after this worker durably owned `published`. A lost lease returns
+  before any job write and without `_save`, so a worker that lost the lease
+  cannot upsert its way to `published`.
+- Crash window: durable `published` outbox row + job still DELEGATED is
+  recoverable by re-running reconciliation from the durable row; nothing
+  republishes (the row is no longer claimable). No automatic sweep exists yet.
+- Not tightened on purpose: `published_at` is not required on the durable row.
+  Legacy stranded rows may predate that column being populated, and this path
+  exists to close them.
 - Known related gap (not fixed, needs a migration): the SQL sweep/recovery RPCs
   in `20261215170000_autonomous_job_lifecycle_health_recovery.sql` compare
   `publish_outbox.automation_job_id = automation_jobs.job_id`, so they also miss
