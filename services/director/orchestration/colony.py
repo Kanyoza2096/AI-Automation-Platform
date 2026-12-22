@@ -47,6 +47,7 @@ from .worker_loop import (
     _sha256_json,
     run_spawned_wave,
 )
+from ..skills.contracts import MAX_SKILL_WAVE_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -1013,6 +1014,7 @@ async def run_coordinated_wave(
                 inputs_by_agent=inputs_by_agent or {},
                 tasks=tasks,
                 budget_seconds=timeout_seconds,
+                max_budget_seconds=MAX_SKILL_WAVE_SECONDS,
             )
         except SkillWaveHold as hold:
             return _skill_gap_hold_response(
@@ -1045,6 +1047,18 @@ async def run_coordinated_wave(
                 workspace_id=workspace_id,
                 reason="skill_wave_execution_guard_missing",
             )
+
+    # A skill-bound wave may have planned a bounded extension above the caller's
+    # requested budget so a multi-step chain fits. The lease and the executor
+    # must use the same effective budget, or a claim could expire mid-step.
+    effective_timeout = float(timeout_seconds)
+    if skill_wave is not None:
+        planned = float(getattr(skill_wave, "effective_budget_seconds", 0.0) or 0.0)
+        if planned > 0:
+            effective_timeout = min(max(effective_timeout, planned), MAX_SKILL_WAVE_SECONDS)
+    claim_lease_seconds = max(
+        claim_lease_seconds, math.ceil(effective_timeout) + 30
+    )
 
     acquired: list[dict[str, Any]] = []
     lost: list[dict[str, str]] = []
@@ -1137,7 +1151,7 @@ async def run_coordinated_wave(
             dispatch_inputs_by_agent=dispatch_inputs,
             idempotency_prefix=idempotency_prefix,
             correlation_id=correlation_id,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=effective_timeout,
             director_id=director_id,
             skill_wave_plan=skill_wave,
         )

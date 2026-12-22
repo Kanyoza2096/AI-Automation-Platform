@@ -186,6 +186,31 @@ output marks the step `failed` (with `skill_output_schema_invalid:<codes>`) and
 is never retried automatically. A replay returns the recorded contribution and
 does not invoke the adapter again.
 
+### Bounded wave budget
+
+The legacy worker wave is capped at `MAX_RUN_SECONDS` (120s). The KB-only
+retrieve -> draft chain declares 45s + 120s = 165s of per-step timeouts, so a
+120s cap cannot run it without truncating the draft step. A skill-bound wave
+instead runs under `MAX_SKILL_WAVE_SECONDS` (300s), and the effective budget is
+derived from the plan:
+
+- `budget_source: "requested"` when the declared critical path already fits the
+  requested budget;
+- `budget_source: "plan_critical_path"` when the chain needs more than requested
+  but fits the ceiling: the effective budget is the critical path plus a 5s
+  scheduling margin, bounded by the ceiling;
+- an explicit `SkillWaveHold` (`skill_wave_budget_exceeds_max`, or the planner's
+  `skill_deadline_exceeded`) when the chain cannot fit the ceiling.
+
+No step timeout is ever lowered below its declaration. A step is started only
+when the remaining wave budget covers its declared floor (the larger of its
+adapter route requirement and its manifest timeout); otherwise it is skipped
+with `wave_deadline_exhausted`. The receipt records `wave_budget_seconds` and
+`wave_budget_ceiling_seconds`, and the plan view records
+`requested_budget_seconds` / `effective_budget_seconds` / `budget_source`. The
+colony claim lease is sized to the effective budget so a claim cannot expire
+mid-step. The legacy (no-plan) path keeps the 120s cap.
+
 The plan is advisory composition only. It cannot add an agent, grant execution
 authority, verify a task or publish. A `publish.handoff` step is refused before
 dispatch, so publication stays on the existing Action Kernel / outbox path.
