@@ -63,7 +63,8 @@ jobs:
             tests/test_director_skill_wave_integration.py \
             tests/test_director_skill_wave_advisory.py \
             tests/test_director_skill_wave_api.py \
-            tests/test_director_skill_wave_publish_regression.py
+            tests/test_director_skill_wave_publish_regression.py \
+            tests/test_director_skill_production_activation.py
 
   skill-postgres:
     runs-on: ubuntu-latest
