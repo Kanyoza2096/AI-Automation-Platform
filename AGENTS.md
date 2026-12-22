@@ -339,6 +339,90 @@ Branch `feat/director-bounded-swarm-colony` (from `staging`). Contract:
 - CI: colony tests added to `director-swarm-focused-tests.yml` (`swarm-focused` and
   `worker-wave-postgres-concurrency`).
 
+## Abandoned pre-side-effect STALE recovery (2026-12-22, branch `fix/abandoned-pre-side-effect-stale-recovery`)
+
+Live symptom: 9 scheduled `content_publish` jobs sat `STALE`/`STALE_JOB` with a
+`post_publish` checkpoint `status=in_progress`, `current_step_state=running`,
+`next_step=select_topic`, `last_completed_step=NULL`, `attempt_count=0`, and no
+publish_outbox / action_outbox / external_execution_ledger row. STALE=9 crossed
+`HEALTH_DEGRADED_STALE=5`, so `JobStatsService` (and `job_service`) stayed
+degraded.
+
+Why nothing recovered them:
+- `sweep_failed_automation_jobs` scans only `FAILED` rows.
+- `sweep_expired_unstarted_scheduled_jobs` scans only `CREATED`/`QUEUED` rows
+  that never created a checkpoint.
+- `sweep_unrestorable_held_publish_jobs` matches only a checkpoint held
+  immediately before the publish step (`current_step_state='pending'`).
+- `recover_safe_pre_publish_stale_job` requires `attempt_count=1` +
+  `last_error_code='WORKFLOW_FAILED'` (these rows are attempt 0 / STALE_JOB).
+- Pure STALE backlog never dispatches the Director recovery lane: that path
+  needs `oldest_active_minutes>=360`, and STALE is excluded from "active".
+- The scheduler cannot resume a `scheduled` `content_publish` slot: its queued
+  drain archives `QUEUED` scheduled rows (zero replay), and the Director route
+  only accepts fresh slots, not checkpoint resume.
+
+Fix (additive, no schema change, no requeue, no publish):
+- `migrations/20261222090000_sweep_abandoned_pre_side_effect_stale_jobs.sql`:
+  `sweep_abandoned_pre_side_effect_stale_jobs(p_batch_size, p_after_updated_at,
+  p_after_id)`. Eligibility is deliberately narrow: `STALE` + `STALE_JOB` +
+  `scheduled` + `content_publish` + `attempt_count=0` + no post id + no publish
+  evidence in `result`; exactly one checkpoint matching job_id + PK + workspace +
+  brand + idempotency_key; `in_progress`/`running`; empty `external_action_state`
+  (proves no external step started, because `before_step` writes `starting` in
+  the same CAS); `next_step <> 'publish'`; no publish in `completed_steps` /
+  `step_outputs`; cursor is a contiguous restorable prefix; all three evidence
+  surfaces queryable AND empty. Disposition: snapshot job+checkpoint into
+  `automation_job_recovery_archive` (keeps the idempotency key so the slot can
+  never be recreated), bump `workflow_checkpoints.version` and set
+  `status='held'` (fences a partitioned-but-alive worker), then delete the live
+  STALE row. Missing evidence surface -> fail closed.
+- `services/failed_job_sweep.py::drain_abandoned_pre_side_effect_stale_jobs`
+  paginates the RPC; `failed_job_sweep_scheduler.run_failed_job_sweep_drain`
+  runs it every cycle with its own forward-only cursor.
+- Tests: `tests/test_abandoned_pre_side_effect_stale_recovery_migration.py` (9
+  static contracts), `tests/test_abandoned_pre_side_effect_stale_postgres.py`
+  (30 real-PostgreSQL tests, opt-in via
+  `KDO_ABANDONED_STALE_TEST_POSTGRES_DSN`, DB name must contain `test`), plus 3
+  unit tests in `tests/test_failed_job_sweep.py`.
+
+DELEGATED reconciliation defect (investigated, NOT changed): the scheduler hands
+`automation_job_id = automation_jobs.id` (PK) to the Director, which forwards it
+to the outbox. `core/publish_outbox.process_item` resolves the job with
+`JobService.find_by_id()`, which filters on the `job_id` column, so a PK never
+matches; and `mark_published` refuses `DELEGATED -> PUBLISHED`. Result: all 18
+DELEGATED rows are stranded even when the publish succeeded (8 have published
+outbox rows with provider post IDs). Do not "fix" by mutating rows; a future
+change must resolve by both `id` and `job_id` and add an explicit
+`DELEGATED -> PUBLISHED` reconciliation, separately reviewed.
+
+## Recovery sweep not executing despite applied migration (2026-12-22)
+
+Symptom: migration `sweep_abandoned_pre_side_effect_stale_jobs` applied
+(recorded `20261222105754`) but the 9 STALE/STALE_JOB `content_publish` rows
+were not archived, and Render logs showed no
+`autonomous_job_lifecycle_recovery_completed` /
+`autonomous_abandoned_pre_side_effect_stale_recovery_failed`.
+
+Root cause is deployment, not code. The only Render web service
+(`srv-dc1vqrafngtc738qfh40`, free plan) is **suspended for billing**
+(`suspenders: ["billing"]`, `service_suspended` event 2026-12-12T12:20:41Z,
+`/health/live` returns 503, zero logs for 7 days). Its newest deploy is
+`e76316677...` (2026-12-12, PR #702), NOT merge commit `c4f2b96`. That
+deployed artifact has only the legacy FAILED-only sweep
+(`run_failed_job_sweep_once` / `sweep_failed_automation_jobs`); the whole
+`run_failed_job_sweep_drain` + abandoned-STALE lane postdates it. So the SQL
+migration is ahead of the running code and nothing ever calls the RPC. The 3
+`WORKFLOW_FAILED` FAILED rows are protected by policy and must stay.
+
+Current `staging` code is correct: `main.lifespan` calls
+`start_failed_job_sweep_scheduler()` (main.py ~1443) and the periodic loop
+runs `run_failed_job_sweep_drain()` immediately. Regression guard:
+`tests/test_failed_job_sweep_startup_wiring.py` (wired into
+`dlq-recovery-regression.yml`). Remediation is operational: resume/upgrade the
+Render service so it deploys `c4f2b96`, or run the drain on an always-on
+process. Do not invoke the RPC or mutate job rows by hand.
+
 ## Dynamic skill ecosystem phase 2: live worker-wave integration (2026-12-22)
 
 Branch `feat/director-dynamic-skill-ecosystem` (PR #900, base `staging` @

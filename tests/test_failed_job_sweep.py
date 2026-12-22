@@ -318,3 +318,71 @@ async def test_expired_active_marker_uses_bounded_service_role_rpc():
         {"p_stale_minutes": 15, "p_batch_size": 100},
     )]
     assert result["marked_stale_count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_abandoned_stale_drain_uses_service_role_rpc_and_cursor():
+    from services.failed_job_sweep import drain_abandoned_pre_side_effect_stale_jobs
+
+    client = _Client([
+        _batch(
+            archived=["pub_a"], archived_count=1, scanned_count=1,
+            has_more=True,
+            next_cursor={"updated_at": "2026-12-20T00:00:00+00:00", "id": "id_pub_a"},
+        ),
+        _batch(archived_count=0, scanned_count=0, has_more=False),
+    ])
+    result = await drain_abandoned_pre_side_effect_stale_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+        max_batches=5,
+    )
+
+    assert [call[0] for call in client.calls] == [
+        "sweep_abandoned_pre_side_effect_stale_jobs",
+        "sweep_abandoned_pre_side_effect_stale_jobs",
+    ]
+    assert client.calls[0][1] == {"p_batch_size": 25}
+    assert client.calls[1][1] == {
+        "p_batch_size": 25,
+        "p_after_updated_at": "2026-12-20T00:00:00+00:00",
+        "p_after_id": "id_pub_a",
+    }
+    assert result["archived"] == 1
+    assert result["drained"] is True
+
+
+@pytest.mark.asyncio
+async def test_abandoned_stale_drain_stops_when_a_batch_makes_no_progress():
+    from services.failed_job_sweep import drain_abandoned_pre_side_effect_stale_jobs
+
+    client = _Client([_batch(archived_count=0, protected_count=0, scanned_count=0, has_more=True)])
+    result = await drain_abandoned_pre_side_effect_stale_jobs(
+        job_service=_JobService(client),
+        max_batches=10,
+    )
+
+    assert len(client.calls) == 1
+    assert result["drained"] is False
+
+
+@pytest.mark.asyncio
+async def test_abandoned_stale_drain_aggregates_reasons_without_requeue():
+    from services.failed_job_sweep import drain_abandoned_pre_side_effect_stale_jobs
+
+    client = _Client([
+        _batch(
+            archived=["pub_a"], archived_count=1, protected_count=2, scanned_count=3,
+            has_more=False,
+            reason_counts={
+                "archived:abandoned_before_external_action_no_dispatch_evidence": 1,
+                "protected:external_action_evidence_present": 2,
+            },
+        ),
+    ])
+    result = await drain_abandoned_pre_side_effect_stale_jobs(job_service=_JobService(client))
+
+    assert result["archived"] == 1
+    assert result["protected"] == 2
+    assert result["reason_counts"]["protected:external_action_evidence_present"] == 2
+    assert result["drained"] is True
