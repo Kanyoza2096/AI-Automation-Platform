@@ -1,6 +1,7 @@
 name: Director Dynamic Skill Ecosystem Tests
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "services/director/skills/**"
