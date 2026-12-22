@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 from typing import Any, Callable, Iterable, Mapping
@@ -52,6 +53,7 @@ MAX_REQUEST_BYTES = 256_000
 DEFAULT_RATE_LIMIT_PER_MINUTE = 60
 SIGNATURE_MAX_AGE_SECONDS = 300
 ACTOR_ROLES_ENV = "KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES"
+GATEWAY_WORKSPACES_ENV = "KDO_SYSTEM_TESTING_MCP_GATEWAY_WORKSPACES"
 ASSIGNABLE_ROLES = frozenset({"viewer", "operator", "admin", "owner"})
 
 
@@ -404,6 +406,41 @@ def _load_actor_roles(raw: Any) -> tuple[dict[str, dict[str, str]], str | None]:
     return registry, None
 
 
+def _load_gateway_workspaces(raw: Any) -> tuple[dict[str, str], str | None]:
+    """Load exact workspace -> tenant bindings for the trusted KCPG signer.
+
+    The gateway independently authenticates a human session, resolves the
+    active workspace and requires control.read before it signs an envelope.
+    This mapping lets the backend trust that signer for read-only viewer
+    access in explicitly configured workspaces without a per-human env-var
+    allowlist. It never grants operator, mutation or certification authority.
+    """
+    if raw is None:
+        return {}, "mcp_gateway_workspace_bindings_not_configured"
+    if isinstance(raw, str):
+        if not raw.strip():
+            return {}, "mcp_gateway_workspace_bindings_not_configured"
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}, "mcp_gateway_workspace_bindings_invalid"
+    if not isinstance(raw, Mapping):
+        return {}, "mcp_gateway_workspace_bindings_invalid"
+    bindings: dict[str, str] = {}
+    for workspace, tenant in raw.items():
+        workspace_id = str(workspace or "").strip()
+        tenant_id = str(tenant or "").strip()
+        if (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", workspace_id)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}", tenant_id)
+        ):
+            return {}, "mcp_gateway_workspace_bindings_invalid"
+        bindings[workspace_id] = tenant_id
+    if not bindings:
+        return {}, "mcp_gateway_workspace_bindings_not_configured"
+    return bindings, None
+
+
 def _json_text(payload: Any) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
 
@@ -498,6 +535,10 @@ class KdoSystemTestingMcpAdapter:
         self._used_nonces: dict[str, float] = {}
         registry = actor_roles if actor_roles is not None else os.getenv(ACTOR_ROLES_ENV, "")
         self.actor_roles, self.actor_registry_error = _load_actor_roles(registry)
+        gateway_workspaces = os.getenv(GATEWAY_WORKSPACES_ENV, "")
+        self.gateway_workspaces, self.gateway_workspace_error = _load_gateway_workspaces(
+            gateway_workspaces
+        )
         self.replay_posture = replay_protection_posture()
 
     @property
@@ -507,10 +548,13 @@ class KdoSystemTestingMcpAdapter:
     def security_posture(self) -> dict[str, Any]:
         """Describe trust and replay boundaries without exposing secrets."""
         return {
-            "identity_trust_model": "server_resolved_actor_registry",
+            "identity_trust_model": "server_actor_registry_or_trusted_gateway_workspace_binding",
             "client_asserted_role_is_authoritative": False,
             "actor_registry_configured": bool(self.actor_roles) and not self.actor_registry_error,
             "actor_registry_error": self.actor_registry_error,
+            "gateway_workspace_bindings_configured": bool(self.gateway_workspaces) and not self.gateway_workspace_error,
+            "gateway_workspace_binding_count": len(self.gateway_workspaces),
+            "gateway_workspace_binding_error": self.gateway_workspace_error,
             "registered_actors": len(self.actor_roles),
             "bearer_token_configured": bool(self.token),
             "signing_secret_configured": len(self.signing_secret.encode("utf-8")) >= 32,
@@ -519,8 +563,14 @@ class KdoSystemTestingMcpAdapter:
         }
 
     def _check_deployment_guards(self) -> None:
-        if self.actor_registry_error:
+        if self.actor_registry_error and not (
+            self.actor_registry_error == "mcp_actor_registry_not_configured"
+            and self.gateway_workspaces
+            and not self.gateway_workspace_error
+        ):
             raise McpError(-32001, self.actor_registry_error)
+        if self.gateway_workspace_error and not self.actor_roles:
+            raise McpError(-32001, self.gateway_workspace_error)
         if not self.replay_posture.get("multi_instance_safe", False):
             raise McpError(-32001, "mcp_in_process_replay_state_not_multi_instance_safe")
 
@@ -579,7 +629,27 @@ class KdoSystemTestingMcpAdapter:
 
         binding = self.actor_roles.get(actor_id)
         if binding is None:
-            raise McpError(-32001, "actor_not_registered")
+            # KCPG is the only holder of the signing key and has already
+            # authenticated the human session, checked control.read, and
+            # resolved the active workspace server-side. Trust it only for
+            # this exact configured workspace/tenant pair and read-only viewer.
+            gateway_tenant = self.gateway_workspaces.get(workspace_id)
+            if gateway_tenant is None:
+                raise McpError(-32001, "actor_not_registered")
+            if tenant_id != gateway_tenant:
+                raise McpError(-32002, "identity_scope_mismatch")
+            requested_role = normalize_role(role)
+            if requested_role != "viewer":
+                raise McpError(-32002, "gateway_identity_read_only_viewer_required")
+            if len(scopes) != 1 or set(scopes) != {"kdo.testing.read"}:
+                raise McpError(-32002, "gateway_identity_read_scope_required")
+            return TestingPrincipal(
+                tenant_id=gateway_tenant,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                role="viewer",
+                scopes=("kdo.testing.read",),
+            )
         if tenant_id != binding["tenant_id"] or workspace_id != binding["workspace_id"]:
             raise McpError(-32002, "identity_scope_mismatch")
         bound_role = binding["role"]
@@ -819,6 +889,7 @@ class KdoSystemTestingMcpAdapter:
 
 __all__ = [
     "ACTOR_ROLES_ENV",
+    "GATEWAY_WORKSPACES_ENV",
     "ASSIGNABLE_ROLES",
     "MCP_PROTOCOL_VERSION",
     "MCP_TOOLS",
