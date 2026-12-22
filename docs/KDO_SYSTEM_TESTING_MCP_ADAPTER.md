@@ -52,7 +52,8 @@ one tenant, one workspace and one role.
 
 | Variable | Meaning |
 |---|---|
-| `KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES` | JSON object mapping actor id to `{"role", "tenant_id", "workspace_id"}`. All three fields are required. |
+| `KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES` | Optional JSON object mapping actor id to `{"role", "tenant_id", "workspace_id"}`. All three fields are required. Use this for explicitly provisioned non-gateway MCP actors. |
+| `KDO_SYSTEM_TESTING_MCP_GATEWAY_WORKSPACES` | Optional exact JSON map of workspace ID to tenant ID for the trusted KCPG gateway signer. Allows verified KCPG human subjects viewer-only MCP access without a per-user environment allowlist. Every request still requires the gateway HMAC, the mapped tenant/workspace, role `viewer`, and exactly `kdo.testing.read`. No mutation or certification scope is possible through this path. |
 | `KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET` | HMAC key, at least 32 bytes, held only by the trusted signer. |
 | `KDO_SYSTEM_TESTING_MCP_TOKEN` | Bearer token, held only by the trusted caller. |
 
@@ -77,6 +78,27 @@ is rejected with `requested_role_exceeds_registered_authority`. A signed scope
 outside the registered role's authority is rejected with
 `scope_exceeds_role_authority`. The principal used by the engine takes tenant,
 workspace and role from the registry, not from the envelope.
+
+### Trusted KCPG workspace binding (viewer-only)
+
+For the KCPG gateway route, the gateway independently validates the human
+session, checks the caller has `control.read`, resolves the active workspace
+from its verified session, resolves the tenant from its server-side tenant map,
+and signs the identity envelope with the shared gateway-only HMAC secret.
+When `KDO_SYSTEM_TESTING_MCP_GATEWAY_WORKSPACES` contains that exact
+workspace-to-tenant pair, the backend may accept an actor absent from the
+per-actor registry only when the signed envelope requests role `viewer` and
+exactly the `kdo.testing.read` scope. The backend derives the principal's
+tenant/workspace from the configured map and retains the verified human actor
+ID for audit attribution.
+
+This path is not a general-purpose identity bypass: the HMAC key is held only
+by KCPG and the backend, the gateway enforces the human session and
+`control.read`, the backend mapping is exact and workspace-scoped, and
+operator/admin/owner roles or mutation/certification scopes are rejected. If
+the mapping is absent, malformed, or mismatched, the request fails closed.
+Use this path when the gateway is the sole trusted signer; keep explicit
+per-actor registry entries for other MCP clients.
 
 If the signing secret is shared with a remote client, that client can assert
 any registered actor inside that actor's bound tenant and workspace, up to the
