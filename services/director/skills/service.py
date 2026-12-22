@@ -299,6 +299,9 @@ class SkillService:
             raise SkillExecutionError("skill_plan_type_invalid")
         if self.executor is None:
             raise SkillExecutionError("skill_executor_adapter_registry_required")
+        # Migration 242 makes execution/outcome lineage reference a real plan.
+        # Persisting is idempotent, so an explicitly constructed plan is safe.
+        self._persist_plan(plan)
         record = await self.executor.execute(
             plan,
             actor_id=actor_id,
@@ -318,7 +321,7 @@ class SkillService:
 
     def record_runtime_execution(
         self, record: SkillExecutionRecord, *, actor_id: str = "director-runtime"
-    ) -> None:
+    ) -> bool:
         """Adopt an execution the runtime already performed.
 
         The live worker wave executes skill steps through the existing agent
@@ -326,14 +329,30 @@ class SkillService:
         advisory OODA signals. It never re-invokes an adapter, and it is
         idempotent on ``execution_id`` so a repaired/replayed wave cannot
         duplicate outcomes.
+
+        When a durable store is attached the execution row is written before
+        the outcome rows, because migration 242 now requires every outcome to
+        reference an existing workspace-scoped execution. Returns ``False`` only
+        when a durable store exists and that execution write failed; outcomes
+        are then kept in memory instead of being written without their parent.
         """
         if not isinstance(record, SkillExecutionRecord):
             raise SkillExecutionError("skill_execution_record_invalid")
         bucket = self._executions.setdefault((record.workspace_id, record.plan_id), [])
         if any(item.execution_id == record.execution_id for item in bucket):
-            return
+            return True
         bucket.append(record)
-        self.ledger.record(record, actor_id=actor_id)
+        persisted = True
+        if self.store is not None:
+            persist_execution = getattr(self.store, "record_execution", None)
+            if callable(persist_execution):
+                try:
+                    persist_execution(record.to_operator_view(), actor_id=actor_id)
+                except Exception:
+                    persisted = False
+                    logger.warning("director_skill_execution_persistence_failed", exc_info=True)
+        self.ledger.record(record, actor_id=actor_id, persist=persisted)
+        return persisted
 
     def _execution_views(self, workspace_id: str, plan_id: str) -> list[dict[str, Any]]:
         workspace = self._workspace(workspace_id)

@@ -6,6 +6,7 @@ on:
     paths:
       - "services/director/skills/**"
       - "services/director/api.py"
+      - "services/director/orchestration/runtime.py"
       - "services/director/orchestration/worker_loop.py"
       - "services/director/orchestration/colony.py"
       - "migrations/242_director_skill_ecosystem.sql"
@@ -19,6 +20,7 @@ on:
       - staging
     paths:
       - "services/director/skills/**"
+      - "services/director/orchestration/runtime.py"
       - "services/director/orchestration/worker_loop.py"
       - "services/director/orchestration/colony.py"
       - "migrations/242_director_skill_ecosystem.sql"

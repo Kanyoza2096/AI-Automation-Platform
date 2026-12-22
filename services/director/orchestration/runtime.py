@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 from typing import Any, Callable, Mapping, Sequence
 
 from .contracts import (
@@ -1126,12 +1127,20 @@ class MissionOrchestrationRuntime:
         correlation_id: str,
         timeout_seconds: float | None = None,
         director_id: str = "director",
+        skill_guard: Any | None = None,
     ) -> EngineContribution:
         """Run one registered specialist as read-only advisory work and persist its bounded result.
 
         This path deliberately bypasses canonical task approval/execution state:
         agents only consult explicitly registered advisory adapters. It cannot
         invoke the governed external-action pipeline or change task approval.
+
+        ``skill_guard`` is the optional execution-time join to the Dynamic Skill
+        Ecosystem. When supplied, the planned skill manifest is re-read from the
+        live registry, typed inputs and outputs are validated, and skill lineage
+        is recorded in the durable contribution event. The guard never replaces
+        workspace authorization, execution authority, the durable agent claim or
+        the adapter invocation: it wraps them.
         """
         if (
             not isinstance(idempotency_prefix, str)
@@ -1149,6 +1158,20 @@ class MissionOrchestrationRuntime:
         capability = str(agent.get("capability") or "")
         if not task_id:
             raise MissionTaskNotReady("mission_agent_task_missing")
+        skill_identity = None
+        if skill_guard is not None:
+            identity_for = getattr(skill_guard, "identity_for", None)
+            if not callable(identity_for):
+                raise MissionTransitionRejected("skill_execution_guard_invalid")
+            # Pure plan/agent binding check. It runs before the idempotency
+            # fingerprint so a changed skill selection is a replay conflict, and
+            # before any registry read so a replay never re-decides.
+            skill_identity = identity_for(
+                agent_id,
+                task_id=task_id,
+                engine_id=engine_id,
+                capability=capability,
+            )
         await self.workspace_authorization.require(
             boundary="execute",
             workspace_id=workspace_id,
@@ -1168,7 +1191,7 @@ class MissionOrchestrationRuntime:
 
         def _fingerprint_for_inputs(values: Mapping[str, Any]) -> tuple[str, str]:
             input_digest = self._sha256_json(values)
-            fingerprint = self._sha256_json({
+            fingerprint_payload: dict[str, Any] = {
                 "contract": "director-agent-execution/v1",
                 "agent_id": agent_id,
                 "task_id": task_id,
@@ -1177,7 +1200,10 @@ class MissionOrchestrationRuntime:
                 "objective_sha256": objective_sha256,
                 "input_sha256": input_digest,
                 "timeout_seconds": requested_timeout,
-            })
+            }
+            if skill_identity is not None:
+                fingerprint_payload["skill"] = skill_identity.to_fingerprint_payload()
+            fingerprint = self._sha256_json(fingerprint_payload)
             return input_digest, fingerprint
 
         prior_event = await self.store.find_event(
@@ -1248,6 +1274,27 @@ class MissionOrchestrationRuntime:
         bounded_inputs = self._merge_advisory_dependency_context(
             base_inputs, dependency_context
         )
+        skill_prepared = None
+        if skill_guard is not None:
+            prepare = getattr(skill_guard, "prepare", None)
+            if not callable(prepare):
+                raise MissionTransitionRejected("skill_execution_guard_invalid")
+            skill_prepared = prepare(
+                skill_identity,
+                workspace_id=workspace_id or "",
+                inputs=bounded_inputs,
+                idempotency_key=f"{idempotency_prefix}:skill",
+            )
+            if skill_prepared.replayed is not None:
+                # The step already ran for this durable attempt key. Return the
+                # recorded contribution; never invoke the adapter twice.
+                return skill_guard.replayed_contribution(
+                    skill_prepared.replayed,
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    correlation_id=correlation_id,
+                )
+            bounded_inputs = dict(skill_prepared.inputs)
         input_sha256, request_fingerprint = _fingerprint_for_inputs(bounded_inputs)
         adapter = self.adapters.get(engine_id)
         if capability not in adapter.capabilities:
@@ -1308,6 +1355,12 @@ class MissionOrchestrationRuntime:
             self._release_resource_lease(resource_lease)
             raise
         try:
+            skill_started_at = (
+                datetime.now(timezone.utc).isoformat()
+                if skill_prepared is not None
+                else None
+            )
+            skill_started_monotonic = time.monotonic() if skill_prepared is not None else None
             contribution = await self.adapters.invoke(
                 engine_id, context, capacity_lease=capacity_lease
             )
@@ -1328,6 +1381,30 @@ class MissionOrchestrationRuntime:
             raise
         finally:
             self._release_resource_lease(resource_lease)
+
+        skill_outcome = None
+        if skill_prepared is not None:
+            skill_outcome = skill_guard.finalize(
+                skill_prepared,
+                contribution,
+                workspace_id=workspace_id or "",
+                idempotency_key=f"{idempotency_prefix}:skill",
+                started_at=skill_started_at,
+                duration_ms=int((time.monotonic() - skill_started_monotonic) * 1000),
+                attempts=1,
+            )
+            lineage = tuple(
+                {"ref": ref[:500], "title": "skill execution lineage", "url": ""}
+                for ref in skill_prepared.evidence_refs
+            )
+            contribution = replace(
+                contribution,
+                evidence=tuple(list(contribution.evidence) + list(lineage)),
+                source_metadata={
+                    **dict(contribution.source_metadata or {}),
+                    "skill_execution": skill_outcome.to_dict(),
+                },
+            )
 
         usage = self._usage_metadata(contribution)
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
@@ -1381,6 +1458,11 @@ class MissionOrchestrationRuntime:
                 "usage_tokens": usage["usage_tokens"],
                 "provider_calls": usage["provider_calls"],
                 "recorded_at": datetime.now(timezone.utc).isoformat(),
+                **(
+                    {"skill_execution": skill_outcome.to_dict()}
+                    if skill_outcome is not None
+                    else {}
+                ),
             },
         )
         await self.update_agent_status(
@@ -2465,6 +2547,11 @@ class MissionOrchestrationRuntime:
                         MissionOrchestrationRuntime._usage_int(payload.get("provider_calls")) or 1,
                         12,
                     ),
+                ),
+                **(
+                    {"skill_execution": dict(payload["skill_execution"])}
+                    if isinstance(payload.get("skill_execution"), Mapping)
+                    else {}
                 ),
             },
             correlation_id=str(event.get("correlation_id") or ""),

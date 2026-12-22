@@ -1,8 +1,11 @@
 # Director Dynamic Skill Ecosystem
 
 Status: implemented on `feat/director-dynamic-skill-ecosystem` (additive; no
-production migration applied). The live bounded worker wave can now consume a
-`SkillPlan` behind an opt-in rollout flag; see section 4.1.
+production migration applied, rollout flag still off). The live bounded worker
+wave now consumes a `SkillPlan` and executes the selected ACTIVE/trusted manifest
+through the existing claimed-agent runtime path, with typed input/output
+validation and execution lineage; see section 4.1. Migration 242 is hardened so
+outcomes must bind to a real workspace-scoped plan and execution (section 5).
 
 ## 1. Gap assessment (against `staging` @ `ebd577c`)
 
@@ -144,19 +147,32 @@ execution path. For the exact agents a wave is about to run, it:
    skill fits.
 
 `run_coordinated_wave` calls this before any colony claim. `run_spawned_wave`
-then executes the groups in order inside the existing wave budget, records
-`skill_step_id` / `skill_id` / `skill_version` on each agent result, and adds the
-plan to the durable wave summary. A dependent group is skipped with
-`skill_dependency_not_completed:<step>` when its prerequisite did not complete;
-an exhausted wave budget is recorded as `wave_deadline_exhausted`, never as a
-truncated adapter timeout.
+then executes the groups in order inside the existing wave budget. It does not
+stop at grouping: every selected step is turned into a
+`WaveSkillExecutionGuard` and passed to
+`MissionOrchestrationRuntime.execute_agent(..., skill_guard=...)`, the same
+claimed-agent path the Director already uses. The real runtime then:
 
-Rollout flag: `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` (default off). When
-off, or when the skill service or a real adapter registry is unavailable, the
-route keeps the existing worker path. When on and a capability is unsupported,
-the route returns `status: "skill_gap_hold"` with `accepted: false`,
-`requires_operator_attention: true` and no claim or adapter call. The hold is
-not retried automatically.
+1. re-checks the step against the persisted agent (`task_id`, `engine_id`,
+   `capability`) and rejects a plan/agent mismatch before any adapter call;
+2. validates the bounded inputs against the selected manifest's typed input
+   schema, before capacity reservation or adapter invocation;
+3. invokes the adapter exactly once through the existing `AdapterRegistry`
+   (which still enforces `ExecutionAuthority`, workspace authorization,
+   capacity leases and adapter identity);
+4. validates the `EngineContribution` against the manifest's typed output
+   schema and records an `output_valid` flag plus reason codes;
+5. writes the execution journal and appends skill-step and manifest-fingerprint
+   evidence refs to the contribution; and
+6. records `skill_step_id` / `skill_id` / `skill_version` on the agent result and
+   the durable wave summary.
+
+A dependent group is skipped with `skill_dependency_not_completed:<step>` when
+its prerequisite did not complete; an exhausted wave budget is recorded as
+`wave_deadline_exhausted`, never as a truncated adapter timeout. An invalid typed
+output marks the step `failed` (with `skill_output_schema_invalid:<codes>`) and
+is never retried automatically. A replay returns the recorded contribution and
+does not invoke the adapter again.
 
 The plan is advisory composition only. It cannot add an agent, grant execution
 authority, verify a task or publish. A `publish.handoff` step is refused before
@@ -176,11 +192,16 @@ unchanged.
   through `dispatch_inputs`, which the durable request fingerprint excludes, so a
   replay after the board changes still matches the original admission.
 - **Advisory outcomes + OODA.** After the wave, the plan's step lineage is
-  recorded as a `SkillExecutionRecord` (`service.record_runtime_execution`, which
-  never re-invokes an adapter and is idempotent on `execution_id`). The resulting
-  signals are offered to OODA as explicitly **inadmissible** candidates:
-  `advisory_only=true`, `verified=false`, `grants_publish_authority=false`,
-  `admissible_for_ooda=false`. Replayed waves are not recorded.
+  recorded as a `SkillExecutionRecord` (`service.record_runtime_execution`).
+  When the real runtime already executed the step, that record is used verbatim
+  (same step ids, output, `output_valid` and reason codes); it never re-invokes an
+  adapter and is idempotent on `execution_id`. The resulting signals are offered
+  to OODA as explicitly **inadmissible** candidates: `advisory_only=true`,
+  `verified=false`, `grants_publish_authority=false`,
+  `admissible_for_ooda=false`. Replayed waves are not recorded. The durable
+  write order is plan → execution → outcome, because migration 242 requires an
+  outcome to reference a real workspace-scoped execution that references a real
+  plan.
 
 The wave result carries `skill_evidence` (which upstream task fed which agent)
 and `skill_advisory` (execution id, step statuses, candidates). Both always report
@@ -213,11 +234,14 @@ Accepted truthy values are `1`, `true`, `yes`, `on` (case-insensitive).
 5. every capability resolves to an ACTIVE, trusted, version-compatible,
    **native** skill bound to exactly that agent's engine;
 6. the plan status is `READY` or `PARTIAL` and its critical path fits the wave
-   budget.
+   budget;
+7. `run_spawned_wave` receives the plan's `execution_guard`, and every claimed
+   agent's persisted identity matches its step (a missing guard is rejected with
+   `worker_wave_skill_guard_required`).
 
 If 1–3 fail, the route silently keeps the existing worker path (logged as
 `director_skill_wave_service_unavailable` / `director_skill_wave_planning_failed`).
-If 4–6 fail, the route returns `status: "skill_gap_hold"`, `accepted: false`,
+If 4–7 fail, the route returns `status: "skill_gap_hold"`, `accepted: false`,
 `requires_operator_attention: true` and performs **no** claim and **no** adapter
 call. A hold is never retried automatically.
 
@@ -269,6 +293,33 @@ a tenant-trust skill can never become a global row visible to every workspace.
 SECURITY DEFINER functions pin `search_path = public` and the mission-scope
 helper resolves `public.director_missions` explicitly (and fails closed when it is
 absent).
+
+Lineage integrity is enforced in the schema and in the RPCs:
+
+- `director_skill_executions.plan_id` references `director_skill_plans(plan_id)`
+  and `director_skill_outcomes.execution_id` references
+  `director_skill_executions(execution_id)`. The constraints are added `NOT VALID`
+  so an existing deployment with pre-hardening rows can still migrate, while every
+  new insert is checked.
+- `record_director_skill_execution` rejects a plan that does not exist in the
+  same workspace (`skill_execution_plan_not_found`) and a plan/mission mismatch
+  (`skill_execution_mission_mismatch`).
+- `record_director_skill_outcomes` rejects an invented plan
+  (`skill_outcome_plan_not_found`), an invented execution
+  (`skill_outcome_execution_not_found`), and a plan/execution pair that belongs to
+  different plans or missions (`skill_outcome_execution_binding_mismatch`).
+- Advisory outcomes may not claim `verified`, `grants_publish_authority` or
+  `admissible_for_ooda`, and may not set `advisory_only=false`; the RPC raises
+  `skill_outcome_authority_contract_invalid`. Accepted rows are normalised to
+  `advisory_only=true`, `verified=false`, `grants_publish_authority=false`,
+  `admissible_for_ooda=false`.
+- Reusing an `outcome_id` for a different plan/execution/status is rejected with
+  `skill_outcome_immutable_conflict`, so an idempotent replay cannot silently
+  mask a changed lineage.
+
+The service persists plan → execution → outcome in that order, and
+`SkillService.execute` persists an explicitly supplied plan before running it, so
+an execution can never reference a plan that was never stored.
 
 The in-memory registry is the default. When a durable store is attached, the
 same operations persist. The API reports `durable: true/false` so an in-memory
@@ -345,31 +396,48 @@ python -m pytest -q \
   tests/test_director_skill_api.py \
   tests/test_director_skill_wave_integration.py \
   tests/test_director_skill_wave_api.py \
-  tests/test_director_skill_wave_publish_regression.py
+  tests/test_director_skill_wave_publish_regression.py \
+  tests/test_director_skill_wave_advisory.py \
+  tests/test_director_skill_wave_execution.py
 
 DIRECTOR_SKILL_TEST_DSN="postgresql:///skill_test" \
   python -m pytest -q tests/test_director_skill_migration_postgres.py
 ```
 
-Result: **83 passed** with the skill wave suites included (migration test
-separate). Without a DSN the migration test is reported as **1 skipped**, never
-as passed. The PostgreSQL test applies
-the real migration to a real database and checks version immutability, lifecycle
-transition, plan scope, execution idempotency and listing, outcome listing,
-cross-workspace denial and `service_role`/`anon` function privileges.
+Result: **106 passed, 2 skipped** for the skill suite on Python 3.13 (the two
+PostgreSQL tests skip without a DSN, and are reported as skipped, never as
+passed). The new `tests/test_director_skill_wave_execution.py` (9 tests) drives
+the real `MissionOrchestrationRuntime` and the real `run_spawned_wave` with the
+real `WaveSkillExecutionGuard`, proving: selected skill id/version/engine is
+enforced; typed inputs are rejected before the adapter; typed outputs are
+validated and invalid output fails the step without retry; the adapter is
+invoked exactly once; replay returns the recorded contribution without a second
+invocation; and every result stays `advisory_only` with publish/approval denied.
+
+The PostgreSQL test now contains two tests and was run against **PostgreSQL
+17.12**. It applies the real migration to a real database and checks version
+immutability, lifecycle transition, plan scope, execution idempotency and
+listing, outcome listing, cross-workspace denial, `service_role`/`anon` function
+privileges, and the new lineage integrity: invented plan/execution ids, a plan
+used with the wrong mission, a plan/execution binding mismatch, and authority
+claims on an advisory outcome are all rejected.
+
+Result on PostgreSQL 17.12: **2 passed**.
 
 Related Director regressions were also run:
 
 ```bash
 python -m pytest -q \
-  tests/test_director_adaptive_workforce_api.py \
-  tests/test_director_collaboration_api.py \
-  tests/test_director_capability_catalog.py \
-  tests/test_director_mission_health_api.py \
-  tests/test_director_mission_runtime.py
+  tests/test_director_skill_*.py \
+  tests/test_director_mission_runtime.py \
+  tests/test_director_colony.py \
+  tests/test_director_colony_api.py \
+  tests/test_director_colony_dispatch_integration.py \
+  tests/test_director_governed_worker_loop.py \
+  tests/test_blackboard_coordination.py
 ```
 
-Result: **119 passed**.
+Result: **280 passed, 2 skipped**.
 
 The CI workflow `.github/workflows/director-skill-ecosystem-tests.yml` runs the
 same suites, with a PostgreSQL 16 service for the migration job.
@@ -411,6 +479,12 @@ same suites, with a PostgreSQL 16 service for the migration job.
 
 Accepted, documented, not fixed here:
 
+- **The new foreign keys are `NOT VALID`.** `director_skill_executions.plan_id`
+  and `director_skill_outcomes.execution_id` are enforced for new inserts, but
+  pre-existing rows (if any) are not scanned at migration time. This keeps the
+  migration safe on a database that already holds skill rows; run
+  `ALTER TABLE ... VALIDATE CONSTRAINT ...` after a manual review if strict
+  historical validation is required.
 - **Audit events are not scope-checked by the RPC.**
   `append_director_skill_audit_event` trusts the `workspace_id`/`skill_id` in its
   payload. Only `service_role` can call it and the app always writes its own

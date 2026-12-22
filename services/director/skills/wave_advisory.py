@@ -160,6 +160,40 @@ def inject_upstream_task_evidence(
 
 
 def _step_result(step: Any, result: Mapping[str, Any]) -> SkillExecutionStepResult:
+    """Prefer the runtime's real skill execution record when present.
+
+    The live claimed-agent path returns typed input/output validity, lineage,
+    attempts and timings. Falling back to the coarse result status keeps older
+    replay receipts and test doubles readable without inventing those fields.
+    """
+    execution = result.get("skill_execution")
+    if isinstance(execution, Mapping):
+        return SkillExecutionStepResult(
+            step_id=str(execution.get("step_id") or getattr(step, "step_id", "") or ""),
+            skill_id=str(execution.get("skill_id") or getattr(step, "skill_id", "") or ""),
+            skill_version=str(
+                execution.get("skill_version") or getattr(step, "skill_version", "") or ""
+            ),
+            engine_id=str(execution.get("engine_id") or getattr(step, "engine_id", "") or ""),
+            capability=str(
+                execution.get("capability") or getattr(step, "capability", "") or ""
+            ),
+            status=str(execution.get("status") or STEP_OUTCOME_UNKNOWN),
+            summary=str(execution.get("summary") or "")[:5000],
+            evidence_refs=tuple(
+                str(item)
+                for item in (execution.get("evidence_refs") or ())
+                if str(item).strip()
+            )[:MAX_EVIDENCE_REFS],
+            output=dict(execution.get("output") or {}),
+            reason_codes=tuple(
+                str(item) for item in (execution.get("reason_codes") or ()) if str(item)
+            ),
+            started_at=str(execution.get("started_at") or ""),
+            finished_at=str(execution.get("finished_at") or ""),
+            duration_ms=int(execution.get("duration_ms") or 0),
+            attempts=int(execution.get("attempts") or 0),
+        )
     status = _STEP_STATUS.get(
         str(result.get("status") or "").strip().lower(), STEP_OUTCOME_UNKNOWN
     )
@@ -247,7 +281,7 @@ def record_wave_skill_advisory(
         return None
 
     wave_id = str(wave_result.get("wave_id") or mission_id)
-    execution_id = _short_hash(f"{plan.plan_id}:{wave_id}")
+    execution_id = "skillexec_" + _short_hash(f"{plan.plan_id}:{wave_id}")[:24]
     record = SkillExecutionRecord(
         execution_id=execution_id,
         plan_id=str(plan.plan_id),
@@ -259,13 +293,13 @@ def record_wave_skill_advisory(
         started_at=_now(),
         finished_at=_now(),
         duration_ms=0,
-        plan_fingerprint=_short_hash(
-            "|".join([plan.plan_id, plan.catalogue_fingerprint] + [step.step_id for step in plan.steps])
-        ),
+        # The durable RPC requires the canonical plan fingerprint format. The
+        # earlier truncated hash was rejected by migration 242's CHECK.
+        plan_fingerprint=str(plan.fingerprint),
         catalogue_fingerprint=str(getattr(plan, "catalogue_fingerprint", "") or ""),
     )
     try:
-        service.record_runtime_execution(record)
+        persisted = bool(service.record_runtime_execution(record))
     except Exception as exc:  # noqa: BLE001 - advisory recording never fails the wave
         logger.warning("director_skill_advisory_record_failed: %s", type(exc).__name__)
         return {
@@ -296,6 +330,7 @@ def record_wave_skill_advisory(
         "status": record.status,
         "steps": [step.to_operator_view() for step in step_results],
         "advisory_candidates": candidates,
+        "durable_persisted": persisted,
         "authority": "advisory_only",
         "publish_permitted": False,
         "execution_authority_granted": False,

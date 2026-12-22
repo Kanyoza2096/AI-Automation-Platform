@@ -117,6 +117,37 @@ CREATE TABLE IF NOT EXISTS public.director_skill_outcomes (
 CREATE INDEX IF NOT EXISTS director_skill_outcomes_workspace_capability
     ON public.director_skill_outcomes (workspace_id, capability, created_at DESC);
 
+-- Referential integrity for lineage. These are added with NOT VALID so an
+-- environment that already created the tables can adopt them without a full
+-- table scan, while every new row is still checked. An outcome must reference a
+-- real execution, which must reference a real plan; the RPCs below additionally
+-- enforce workspace and mission consistency because the FKs are single-column.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'director_skill_executions_plan_fk'
+    ) THEN
+        ALTER TABLE public.director_skill_executions
+            ADD CONSTRAINT director_skill_executions_plan_fk
+            FOREIGN KEY (plan_id) REFERENCES public.director_skill_plans (plan_id) NOT VALID;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'director_skill_outcomes_plan_fk'
+    ) THEN
+        ALTER TABLE public.director_skill_outcomes
+            ADD CONSTRAINT director_skill_outcomes_plan_fk
+            FOREIGN KEY (plan_id) REFERENCES public.director_skill_plans (plan_id) NOT VALID;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'director_skill_outcomes_execution_fk'
+    ) THEN
+        ALTER TABLE public.director_skill_outcomes
+            ADD CONSTRAINT director_skill_outcomes_execution_fk
+            FOREIGN KEY (execution_id) REFERENCES public.director_skill_executions (execution_id) NOT VALID;
+    END IF;
+END;
+$$;
+
 -- Direct table access is denied to every API role, including service_role, so
 -- the audited RPCs above are the only write path. RLS is defence in depth: the
 -- owner still bypasses it, and only SECURITY DEFINER functions run as the owner.
@@ -488,6 +519,7 @@ DECLARE
     v_key TEXT := p_payload->>'idempotency_key';
     v_status TEXT := p_payload->>'status';
     v_plan_fingerprint TEXT := p_payload->>'plan_fingerprint';
+    v_plan_mission TEXT;
     v_existing JSONB;
 BEGIN
     IF p_payload IS NULL OR jsonb_typeof(p_payload) <> 'object' THEN
@@ -496,10 +528,24 @@ BEGIN
     IF p_actor_id IS NULL OR length(p_actor_id) = 0 THEN
         RAISE EXCEPTION 'skill_actor_required';
     END IF;
+    IF v_execution_id IS NULL OR v_plan_id IS NULL THEN
+        RAISE EXCEPTION 'skill_execution_identity_required';
+    END IF;
     IF v_plan_fingerprint IS NULL OR v_plan_fingerprint !~ '^sha256:[0-9a-f]{64}$' THEN
         RAISE EXCEPTION 'skill_execution_fingerprint_invalid';
     END IF;
     PERFORM public.director_skill_assert_mission_scope(v_mission_id, v_workspace);
+    -- An execution is evidence about a specific plan. It must bind to a real
+    -- workspace-scoped plan for the same mission, not an invented plan id.
+    SELECT mission_id INTO v_plan_mission
+    FROM public.director_skill_plans
+    WHERE plan_id = v_plan_id AND workspace_id = v_workspace;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'skill_execution_plan_not_found';
+    END IF;
+    IF v_plan_mission <> v_mission_id THEN
+        RAISE EXCEPTION 'skill_execution_mission_mismatch';
+    END IF;
     INSERT INTO public.director_skill_executions (
         execution_id, plan_id, mission_id, workspace_id, idempotency_key, status, plan_fingerprint, payload
     ) VALUES (
@@ -511,6 +557,12 @@ BEGIN
     WHERE workspace_id = v_workspace AND plan_id = v_plan_id AND idempotency_key = v_key;
     IF v_existing IS NULL THEN
         RAISE EXCEPTION 'skill_execution_persistence_failed';
+    END IF;
+    -- A replay returns the original record, but only if it is the same plan
+    -- build. A different fingerprint under the same key is a conflict.
+    IF v_existing->>'plan_fingerprint' <> v_plan_fingerprint
+       OR v_existing->>'execution_id' <> v_execution_id THEN
+        RAISE EXCEPTION 'skill_execution_immutable_conflict';
     END IF;
     INSERT INTO public.director_skill_audit_events (
         event_id, skill_id, version, workspace_id, action, actor_id, reason, detail
@@ -582,6 +634,12 @@ SET search_path = public
 AS $$
 DECLARE
     v_item JSONB;
+    v_normalized JSONB;
+    v_plan_mission TEXT;
+    v_exec_plan TEXT;
+    v_exec_mission TEXT;
+    v_exec_status TEXT;
+    v_existing JSONB;
 BEGIN
     IF p_payload IS NULL OR jsonb_typeof(p_payload) <> 'array' THEN
         RAISE EXCEPTION 'skill_outcomes_payload_invalid';
@@ -594,24 +652,88 @@ BEGIN
         PERFORM public.director_skill_assert_mission_scope(
             v_item->>'mission_id', v_item->>'workspace_id'
         );
+        -- Outcomes are lineage about a real plan and a real execution. Reject
+        -- invented ids instead of accepting a plausible-looking payload.
+        SELECT mission_id INTO v_plan_mission
+        FROM public.director_skill_plans
+        WHERE plan_id = v_item->>'plan_id' AND workspace_id = v_item->>'workspace_id';
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'skill_outcome_plan_not_found';
+        END IF;
+        IF v_plan_mission <> v_item->>'mission_id' THEN
+            RAISE EXCEPTION 'skill_outcome_mission_mismatch';
+        END IF;
+        SELECT plan_id, mission_id, status
+        INTO v_exec_plan, v_exec_mission, v_exec_status
+        FROM public.director_skill_executions
+        WHERE execution_id = v_item->>'execution_id'
+          AND workspace_id = v_item->>'workspace_id';
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'skill_outcome_execution_not_found';
+        END IF;
+        IF v_exec_plan <> v_item->>'plan_id'
+           OR v_exec_mission <> v_item->>'mission_id'
+           OR v_exec_status <> v_item->>'status' THEN
+            RAISE EXCEPTION 'skill_outcome_execution_binding_mismatch';
+        END IF;
+        -- An outcome is advisory evidence, never verification and never
+        -- publish authority. Refuse a payload that claims otherwise, then
+        -- normalise the stored payload so the invariant is explicit.
+        IF COALESCE((v_item->>'advisory_only')::BOOLEAN, TRUE) IS NOT TRUE THEN
+            RAISE EXCEPTION 'skill_outcome_authority_contract_invalid';
+        END IF;
+        IF COALESCE((v_item->>'verified')::BOOLEAN, FALSE) IS NOT FALSE THEN
+            RAISE EXCEPTION 'skill_outcome_authority_contract_invalid';
+        END IF;
+        IF COALESCE((v_item->>'grants_publish_authority')::BOOLEAN, FALSE) IS NOT FALSE THEN
+            RAISE EXCEPTION 'skill_outcome_authority_contract_invalid';
+        END IF;
+        IF v_item ? 'admissible_for_ooda'
+           AND COALESCE((v_item->>'admissible_for_ooda')::BOOLEAN, FALSE) IS NOT FALSE THEN
+            RAISE EXCEPTION 'skill_outcome_authority_contract_invalid';
+        END IF;
+        v_normalized := jsonb_set(
+            jsonb_set(
+                jsonb_set(v_item, '{advisory_only}', 'true'::jsonb, TRUE),
+                '{verified}', 'false'::jsonb, TRUE
+            ),
+            '{grants_publish_authority}', 'false'::jsonb, TRUE
+        );
+        v_normalized := jsonb_set(
+            v_normalized, '{admissible_for_ooda}', 'false'::jsonb, TRUE
+        );
         INSERT INTO public.director_skill_outcomes (
             outcome_id, workspace_id, mission_id, plan_id, execution_id,
             capability, skill_id, skill_version, status, value, evidence_refs, payload
         ) VALUES (
-            v_item->>'outcome_id',
-            v_item->>'workspace_id',
-            v_item->>'mission_id',
-            v_item->>'plan_id',
-            v_item->>'execution_id',
-            v_item->>'capability',
-            v_item->>'skill_id',
-            v_item->>'skill_version',
-            v_item->>'status',
-            (v_item->>'value')::DOUBLE PRECISION,
-            COALESCE(v_item->'evidence_refs', '[]'::jsonb),
-            v_item
+            v_normalized->>'outcome_id',
+            v_normalized->>'workspace_id',
+            v_normalized->>'mission_id',
+            v_normalized->>'plan_id',
+            v_normalized->>'execution_id',
+            v_normalized->>'capability',
+            v_normalized->>'skill_id',
+            v_normalized->>'skill_version',
+            v_normalized->>'status',
+            (v_normalized->>'value')::DOUBLE PRECISION,
+            COALESCE(v_normalized->'evidence_refs', '[]'::jsonb),
+            v_normalized
         )
         ON CONFLICT (outcome_id) DO NOTHING;
+        -- A replay is a no-op only when it is the same lineage. Reusing an
+        -- outcome id for a different plan/execution is a conflict, not a
+        -- silent success.
+        SELECT payload INTO v_existing
+        FROM public.director_skill_outcomes
+        WHERE outcome_id = v_normalized->>'outcome_id';
+        IF v_existing IS NULL THEN
+            RAISE EXCEPTION 'skill_outcome_persistence_failed';
+        END IF;
+        IF v_existing->>'plan_id' <> v_normalized->>'plan_id'
+           OR v_existing->>'execution_id' <> v_normalized->>'execution_id'
+           OR v_existing->>'status' <> v_normalized->>'status' THEN
+            RAISE EXCEPTION 'skill_outcome_immutable_conflict';
+        END IF;
     END LOOP;
     RETURN p_payload;
 END;

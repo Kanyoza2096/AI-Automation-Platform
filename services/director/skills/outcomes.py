@@ -93,7 +93,7 @@ class SkillOutcomeLedger:
         self._outcomes: list[SkillOutcome] = []
         self._signals: list[SkillOutcomeSignal] = []
 
-    def record(self, execution: SkillExecutionRecord, *, actor_id: str = "director") -> tuple[SkillOutcome, ...]:
+    def record(self, execution: SkillExecutionRecord, *, actor_id: str = "director", persist: bool = True) -> tuple[SkillOutcome, ...]:
         if not isinstance(execution, SkillExecutionRecord):
             raise TypeError("skill_outcome_execution_invalid")
         outcomes: list[SkillOutcome] = []
@@ -130,11 +130,11 @@ class SkillOutcomeLedger:
             del self._outcomes[: len(self._outcomes) - self.limit]
         if len(self._signals) > self.limit:
             del self._signals[: len(self._signals) - self.limit]
-        if self.store is not None and outcomes:
-            persist = getattr(self.store, "record_outcomes", None)
-            if callable(persist):
+        if self.store is not None and outcomes and persist:
+            persist_outcomes = getattr(self.store, "record_outcomes", None)
+            if callable(persist_outcomes):
                 try:
-                    persist([item.to_dict() for item in outcomes], actor_id=actor_id)
+                    persist_outcomes([item.to_dict() for item in outcomes], actor_id=actor_id)
                 except Exception:
                     logger.warning("director_skill_outcome_persistence_failed", exc_info=True)
         return tuple(outcomes)

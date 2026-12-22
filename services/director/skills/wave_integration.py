@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .contracts import (
@@ -37,6 +37,7 @@ from .contracts import (
     SkillPlan,
     SkillRequirement,
 )
+from .runtime_binding import WaveSkillExecutionGuard
 
 SKILL_WAVE_SCHEMA = "kdo.director.skill-wave.v1"
 SKILL_WAVE_INTEGRATION_FLAG = "KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED"
@@ -109,6 +110,9 @@ class WaveSkillPlan:
     step_by_agent: Mapping[str, Any]
     agent_by_step: Mapping[str, str]
     groups: tuple[tuple[str, ...], ...]
+    execution_guard: WaveSkillExecutionGuard | None = field(
+        default=None, compare=False, repr=False
+    )
 
     @property
     def publish_permitted(self) -> bool:
@@ -361,11 +365,17 @@ def build_wave_skill_plan(
         groups.append(tuple(mapped))
 
     _validate_dependency_order(plan, step_by_agent, groups)
-    return WaveSkillPlan(
+    wave_plan = WaveSkillPlan(
         plan=plan,
         step_by_agent=step_by_agent,
         agent_by_step=agent_by_step,
         groups=tuple(groups),
+    )
+    # The guard is the execution-time join: the live runtime calls it inside the
+    # claimed-agent path before the adapter is invoked.
+    return replace(
+        wave_plan,
+        execution_guard=WaveSkillExecutionGuard(service, wave_plan),
     )
 
 

@@ -313,3 +313,208 @@ def test_skill_migration_rpcs_immutability_idempotency_and_scope():
                 (json.dumps(missing_workspace), "op-a"),
             )
         assert "skill_workspace_id_required" in str(exc.value)
+
+
+def _prepare_skill_schema(conn, migration: str) -> None:
+    conn.execute(
+        """
+        DO $$
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;
+        END $$;
+        """
+    )
+    conn.execute("DROP TABLE IF EXISTS public.director_skill_outcomes CASCADE")
+    conn.execute("DROP TABLE IF EXISTS public.director_skill_executions CASCADE")
+    conn.execute("DROP TABLE IF EXISTS public.director_skill_plans CASCADE")
+    conn.execute("DROP TABLE IF EXISTS public.director_skill_audit_events CASCADE")
+    conn.execute("DROP TABLE IF EXISTS public.director_skill_versions CASCADE")
+    conn.execute("DROP TABLE IF EXISTS public.director_missions CASCADE")
+    conn.execute(
+        """
+        CREATE TABLE public.director_missions (
+            mission_id TEXT PRIMARY KEY,
+            scope_type TEXT NOT NULL,
+            workspace_id TEXT,
+            task_ids JSONB NOT NULL
+        )
+        """
+    )
+    conn.execute(migration, prepare=False)
+
+
+def test_skill_outcome_must_bind_to_a_real_workspace_scoped_plan_and_execution():
+    dsn = os.getenv("DIRECTOR_SKILL_TEST_DSN")
+    if not dsn:
+        pytest.skip("DIRECTOR_SKILL_TEST_DSN is not configured")
+
+    root = Path(__file__).resolve().parents[1]
+    migration = (root / "migrations" / "242_director_skill_ecosystem.sql").read_text()
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        _prepare_skill_schema(conn, migration)
+        conn.execute(
+            "INSERT INTO public.director_missions(mission_id, scope_type, workspace_id, task_ids) VALUES (%s, 'workspace', 'ws-a', %s::jsonb)",
+            ("mission-a", json.dumps(["task-a"])),
+        )
+        conn.execute(
+            "INSERT INTO public.director_missions(mission_id, scope_type, workspace_id, task_ids) VALUES (%s, 'workspace', 'ws-a', %s::jsonb)",
+            ("mission-b", json.dumps(["task-b"])),
+        )
+
+        plan_a = {
+            "plan_id": "skillplan_" + "a" * 24,
+            "mission_id": "mission-a",
+            "workspace_id": "ws-a",
+            "status": "READY",
+            "fingerprint": "sha256:" + "1" * 64,
+        }
+        plan_b = {
+            "plan_id": "skillplan_" + "b" * 24,
+            "mission_id": "mission-b",
+            "workspace_id": "ws-a",
+            "status": "READY",
+            "fingerprint": "sha256:" + "2" * 64,
+        }
+        conn.execute(
+            "SELECT public.record_director_skill_plan(%s::jsonb, %s)",
+            (json.dumps(plan_a), "director:planner"),
+        )
+        conn.execute(
+            "SELECT public.record_director_skill_plan(%s::jsonb, %s)",
+            (json.dumps(plan_b), "director:planner"),
+        )
+
+        def execution(execution_id: str, plan_id: str, mission_id: str, key: str) -> dict:
+            return {
+                "execution_id": execution_id,
+                "plan_id": plan_id,
+                "mission_id": mission_id,
+                "workspace_id": "ws-a",
+                "idempotency_key": key,
+                "status": "completed",
+                "plan_fingerprint": "sha256:" + "3" * 64,
+            }
+
+        execution_a = execution("skillexec_" + "a" * 24, plan_a["plan_id"], "mission-a", "key-a")
+        execution_b = execution("skillexec_" + "b" * 24, plan_b["plan_id"], "mission-b", "key-b")
+        for payload in (execution_a, execution_b):
+            conn.execute(
+                "SELECT public.record_director_skill_execution(%s::jsonb, %s)",
+                (json.dumps(payload), "op-a"),
+            )
+
+        def outcome(**overrides) -> dict:
+            value = {
+                "outcome_id": "skilloutcome:" + "4" * 32,
+                "workspace_id": "ws-a",
+                "mission_id": "mission-a",
+                "plan_id": plan_a["plan_id"],
+                "execution_id": execution_a["execution_id"],
+                "capability": "test.run",
+                "skill_id": "tenant.skill.test",
+                "skill_version": "1.0.0",
+                "status": "completed",
+                "value": 1.0,
+                "evidence_refs": ["sha256:" + "5" * 16],
+                "advisory_only": True,
+                "verified": False,
+                "grants_publish_authority": False,
+            }
+            value.update(overrides)
+            return value
+
+        def record(payload: dict) -> None:
+            conn.execute(
+                "SELECT public.record_director_skill_outcomes(%s::jsonb, %s)",
+                (json.dumps([payload]), "op-a"),
+            )
+
+        # An invented plan id is rejected even if every other field looks valid.
+        with pytest.raises(Exception) as exc:
+            record(outcome(plan_id="skillplan_" + "f" * 24))
+        assert "skill_outcome_plan_not_found" in str(exc.value)
+
+        # An invented execution id is rejected.
+        with pytest.raises(Exception) as exc:
+            record(outcome(execution_id="skillexec_" + "f" * 24))
+        assert "skill_outcome_execution_not_found" in str(exc.value)
+
+        # An execution cannot be invented either: it must reference a real plan.
+        with pytest.raises(Exception) as exc:
+            conn.execute(
+                "SELECT public.record_director_skill_execution(%s::jsonb, %s)",
+                (
+                    json.dumps(
+                        execution(
+                            "skillexec_" + "c" * 24,
+                            "skillplan_" + "f" * 24,
+                            "mission-a",
+                            "key-c",
+                        )
+                    ),
+                    "op-a",
+                ),
+            )
+        assert "skill_execution_plan_not_found" in str(exc.value)
+
+        # A real plan used with the wrong mission is rejected.
+        with pytest.raises(Exception) as exc:
+            conn.execute(
+                "SELECT public.record_director_skill_execution(%s::jsonb, %s)",
+                (
+                    json.dumps(
+                        execution(
+                            "skillexec_" + "d" * 24,
+                            plan_a["plan_id"],
+                            "mission-b",
+                            "key-d",
+                        )
+                    ),
+                    "op-a",
+                ),
+            )
+        assert "skill_execution_mission_mismatch" in str(exc.value)
+
+        # An outcome cannot pair plan A with an execution that belongs to plan B.
+        with pytest.raises(Exception) as exc:
+            record(outcome(execution_id=execution_b["execution_id"]))
+        assert "skill_outcome_execution_binding_mismatch" in str(exc.value)
+
+        # Advisory outcomes may not claim verification, publish authority or
+        # OODA admissibility, and may not stop being advisory.
+        for field, value in (
+            ("verified", True),
+            ("grants_publish_authority", True),
+            ("admissible_for_ooda", True),
+            ("advisory_only", False),
+        ):
+            with pytest.raises(Exception) as exc:
+                record(outcome(**{field: value}))
+            assert "skill_outcome_authority_contract_invalid" in str(exc.value)
+
+        # The accepted row is normalised: advisory, unverified, no authority and
+        # explicitly inadmissible for OODA.
+        record(outcome(admissible_for_ooda=False))
+        stored = conn.execute(
+            "SELECT payload FROM public.director_skill_outcomes WHERE outcome_id=%s",
+            (outcome()["outcome_id"],),
+        ).fetchone()[0]
+        assert stored["advisory_only"] is True
+        assert stored["verified"] is False
+        assert stored["grants_publish_authority"] is False
+        assert stored["admissible_for_ooda"] is False
+
+        # Reusing the same outcome id for a different (but internally valid)
+        # plan/execution lineage is a conflict, not a silent no-op.
+        with pytest.raises(Exception) as exc:
+            record(
+                outcome(
+                    mission_id="mission-b",
+                    plan_id=plan_b["plan_id"],
+                    execution_id=execution_b["execution_id"],
+                )
+            )
+        assert "skill_outcome_immutable_conflict" in str(exc.value)

@@ -51,6 +51,7 @@ from .contracts import (
     utcnow,
 )
 from .registry import SkillRegistry
+from .runtime_binding import contribution_envelope as _contribution_envelope
 
 
 class SkillExecutionError(RuntimeError):
@@ -100,17 +101,6 @@ def _stable(value: str) -> str:
 
 def _bounded(value: Any, limit: int) -> str:
     return str(value or "").strip()[:limit]
-
-
-def _contribution_envelope(contribution: EngineContribution) -> dict[str, Any]:
-    return {
-        "summary": contribution.summary,
-        "findings": list(contribution.findings),
-        "recommendations": list(contribution.recommendations),
-        "evidence": [dict(item) for item in contribution.evidence],
-        "confidence": contribution.confidence,
-        "status": contribution.status,
-    }
 
 
 def _dependency_context_entry(result: SkillExecutionStepResult) -> dict[str, Any]:

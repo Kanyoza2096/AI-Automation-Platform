@@ -50,6 +50,12 @@ from .library import (
 from .outcomes import SkillOutcomeLedger, SkillOutcomeSignal
 from .persistence import SkillStoreError, SupabaseSkillStore, build_skill_store
 from .registry import SkillAuditEvent, SkillRegistry, SkillRegistryError, SkillResolution
+from .runtime_binding import (
+    PreparedSkillStep,
+    SkillStepIdentity,
+    SkillStepOutcome,
+    WaveSkillExecutionGuard,
+)
 from .service import SkillService, SkillServiceError, build_skill_service
 from .wave_integration import (
     SkillWaveHold,
@@ -68,6 +74,7 @@ __all__ = [
     "PLAN_PARTIAL",
     "PLAN_READY",
     "PLAN_UNSUPPORTED",
+    "PreparedSkillStep",
     "SkillAuditEvent",
     "SkillBinding",
     "SkillCompatibility",
@@ -99,6 +106,8 @@ __all__ = [
     "SkillResolution",
     "SkillService",
     "SkillServiceError",
+    "SkillStepIdentity",
+    "SkillStepOutcome",
     "SkillWaveHold",
     "SkillStoreError",
     "SupabaseSkillStore",
@@ -106,6 +115,7 @@ __all__ = [
     "TRUST_TENANT",
     "TRUST_THIRD_PARTY",
     "TRUST_UNVERIFIED",
+    "WaveSkillExecutionGuard",
     "WaveSkillPlan",
     "build_builtin_manifests",
     "build_default_skill_registry",
