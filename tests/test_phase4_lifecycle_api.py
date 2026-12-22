@@ -227,23 +227,23 @@ def _post_wave(monkeypatch, runtime):
 
 def test_worker_wave_gate_fails_closed_when_context_is_none(monkeypatch):
     response = _post_wave(monkeypatch, _NoneContextWaveRuntime(fail_closed=False))
-    assert response.status_code == 409, response.text
+    assert response.status_code == 503, response.text
     assert response.json()["detail"] == (
-        "worker_wave_context_blocked:context_unavailable_no_agent_route"
+        "worker_wave_context_unavailable:no_derivable_route"
     )
 
 
 def test_worker_wave_gate_fails_closed_when_context_raises(monkeypatch):
     response = _post_wave(monkeypatch, _RaisingContextWaveRuntime(fail_closed=False))
-    assert response.status_code == 409, response.text
+    assert response.status_code == 503, response.text
     assert response.json()["detail"] == (
-        "worker_wave_context_blocked:context_builder_failed"
+        "worker_wave_context_unavailable:assembly_failed"
     )
 
 
 def test_worker_wave_gate_fails_closed_when_context_builder_absent(monkeypatch):
     response = _post_wave(monkeypatch, _AbsentContextWaveRuntime(fail_closed=False))
-    assert response.status_code == 409, response.text
+    assert response.status_code == 503, response.text
     assert response.json()["detail"] == (
-        "worker_wave_context_blocked:context_builder_unavailable"
+        "worker_wave_context_unavailable:phase4_not_deployed"
     )
