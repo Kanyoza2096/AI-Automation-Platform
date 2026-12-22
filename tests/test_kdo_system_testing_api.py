@@ -465,6 +465,101 @@ def test_mcp_rejects_actor_absent_from_server_registry(engine, monkeypatch):
     assert response.json()["error"]["message"] == "actor_not_registered"
 
 
+def test_mcp_accepts_gateway_signed_read_only_actor_for_explicit_workspace(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES", "")
+    monkeypatch.setenv(
+        "KDO_SYSTEM_TESTING_MCP_GATEWAY_WORKSPACES",
+        json.dumps({"ws-1": "tenant-1"}),
+    )
+    client = make_client(engine)
+
+    headers = mcp_headers(
+        token,
+        actor="verified-kcpg-human-subject",
+        role="viewer",
+        scopes=("kdo.testing.read",),
+    )
+    response = _mcp_request(client, headers, name="kdo_testing_health")
+    assert response.status_code == 200
+    assert "result" in response.json()
+    assert response.json()["result"]["isError"] is False
+
+
+def test_mcp_gateway_workspace_binding_rejects_cross_workspace_and_tenant(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES", "")
+    monkeypatch.setenv(
+        "KDO_SYSTEM_TESTING_MCP_GATEWAY_WORKSPACES",
+        json.dumps({"ws-1": "tenant-1"}),
+    )
+    client = make_client(engine)
+
+    cross_workspace = _mcp_request(
+        client,
+        mcp_headers(token, actor="verified-kcpg-human-subject", workspace="ws-2", role="viewer", scopes=("kdo.testing.read",)),
+    )
+    assert cross_workspace.json()["error"]["message"] == "actor_not_registered"
+
+    cross_tenant = _mcp_request(
+        client,
+        mcp_headers(token, actor="verified-kcpg-human-subject", tenant="tenant-2", role="viewer", scopes=("kdo.testing.read",)),
+    )
+    assert cross_tenant.json()["error"]["code"] == -32002
+    assert cross_tenant.json()["error"]["message"] == "identity_scope_mismatch"
+
+
+def test_mcp_gateway_workspace_binding_never_grants_mutation_or_certification(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES", "")
+    monkeypatch.setenv(
+        "KDO_SYSTEM_TESTING_MCP_GATEWAY_WORKSPACES",
+        json.dumps({"ws-1": "tenant-1"}),
+    )
+    client = make_client(engine)
+
+    elevated_role = _mcp_request(
+        client,
+        mcp_headers(token, actor="verified-kcpg-human-subject", role="operator"),
+    )
+    assert elevated_role.json()["error"]["code"] == -32002
+    assert elevated_role.json()["error"]["message"] == "gateway_identity_read_only_viewer_required"
+
+    elevated_scope = _mcp_request(
+        client,
+        mcp_headers(
+            token,
+            actor="verified-kcpg-human-subject",
+            role="viewer",
+            scopes=("kdo.testing.read", "kdo.testing.mutate"),
+        ),
+    )
+    assert elevated_scope.json()["error"]["code"] == -32002
+    assert elevated_scope.json()["error"]["message"] == "gateway_identity_read_scope_required"
+
+
+def test_mcp_gateway_workspace_binding_rejects_invalid_configuration(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES", "")
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_GATEWAY_WORKSPACES", "{invalid")
+    client = make_client(engine)
+
+    response = client.post(
+        f"{BASE}/mcp",
+        json={"jsonrpc": "2.0", "id": 2, "method": "initialize"},
+        headers=mcp_headers(token, actor="verified-kcpg-human-subject", role="viewer", scopes=("kdo.testing.read",)),
+    )
+    assert response.json()["error"]["message"] == "mcp_gateway_workspace_bindings_invalid"
+
+
 def test_mcp_rejects_cross_tenant_identity_substitution(engine, monkeypatch):
     token = "api-test-token-0123456789abcdef"
     monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
