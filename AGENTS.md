@@ -396,6 +396,33 @@ published outbox rows with provider post IDs). Do not "fix" by mutating rows; th
 change must resolve by both `id` and `job_id` and add an explicit
 `DELEGATED -> PUBLISHED` reconciliation, separately reviewed.
 
+## Recovery sweep not executing despite applied migration (2026-12-22)
+
+Symptom: migration `sweep_abandoned_pre_side_effect_stale_jobs` applied
+(recorded `20261222105754`) but the 9 STALE/STALE_JOB `content_publish` rows
+were not archived, and Render logs showed no
+`autonomous_job_lifecycle_recovery_completed` /
+`autonomous_abandoned_pre_side_effect_stale_recovery_failed`.
+
+Root cause is deployment, not code. The only Render web service
+(`srv-dc1vqrafngtc738qfh40`, free plan) is **suspended for billing**
+(`suspenders: ["billing"]`, `service_suspended` event 2026-12-12T12:20:41Z,
+`/health/live` returns 503, zero logs for 7 days). Its newest deploy is
+`e76316677...` (2026-12-12, PR #702), NOT merge commit `c4f2b96`. That
+deployed artifact has only the legacy FAILED-only sweep
+(`run_failed_job_sweep_once` / `sweep_failed_automation_jobs`); the whole
+`run_failed_job_sweep_drain` + abandoned-STALE lane postdates it. So the SQL
+migration is ahead of the running code and nothing ever calls the RPC. The 3
+`WORKFLOW_FAILED` FAILED rows are protected by policy and must stay.
+
+Current `staging` code is correct: `main.lifespan` calls
+`start_failed_job_sweep_scheduler()` (main.py ~1443) and the periodic loop
+runs `run_failed_job_sweep_drain()` immediately. Regression guard:
+`tests/test_failed_job_sweep_startup_wiring.py` (wired into
+`dlq-recovery-regression.yml`). Remediation is operational: resume/upgrade the
+Render service so it deploys `c4f2b96`, or run the drain on an always-on
+process. Do not invoke the RPC or mutate job rows by hand.
+
 ## DELEGATED job reconciliation defect (2026-12-22, branch `fix/delegated-job-publish-reconciliation`)
 
 Confirmed defect found while tracing PR #898: a scheduled slot handed to

@@ -3,6 +3,7 @@ name: DLQ and job recovery regression tests
 on:
   pull_request:
     paths:
+      - "main.py"
       - "scheduler/brand_scheduler.py"
       - "services/director/scheduled_mission_requests.py"
       - "services/director/scheduled_mission_processor.py"
@@ -39,6 +40,7 @@ on:
       - "migrations/20261222090000_sweep_abandoned_pre_side_effect_stale_jobs.sql"
       - "tests/test_failed_job_sweep.py"
       - "tests/test_failed_job_sweep_scheduler.py"
+      - "tests/test_failed_job_sweep_startup_wiring.py"
       - "tests/test_abandoned_pre_side_effect_stale_recovery_migration.py"
       - "tests/test_abandoned_pre_side_effect_stale_postgres.py"
       - "tests/test_knowledge_repository_workspace_scope.py"
@@ -104,6 +106,7 @@ jobs:
           tests/test_scheduler_retry_classification.py
           tests/test_failed_job_sweep.py
           tests/test_failed_job_sweep_scheduler.py
+          tests/test_failed_job_sweep_startup_wiring.py
           tests/test_abandoned_pre_side_effect_stale_recovery_migration.py
           tests/test_knowledge_repository_workspace_scope.py
           tests/test_knowledge_repository_fail_closed.py
