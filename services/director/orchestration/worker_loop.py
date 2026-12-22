@@ -105,6 +105,65 @@ def _sha256_json(value: Any) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _adapter_route_requirement(adapter: Any) -> float | None:
+    """Declared minimum seconds the adapter needs for one attempt chain.
+
+    An adapter may declare an explicit ``route_chain`` (its provider fallback
+    chain). Otherwise its authoritative ``timeout_seconds`` is the requirement.
+    Returns ``None`` when no usable budget is declared, in which case the wave
+    cannot make a route decision and leaves it to the adapter's own guard.
+    """
+    chain = getattr(adapter, "route_chain", None)
+    if chain:
+        total = 0.0
+        try:
+            for attempt in chain:
+                value = (
+                    attempt.get("timeout_seconds")
+                    if isinstance(attempt, Mapping)
+                    else attempt
+                )
+                number = float(value)
+                if not math.isfinite(number) or number <= 0:
+                    return None
+                total += number
+        except (TypeError, ValueError):
+            return None
+        return round(total, 6) if total > 0 else None
+    timeout = getattr(adapter, "timeout_seconds", None)
+    try:
+        number = float(timeout)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _agent_route_budget(runtime: Any, engine_id: str) -> tuple[float, float] | None:
+    """Return ``(required_seconds, adapter_budget_seconds)`` for one engine.
+
+    ``None`` when the runtime exposes no adapter registry (test doubles) or the
+    engine is not registered; the runtime's own execute path then fails closed.
+    """
+    registry = getattr(runtime, "adapters", None)
+    getter = getattr(registry, "get", None)
+    if not callable(getter):
+        return None
+    try:
+        adapter = getter(engine_id)
+    except Exception:
+        return None
+    required = _adapter_route_requirement(adapter)
+    if required is None:
+        return None
+    try:
+        adapter_budget = float(getattr(adapter, "timeout_seconds"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not math.isfinite(adapter_budget) or adapter_budget <= 0:
+        return None
+    return required, adapter_budget
+
+
 async def _run_wave_locked(
     runtime: MissionOrchestrationRuntime, *, mission_id: str, workspace_id: str,
     selected: list[str], objectives: Mapping[str, str],
@@ -118,6 +177,7 @@ async def _run_wave_locked(
     normalized_inputs: dict[str, Mapping[str, Any]] = {}
     dispatch_inputs: dict[str, Mapping[str, Any]] = {}
     reservations: list[dict[str, Any]] = []
+    route_budgets: dict[str, tuple[float, float]] = {}
 
     for agent_id in selected:
         agent = agents.get(agent_id) or {}
@@ -140,6 +200,13 @@ async def _run_wave_locked(
         estimated_tokens = int(agent.get("estimated_tokens", 0) or 0)
         normalized_objectives[agent_id] = objective
         normalized_inputs[agent_id] = bounded_inputs
+        route = _agent_route_budget(runtime, str(agent.get("engine_id") or ""))
+        if route is not None:
+            required_seconds, adapter_budget = route
+            # The runtime never grants an adapter more than its own timeout, and
+            # the wave deadline bounds the whole wave. Truncating an adapter below
+            # its declared requirement is what produced the 2026-12-17 incident.
+            route_budgets[agent_id] = (required_seconds, min(timeout, adapter_budget))
         reservations.append({
             "agent_id": agent_id,
             "task_id": task_id,
@@ -182,6 +249,8 @@ async def _run_wave_locked(
             WaveAgent(
                 agent_id=reservation["agent_id"],
                 capability=reservation.get("capability") or "",
+                required_seconds=(route_budgets.get(reservation["agent_id"]) or (None, None))[0],
+                budget_seconds=(route_budgets.get(reservation["agent_id"]) or (None, None))[1],
             )
             for reservation in reservations
         ),
@@ -191,9 +260,10 @@ async def _run_wave_locked(
     if existing_wave is None and not gate.permitted:
         # Enforced at the boundary, before any durable claim exists: a refused
         # wave leaves no partial state and no replayable receipt.
-        raise MissionTransitionRejected(
-            "worker_wave_dispatch_blocked:" + ",".join(gate.reason_codes)
-        )
+        detail = ",".join(gate.reason_codes)
+        if gate.route_limited_agent_ids:
+            detail += "|route_limited=" + ",".join(gate.route_limited_agent_ids)
+        raise MissionTransitionRejected("worker_wave_dispatch_blocked:" + detail)
     admission = await runtime.store.admit_worker_wave(
         workspace_id=workspace_id,
         mission_id=mission_id,
@@ -329,6 +399,14 @@ async def _run_wave_locked(
 
     results = await asyncio.gather(*(execute(agent_id) for agent_id in selected))
     final_snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+    route_budget_view = [
+        {
+            "agent_id": agent_id,
+            "required_seconds": required_seconds,
+            "effective_budget_seconds": effective_budget,
+        }
+        for agent_id, (required_seconds, effective_budget) in sorted(route_budgets.items())
+    ]
     wave_summary = {
         "results": results,
         "mission_version": final_snapshot.version,
@@ -339,6 +417,7 @@ async def _run_wave_locked(
             {"agent_id": agent_id, "limitation": limitation}
             for agent_id, limitation in gate.capability_limitations
         ],
+        "route_budget": route_budget_view,
     }
     finalized = await runtime.store.finalize_worker_wave(
         workspace_id=workspace_id, mission_id=mission_id,
@@ -360,4 +439,5 @@ async def _run_wave_locked(
             {"agent_id": agent_id, "limitation": limitation}
             for agent_id, limitation in gate.capability_limitations
         ],
+        "route_budget": route_budget_view,
     }
