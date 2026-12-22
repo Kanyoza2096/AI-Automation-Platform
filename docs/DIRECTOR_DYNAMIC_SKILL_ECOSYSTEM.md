@@ -103,13 +103,25 @@ transition is audited with actor and reason.
 | `kdo.skill.knowledge.brand_retrieval` | `knowledge.retrieve_brand_material` | native `knowledge_base` | advisory_only | ACTIVE |
 | `kdo.skill.content.text_draft` | `content.draft_text` | native `content_drafting` | advisory_only | ACTIVE |
 | `kdo.skill.research.web_analysis` | `research.analyze` | native `content_intelligence` | external_read_only | ACTIVE (excluded when `allow_external_research=False`) |
+| `kdo.skill.condition.brand_health` | `calculate_brand_health` | native `condition_engine` | read_only | ACTIVE (workspace observations only; never invokes the action executor) |
 | `kdo.skill.quality.output_eval` | `quality.evaluate_output` | in-process `output_eval` | read_only | ACTIVE |
 | `kdo.skill.publish.handoff` | `publish.handoff` | governed handoff `action_kernel` | external_action | ACTIVE, never executed by the skill runtime |
 | `kdo.skill.diagnostics.mission_health` | `diagnostics.mission_health` | none yet | read_only | DISABLED (needs a runtime-bound adapter) |
 | `kdo.skill.recovery.analyze` | `recovery.analyze` | none yet | advisory_only | DISABLED (needs a runtime-bound adapter) |
 | `kdo.skill.verification.independent_review` | `verification.independent` | none | advisory_only | DISABLED (WP-04: only an independent signed verifier can mark PASS) |
+| `kdo.skill.platform.health_snapshot` | `platform.health.snapshot` | native `meta_engine` | read_only | DISABLED (platform scope; not executable in a workspace wave) |
+| `kdo.skill.testing.system_verify` | `system.verify.read_only` | native `kdo_system_testing` | read_only | DISABLED (optional `internal_write` engine; not default-registered) |
 
 Disabled entries are visible with an explicit reason. They are never selectable.
+
+`NATIVE_ENGINE_TRACE` in `services/director/skills/library.py` records all five
+default-registry engines plus the optional System Testing engine, with the real
+adapter class, capability, scope and whether the engine is wave-executable. The
+KB-only retrieve -> draft workflow needs exactly two native engines
+(`knowledge_base`, `content_drafting`); `condition_engine` adds a real read-only
+brand-health gate, `content_intelligence` is bound but excluded by KB-only
+constraints, and `meta_engine` / `kdo_system_testing` stay DISABLED rather than
+being fabricated into workspace capabilities.
 
 ## 4. API
 
@@ -324,6 +336,15 @@ an execution can never reference a plan that was never stored.
 The in-memory registry is the default. When a durable store is attached, the
 same operations persist. The API reports `durable: true/false` so an in-memory
 state is never presented as durable.
+
+Attachment is not durability. A store can be attached while its write RPCs
+fail, so the API reports `durable_verified` (true only after a durable write was
+acknowledged most recently) and a `persistence` block with `status`
+(`unattached` / `unknown` / `verified` / `degraded`), write counters, the last
+sanitized failure reason, and reason codes. `?probe_persistence=true` on the
+catalog route performs a bounded read that proves reachability without ever
+marking the store verified. The underlying exception message is never exposed;
+only a bounded, sanitized reason code is.
 
 Durable attachment is opt-in and requires both the canonical durable Director
 store and `KDO_DIRECTOR_SKILL_DURABLE_ENABLED` (`1`, `true`, `yes` or `on`).
