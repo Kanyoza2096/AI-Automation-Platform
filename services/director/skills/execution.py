@@ -439,7 +439,10 @@ class SkillExecutor:
         if manifest is None:
             raise KeyError("skill_manifest_missing")
         context = MissionTaskContext(
-            task_id=step.step_id,
+            # The adapter boundary is mission-task bound: the execution
+            # authority rejects a task id that is not one of the mission's
+            # tasks, so the step's mission task id is used, not the step id.
+            task_id=str(step.task_id or step.step_id),
             mission_id=plan.mission_id,
             workspace_id=plan.workspace_id,
             capability=step.capability,

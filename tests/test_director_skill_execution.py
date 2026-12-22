@@ -244,6 +244,28 @@ async def test_workspace_isolation_prevents_execution():
 
 
 @pytest.mark.asyncio
+async def test_native_invocation_is_bound_to_the_mission_task():
+    seen: list[str] = []
+
+    class TaskRecordingAdapter(FakeAdapter):
+        async def invoke(self, context):
+            seen.append(context.task_id)
+            return await super().invoke(context)
+
+    manifest = tenant_manifest(skill_id="tenant.skill.bound", capability="tenant.bound", engine_id="fake_engine")
+    service = _service(TaskRecordingAdapter("fake_engine", "tenant.bound"))
+    _activate(service, manifest)
+    plan = service.plan(
+        mission_id="mission-bound",
+        workspace_id="ws-a",
+        requirements=(SkillRequirement(capability="tenant.bound", task_id="mission-task-7"),),
+    )
+    record = await service.execute(plan, actor_id="op-a", idempotency_key="k1", correlation_id="c1")
+    assert record.status == "completed"
+    assert seen == ["mission-task-7"]
+
+
+@pytest.mark.asyncio
 async def test_skill_disabled_after_planning_is_not_invoked():
     manifest = tenant_manifest(skill_id="tenant.skill.stale", capability="tenant.stale", engine_id="fake_engine")
     adapter = FakeAdapter("fake_engine", "tenant.stale")
