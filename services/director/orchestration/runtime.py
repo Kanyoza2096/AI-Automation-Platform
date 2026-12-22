@@ -39,9 +39,23 @@ from .mission_health import (
     assess_mission_health as project_mission_health,
 )
 from .publication_receipts import (
+    BLOCKED_RECONCILIATION_OUTCOMES,
     PUBLICATION_RECEIPT_EVENT,
+    PUBLICATION_RECONCILIATION_SCHEMA,
+    plan_terminal_publication_receipts,
     receipt_idempotency_key,
 )
+from .context_assembly import (
+    ROUTE_BLOCKER_AGENT_UNAVAILABLE,
+    MissionContext,
+    MissionContextRequest,
+    ReviewerVeto,
+    assemble_mission_context,
+)
+from .deadlines import RouteAttempt
+from .precedent import PrecedentRecord
+from ..ooda_learning import OODACycle, OODALearner
+from ..workforce.role_plan import RolePlan, RolePlanEntry
 from .recovery import RecoveryAssessment, assess_execution_recovery
 from .state_machine import (
     MissionEventCommand,
@@ -52,6 +66,12 @@ from .state_machine import (
 )
 from .store import MissionRuntimeStore
 from .swarm_planning import SwarmCandidate, SwarmLimits, SwarmPlan, plan_swarm
+from .adaptive_allocation import (
+    AdaptiveAllocationPlan,
+    MissionAllocationLimits,
+    PerformanceSignalProvider,
+    allocate_swarm,
+)
 from .workspace_authorization import (
     StoreWorkspacePolicyProvider,
     WorkspaceAuthorizationDecision,
@@ -88,13 +108,20 @@ class MissionOrchestrationRuntime:
         verification_authority: VerificationAuthority | None = None,
         evidence_registry: EvidenceRegistry | None = None,
         native_verification_client: Any = None,
+        ooda_learner: OODALearner | None = None,
         resource_controller: ResourceController | None = None,
         resource_cost_estimator: Callable[[str, str, int], float] | None = None,
+        performance_signals: PerformanceSignalProvider | None = None,
+        allocation_limits: MissionAllocationLimits | None = None,
     ) -> None:
         if default_timeout_seconds <= 0:
             raise ValueError("default_timeout_seconds_must_be_positive")
         self.store = store
         self.adapters = adapters
+        # Adaptive allocation is opt-in. When no signal provider is configured
+        # the swarm planner is byte-for-byte the deterministic plan_swarm path.
+        self.performance_signals = performance_signals
+        self.allocation_limits = allocation_limits
         attach_capacity_store = getattr(self.adapters, "set_capacity_store", None)
         if callable(attach_capacity_store):
             attach_capacity_store(store)
@@ -116,6 +143,7 @@ class MissionOrchestrationRuntime:
         self.advisory_capability_resolver = advisory_capability_resolver
         self.evidence_registry = evidence_registry
         self.native_verification_client = native_verification_client
+        self.ooda_learner = ooda_learner
         self.resource_controller = resource_controller
         self.resource_cost_estimator = resource_cost_estimator
         self.execution_authority = execution_authority
@@ -488,6 +516,29 @@ class MissionOrchestrationRuntime:
         complexity_score: float,
         limits: SwarmLimits | None,
     ) -> SwarmPlan:
+        requested_task_order, available_candidates, effective_limits = self._prepare_swarm_wave(
+            current,
+            task_ids=task_ids,
+            candidates=candidates,
+            limits=limits,
+        )
+        return self._adaptive_swarm_plan(
+            workspace_id=current.workspace_id,
+            mission_id=current.mission_id,
+            task_ids=requested_task_order,
+            candidates=available_candidates,
+            complexity_score=complexity_score,
+            effective_limits=effective_limits,
+        )
+
+    def _prepare_swarm_wave(
+        self,
+        current: MissionRuntimeSnapshot,
+        *,
+        task_ids: Sequence[str],
+        candidates: Sequence[SwarmCandidate],
+        limits: SwarmLimits | None,
+    ) -> tuple[list[str], list[SwarmCandidate], SwarmLimits]:
         mission_task_ids = set(current.task_ids)
         requested_task_order: list[str] = []
         for value in task_ids:
@@ -551,13 +602,112 @@ class MissionOrchestrationRuntime:
             max_agents_per_task=min(base.max_agents_per_task, effective_max),
             max_total_estimated_tokens=estimated_tokens_remaining,
         )
-        return plan_swarm(
-            complexity_score=complexity_score,
-            task_ids=requested_task_order,
-            candidates=available_candidates,
-            registry=self.adapters,
-            limits=effective_limits,
+        return requested_task_order, available_candidates, effective_limits
+
+    async def plan_swarm_adaptive(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str | None,
+        task_ids: Sequence[str],
+        candidates: Sequence[SwarmCandidate],
+        complexity_score: float,
+        limits: SwarmLimits | None = None,
+    ) -> tuple[AdaptiveAllocationPlan, MissionRuntimeSnapshot]:
+        """Return the full adaptive decision for an operator preview.
+
+        Read-only: identical preparation to ``preview_swarm`` and the same
+        bounded ``allocate_swarm`` selector, but the explainable decision
+        (per-candidate shifts, applied/rejected signals and reason codes) is
+        returned instead of only the selected roster. It registers no agent.
+        """
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        requested_task_order, available_candidates, effective_limits = self._prepare_swarm_wave(
+            current,
+            task_ids=task_ids,
+            candidates=candidates,
+            limits=limits,
         )
+        base = self.allocation_limits or MissionAllocationLimits()
+        allocation_limits = replace(
+            base,
+            max_agents=effective_limits.max_agents,
+            max_parallel_agents=effective_limits.max_parallel_agents,
+            max_agents_per_task=effective_limits.max_agents_per_task,
+            max_total_estimated_tokens=effective_limits.max_total_estimated_tokens,
+        )
+        decision = allocate_swarm(
+            candidates=available_candidates,
+            task_ids=requested_task_order,
+            registry=self.adapters,
+            complexity_score=complexity_score,
+            limits=allocation_limits,
+            signals=self.performance_signals,
+            workspace_id=str(workspace_id or "platform"),
+            mission_id=mission_id,
+            adaptation_enabled=self.performance_signals is not None,
+        )
+        return decision, current
+
+    def _adaptive_swarm_plan(
+        self,
+        *,
+        workspace_id: str | None,
+        mission_id: str,
+        task_ids: Sequence[str],
+        candidates: Sequence[SwarmCandidate],
+        complexity_score: float,
+        effective_limits: SwarmLimits,
+    ) -> SwarmPlan:
+        """Select the wave, optionally re-ranked by bounded observed signals.
+
+        With no signal provider configured this is the deterministic
+        ``plan_swarm`` path. With a provider, the effective mission ceilings are
+        never relaxed: the adaptive limits only replace the caps with the
+        already-clamped ``effective_limits`` values.
+        """
+        if self.performance_signals is None:
+            return plan_swarm(
+                complexity_score=complexity_score,
+                task_ids=task_ids,
+                candidates=candidates,
+                registry=self.adapters,
+                limits=effective_limits,
+            )
+        base = self.allocation_limits or MissionAllocationLimits()
+        allocation_limits = replace(
+            base,
+            max_agents=effective_limits.max_agents,
+            max_parallel_agents=effective_limits.max_parallel_agents,
+            max_agents_per_task=effective_limits.max_agents_per_task,
+            max_total_estimated_tokens=effective_limits.max_total_estimated_tokens,
+        )
+        cost_by_agent: dict[str, float] | None = None
+        if allocation_limits.max_total_cost_usd is not None and self.resource_cost_estimator is not None:
+            estimated: dict[str, float] = {}
+            for candidate in candidates:
+                try:
+                    estimated[candidate.agent_id] = self._estimate_resource_cost(
+                        engine_id=candidate.engine_id,
+                        capability=candidate.capability,
+                        estimated_tokens=candidate.estimated_tokens,
+                    )
+                except MissionTransitionRejected:
+                    estimated = {}
+                    break
+            cost_by_agent = estimated or None
+        decision = allocate_swarm(
+            candidates=candidates,
+            task_ids=task_ids,
+            registry=self.adapters,
+            complexity_score=complexity_score,
+            limits=allocation_limits,
+            signals=self.performance_signals,
+            workspace_id=str(workspace_id or "platform"),
+            mission_id=mission_id,
+            cost_by_agent=cost_by_agent,
+        )
+        return decision.swarm_plan
 
     async def spawn_agent(
         self,
@@ -2528,6 +2678,12 @@ class MissionOrchestrationRuntime:
             },
             evidence_refs=commit_refs,
         )
+        await self._ingest_verified_cycle(
+            snapshot=snapshot,
+            task_id=task_id,
+            record=record,
+            correlation_id=correlation_id,
+        )
         if auto_complete:
             return await self._derive_completion_after_verification(
                 mission_id=mission_id,
@@ -2695,6 +2851,13 @@ class MissionOrchestrationRuntime:
                 "verified_at": datetime.now(timezone.utc).isoformat(),
             },
             evidence_refs=evidence_refs,
+        )
+        await self._ingest_verified_cycle(
+            snapshot=snapshot,
+            task_id=task_id,
+            record=verification_record,
+            correlation_id=correlation_id,
+            capability=capability,
         )
         if auto_complete and workspace_id is not None:
             return await self._derive_completion_after_verification(
@@ -3583,6 +3746,348 @@ class MissionOrchestrationRuntime:
             correlation_id=correlation_id,
             payload=dict(receipt),
         )
+
+    def _adapter_route_seconds(self, engine_id: str) -> float | None:
+        """Worst-case seconds the engine's declared route needs for one attempt.
+
+        An adapter may declare a ``route_chain`` (its provider fallback chain);
+        otherwise its ``timeout_seconds`` is the requirement. ``None`` means the
+        runtime cannot make a route decision and leaves it to the adapter guard.
+        """
+        try:
+            adapter = self.adapters.get(engine_id)
+        except Exception:
+            return None
+        chain = getattr(adapter, "route_chain", None)
+        if chain:
+            total = 0.0
+            try:
+                for attempt in chain:
+                    value = (
+                        attempt.get("timeout_seconds")
+                        if isinstance(attempt, Mapping)
+                        else attempt
+                    )
+                    number = float(value)
+                    if not math.isfinite(number) or number <= 0:
+                        return None
+                    total += number
+            except (TypeError, ValueError):
+                return None
+            return total if total > 0 else None
+        try:
+            number = float(getattr(adapter, "timeout_seconds"))
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) and number > 0 else None
+
+    def _verification_available(self) -> bool:
+        if self.native_verification_client is not None:
+            return True
+        checker = getattr(self._verification_authority, "has_trusted_verifiers", None)
+        try:
+            return bool(checker()) if callable(checker) else False
+        except Exception:
+            return False
+
+    async def mission_context(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str | None,
+        agent_ids: Sequence[str] | None = None,
+        wave_budget_seconds: float | None = None,
+        brief: str = "",
+        sector: str = "",
+        vetoes: Sequence[ReviewerVeto] = (),
+        memory: Sequence[PrecedentRecord] = (),
+        persona_resolver: Callable[[str], bool] | None = None,
+    ) -> MissionContext | None:
+        """Compose the mission's dispatch context from durable state.
+
+        This is the join between the independent context modules (role plan,
+        route-aware deadlines, precedent retrieval) and the live mission. It is
+        a pure read: it spawns nothing, invokes no provider and grants no
+        authority. ``publish_permitted`` is always ``False``.
+
+        Returns ``None`` only when nothing is selected (no route to derive), so
+        callers keep their own empty-selection guard. Once agents are selected,
+        an executable agent whose engine route cannot be resolved is a hard
+        dispatch blocker: the wave fails closed instead of routing only the
+        agents that happened to resolve.
+        """
+        if not str(workspace_id or "").strip():
+            return None
+        current = await self.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        state = dict(current.state_snapshot or {})
+        agents = dict(state.get("agents") or {})
+        selected = [
+            str(agent_id).strip()
+            for agent_id in (agent_ids if agent_ids is not None else agents.keys())
+            if str(agent_id).strip()
+        ]
+        if not selected:
+            return None
+
+        entries: list[RolePlanEntry] = []
+        engine_timeouts: dict[str, float] = {}
+        route_blockers: set[str] = set()
+
+        def _block_route(agent_id: str) -> None:
+            route_blockers.add(ROUTE_BLOCKER_AGENT_UNAVAILABLE)
+            route_blockers.add(f"{ROUTE_BLOCKER_AGENT_UNAVAILABLE}:{agent_id}")
+
+        for agent_id in selected:
+            agent = agents.get(agent_id)
+            if not isinstance(agent, Mapping):
+                # A selected agent with no persisted record cannot be routed.
+                _block_route(agent_id)
+                continue
+            capability = str(agent.get("capability") or "").strip()
+            entries.append(
+                RolePlanEntry(
+                    role_id=agent_id,
+                    capability_ref=capability,
+                    advisory_only=not capability,
+                )
+            )
+            engine_id = str(agent.get("engine_id") or "").strip()
+            if not engine_id:
+                # No engine means no route. Never drop the agent silently.
+                _block_route(agent_id)
+                continue
+            if engine_id in engine_timeouts:
+                continue
+            seconds = self._adapter_route_seconds(engine_id)
+            if seconds is None:
+                # Missing / malformed / non-finite / <=0 route, or the adapter
+                # lookup failed. Fail closed rather than route the rest.
+                _block_route(agent_id)
+            else:
+                engine_timeouts[engine_id] = seconds
+
+        # Agents in one wave run in parallel, so the wave budget must cover the
+        # slowest single route, not the sum of every agent's route.
+        route_attempts: tuple[RouteAttempt, ...] = ()
+        required_seconds = 0.0
+        if engine_timeouts:
+            slowest_engine = max(
+                engine_timeouts, key=lambda item: engine_timeouts[item]
+            )
+            required_seconds = engine_timeouts[slowest_engine]
+            route_attempts = (
+                RouteAttempt(
+                    provider=slowest_engine, timeout_seconds=required_seconds
+                ),
+            )
+        if wave_budget_seconds is not None:
+            budget = float(wave_budget_seconds)
+        elif route_attempts:
+            budget = required_seconds
+        else:
+            # No resolvable route: the route blockers already fail the wave, so
+            # the budget is only a placeholder that never reaches dispatch.
+            budget = float(self.default_timeout_seconds)
+        role_plan = (
+            RolePlan(
+                mission_id=mission_id,
+                workspace_id=str(workspace_id),
+                entries=tuple(entries),
+            )
+            if entries
+            else None
+        )
+        request = MissionContextRequest(
+            mission_id=mission_id,
+            workspace_id=str(workspace_id),
+            brief=str(brief or f"Mission {mission_id}")[:4000],
+            route_attempts=route_attempts,
+            wave_budget_seconds=budget,
+            route_blockers=tuple(sorted(route_blockers)),
+            sector=str(sector or ""),
+            capabilities=tuple(
+                sorted({entry.capability_ref for entry in entries if entry.capability_ref})
+            ),
+            role_plan=role_plan,
+            verification_available=self._verification_available(),
+            vetoes=tuple(vetoes),
+            persona_resolver=persona_resolver,
+        )
+        return assemble_mission_context(request, memory=memory)
+
+    async def _ingest_verified_cycle(
+        self,
+        *,
+        snapshot: MissionRuntimeSnapshot,
+        task_id: str,
+        record: VerificationRecord,
+        correlation_id: str,
+        capability: str = "",
+    ) -> None:
+        """Feed one independently verified outcome into OODA learning.
+
+        Learning is advisory: it never mutates permissions and never fabricates
+        success. Any failure here is swallowed so it cannot affect the already
+        committed verification.
+        """
+        if self.ooda_learner is None:
+            return
+        workspace_id = str(getattr(snapshot, "workspace_id", "") or "").strip()
+        if not workspace_id:
+            return
+        try:
+            state = dict(getattr(snapshot, "state_snapshot", {}) or {})
+            task_result = (state.get("task_results") or {}).get(task_id)
+            task_result = dict(task_result) if isinstance(task_result, Mapping) else {}
+            resolved_capability = (
+                str(capability or task_result.get("capability") or "").strip()
+                or "unspecified"
+            )
+            evidence_refs = tuple(str(ref) for ref in record.evidence_refs)
+            cycle = OODACycle(
+                cycle_id=(
+                    f"ooda:{workspace_id}:{snapshot.mission_id}:{task_id}:"
+                    f"{record.verification_id}"
+                )[:256],
+                workspace_id=workspace_id,
+                mission_id=str(snapshot.mission_id),
+                task_id=str(task_id),
+                capability=resolved_capability[:256],
+                observation=str(
+                    task_result.get("summary")
+                    or "Task completed with independently verified evidence."
+                )[:240],
+                orientation=(
+                    f"engine={task_result.get('engine_id') or 'unknown'}"
+                )[:240],
+                decision="task_verified_independent",
+                action=f"verify:{record.method}"[:240],
+                outcome="success",
+                verified=True,
+                independent=True,
+                evidence_refs=evidence_refs,
+                verification=record,
+            )
+            await asyncio.to_thread(self.ooda_learner.ingest, cycle)
+        except Exception:
+            logger.warning("director_ooda_ingest_failed", exc_info=True)
+
+    async def reconcile_publication_receipts(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        outbox_records: Mapping[str, Mapping[str, Any]],
+        correlation_id: str,
+        director_id: str = "director",
+        outbox_id: str | None = None,
+        max_attempts: int = 3,
+    ) -> dict[str, Any]:
+        """Append terminal publication receipts observed from the durable outbox.
+
+        The durable outbox remains authoritative for the publication outcome.
+        Only an outbox row that is provably linked to this mission and is in a
+        terminal status is recorded. A missing row, mismatched linkage, or a
+        contradictory terminal state is blocked and reported; it is never
+        turned into a success. Mission status/phase, canonical task state,
+        execution authority, publish authority and verification are untouched.
+        """
+        if not mission_id or not workspace_id or not correlation_id:
+            raise MissionTransitionRejected("publication_reconciliation_identity_required")
+        attempts = max(1, int(max_attempts))
+        snapshot = await self.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        appended_receipts: list[dict[str, Any]] = []
+        conflict = False
+        plan: dict[str, Any] = {
+            "to_append": [], "outcomes": [], "blocked": [], "has_blocked": False,
+        }
+        for _ in range(attempts):
+            conflict = False
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            plan = plan_terminal_publication_receipts(
+                state.get("publication_receipts"),
+                outbox_records,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                outbox_id=outbox_id,
+            )
+            for receipt in plan["to_append"]:
+                try:
+                    snapshot = await self.record_publication_receipt(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        receipt=receipt,
+                        correlation_id=correlation_id,
+                        director_id=director_id,
+                    )
+                except MissionRuntimeConflict:
+                    # Another writer advanced the mission between our read and
+                    # append. Reload and re-plan; already-appended receipts
+                    # become idempotent no-ops on the next pass.
+                    conflict = True
+                    break
+                appended_receipts.append(dict(receipt))
+            if not conflict:
+                break
+            snapshot = await self.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+
+        final_state = (
+            snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+        )
+        final_plan = plan_terminal_publication_receipts(
+            final_state.get("publication_receipts"),
+            outbox_records,
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            outbox_id=outbox_id,
+        )
+        appended_ids = {
+            str(receipt.get("outbox_id") or "") for receipt in appended_receipts
+        }
+        outcomes: list[dict[str, Any]] = []
+        for outcome in final_plan["outcomes"]:
+            item = dict(outcome)
+            if item.get("outbox_id") in appended_ids and item.get("outcome") in {
+                "already_reconciled", "append",
+            }:
+                item["outcome"] = "appended"
+            outcomes.append(item)
+        blocked = [
+            item for item in outcomes
+            if item["outcome"] in BLOCKED_RECONCILIATION_OUTCOMES
+        ]
+        if conflict:
+            blocked.append({
+                "outbox_id": None,
+                "recorded_status": None,
+                "live_status": None,
+                "outcome": "concurrency_conflict",
+                "reason": "mission_version_conflict",
+            })
+        return {
+            "schema_version": PUBLICATION_RECONCILIATION_SCHEMA,
+            "mission_id": mission_id,
+            "workspace_id": workspace_id,
+            "appended_receipts": appended_receipts,
+            "appended_outbox_ids": sorted(appended_ids),
+            "outcomes": outcomes,
+            "blocked": blocked,
+            "has_blocked": bool(blocked),
+            "concurrency_conflict": conflict,
+            "mission_version": snapshot.version,
+            "status": snapshot.status,
+            "phase": snapshot.phase,
+            "publication_receipts": [
+                dict(item) for item in (final_state.get("publication_receipts") or [])
+                if isinstance(item, Mapping)
+            ],
+        }
 
     async def _mission_event_history(
         self,

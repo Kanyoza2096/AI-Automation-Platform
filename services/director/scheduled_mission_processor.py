@@ -28,6 +28,11 @@ from services.director.orchestration.swarm_planning import SwarmLimits, plan_swa
 from services.director.scheduled_mission_requests import (
     validate_director_mission_request,
 )
+from services.content_routing import (
+    director_content_routing_enabled,
+    evaluate_brand_content_eligibility,
+    record_content_route_decision,
+)
 
 log = logging.getLogger("kanyoza.director.scheduled_mission_processor")
 
@@ -124,6 +129,7 @@ def _safe_brand_profile(row: Mapping[str, Any]) -> dict[str, Any]:
     allowed = {
         "id": 128,
         "name": 200,
+        "slug": 120,
         "tone": 120,
         "language": 10,
         "audience_description": 1200,
@@ -266,6 +272,7 @@ def _validate_plan(
                 if capability == "calculate_brand_health"
                 else ({
                     "brand_id": brand_id,
+                    "brand_slug": str(brand.get("slug") or "")[:120],
                     "topic": objective[:300],
                     "brief": objective[:3000],
                     "brand_name": str(brand.get("name") or "")[:200],
@@ -362,7 +369,7 @@ class ScheduledMissionProposalProcessor:
     """Claims durable scheduled requests and persists review-only proposals."""
 
     BRAND_FIELDS = (
-        "id,workspace_id,name,tone,language,audience_description,style_category,"
+        "id,workspace_id,name,slug,tone,language,audience_description,style_category,"
         "custom_style_guide,hashtags,topic_categories,custom_topics,posting_schedule,status"
     )
 
@@ -555,25 +562,48 @@ class ScheduledMissionProposalProcessor:
             trigger_source == "manual"
             and str(proposal.get("brand_id") or "").strip()
         ):
-            # This processor handles content missions only. Both scheduled
-            # content handoffs and explicitly triggered manual content missions
-            # use the same exact-brand rollout boundary; generated mission IDs
-            # are not stable enough for a manual per-mission allowlist.
+            # Content missions are dispatched for any active brand in its
+            # owning workspace. Eligibility comes from the authoritative
+            # workspace-scoped brand record, never a brand-ID allowlist.
             # This does not grant publication or external-action authority.
             brand_id = str(proposal.get("brand_id") or "").strip()
-            brand_allowlist = {
-                value.strip()
-                for value in os.getenv(
-                    "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", ""
-                ).split(",")
-                if value.strip()
-            }
-            if not brand_id or brand_id not in brand_allowlist:
+            brand_row: Mapping[str, Any] | None = None
+            eligibility_lookup_failed = False
+            if brand_id and self.supabase is not None:
+                try:
+                    brand_row = await self._load_brand(
+                        workspace_id=workspace_id, brand_id=brand_id,
+                    )
+                except Exception as exc:
+                    eligibility_lookup_failed = True
+                    log.warning(
+                        "Director content dispatch eligibility lookup failed "
+                        "brand_id=%s mission_id=%s error_type=%s",
+                        brand_id or "missing",
+                        mission or "missing",
+                        type(exc).__name__,
+                    )
+            if eligibility_lookup_failed:
+                # A transient eligibility lookup failure must not be treated as
+                # "brand not found". Acknowledging the source event here would
+                # permanently strand the already-admitted mission with no retry.
+                # Return retryable so the durable inbox lease re-delivers it.
+                return False
+            decision = evaluate_brand_content_eligibility(
+                brand_row,
+                workspace_id=workspace_id,
+                entry_point="processor.workload_dispatch",
+                phase="dispatch",
+            )
+            record_content_route_decision(decision)
+            if not director_content_routing_enabled() or not decision.eligible:
                 log.info(
-                    "Director content workload dispatch held by brand allowlist brand_id=%s mission_id=%s trigger_source=%s",
+                    "Director content workload dispatch held brand_id=%s mission_id=%s "
+                    "trigger_source=%s reason=%s",
                     brand_id or "missing",
                     mission or "missing",
                     trigger_source,
+                    decision.reason_code,
                 )
                 return True
         else:
@@ -1069,6 +1099,12 @@ class ScheduledMissionProposalProcessor:
             },
             "authority": "none",
             "advisory_only": True,
+            "routing": {
+                "contract": "kdo.director.universal-content-routing.v1",
+                "eligibility_basis": "workspace_scoped_active_brand",
+                "brand_id_allowlist_required": False,
+                "publishing_authority": False,
+            },
             "execution_started": False,
             "tasks_created": False,
             "mission_admitted": False,
@@ -1251,6 +1287,12 @@ class ScheduledMissionProposalProcessor:
                 brand_id=str(request["brand_id"]),
             )
             if not brand_row:
+                record_content_route_decision(evaluate_brand_content_eligibility(
+                    None,
+                    workspace_id=workspace_id,
+                    entry_point="processor.proposal",
+                    phase="planning",
+                ))
                 brand = {"id": request["brand_id"], "name": "Unavailable brand profile"}
                 payload = await self._proposal_payload(
                     request=request, brand=brand, status="blocked",
@@ -1263,6 +1305,12 @@ class ScheduledMissionProposalProcessor:
             brand = _safe_brand_profile(brand_row)
             brand_status = str(brand_row.get("status") or "").strip().lower()
             if brand_status != "active":
+                record_content_route_decision(evaluate_brand_content_eligibility(
+                    brand_row,
+                    workspace_id=workspace_id,
+                    entry_point="processor.proposal",
+                    phase="planning",
+                ))
                 payload = await self._proposal_payload(
                     request=request,
                     brand=brand,

@@ -221,7 +221,6 @@ async def workflow_trigger(
 ):
     """Trigger a workflow run for a specific brand."""
     try:
-        from scheduler.brand_scheduler import BrandSchedulerManager
         from repositories.brand_repository import BrandRepository
 
         brand_id = body.get("brand_id", "") if body else ""
@@ -241,21 +240,57 @@ async def workflow_trigger(
         if getattr(brand, "workspace_id", None) != workspace_id:
             return _err("Brand not found in the authenticated workspace", 404)
 
-        # Director-delegated brands receive a unique, durable manual
-        # publication-intent request. It enters the same Director mission,
-        # KB, swarm, evidence, and governed Action Kernel/outbox path as a
-        # scheduled slot; the trigger itself grants no publish authority.
-        from scheduler.brand_scheduler import _director_delegation_enabled_for_brand
-        if _director_delegation_enabled_for_brand(brand_id):
+        # Every active brand in this workspace uses the same durable manual
+        # Director intake. It enters the same mission, KB, swarm, evidence, and
+        # governed Action Kernel/outbox path as a scheduled slot; the trigger
+        # itself grants no publish authority.
+        from services.content_routing import (
+            director_content_routing_enabled,
+            evaluate_brand_content_eligibility,
+            record_content_route_decision,
+        )
+        route_decision = evaluate_brand_content_eligibility(
+            brand,
+            workspace_id=workspace_id,
+            entry_point="api.workflow.trigger",
+            phase="intake",
+        )
+        record_content_route_decision(route_decision)
+        if not director_content_routing_enabled():
+            return _err(
+                "Content publishing is disabled by the global content-routing control "
+                f"({route_decision.reason_code}); no publishing job was created",
+                409,
+            )
+        if director_content_routing_enabled():
+            if not route_decision.eligible:
+                return _err(
+                    "Brand is not eligible for Director content routing "
+                    f"({route_decision.reason_code})",
+                    409,
+                )
             from uuid import uuid4
             from services.director import get_director
-            from services.director.scheduled_mission_requests import build_manual_mission_request
+            from services.director.scheduled_mission_requests import (
+                build_manual_mission_request,
+                derive_manual_request_nonce,
+            )
             objective = body.get("objective") if isinstance(body, dict) else None
             if objective is not None and (not isinstance(objective, str) or not objective.strip() or len(objective) > 4000):
                 return _err("objective must be a non-empty string of at most 4000 characters", 400)
             platform = body.get("platform", "facebook") if isinstance(body, dict) else "facebook"
             if not isinstance(platform, str) or not platform.strip() or len(platform) > 40:
                 return _err("platform must be a non-empty string of at most 40 characters", 400)
+            idempotency_key = (
+                request.headers.get("Idempotency-Key")
+                or (body.get("idempotency_key") if isinstance(body, dict) else None)
+            )
+            if idempotency_key is not None:
+                if not isinstance(idempotency_key, str) or len(idempotency_key) > 256:
+                    return _err(
+                        "Idempotency-Key must be a string of at most 256 characters", 400
+                    )
+                idempotency_key = idempotency_key.strip() or None
 
             director = await get_director()
             director_store = getattr(director, "store", None) if director else None
@@ -263,6 +298,9 @@ async def workflow_trigger(
             if supabase is None:
                 return _err("Director intake is unavailable; no publishing job was created", 503)
 
+            request_nonce = (
+                derive_manual_request_nonce(workspace_id, idempotency_key) or str(uuid4())
+            )
             request_envelope = build_manual_mission_request(
                 workspace_id=workspace_id,
                 brand_id=brand_id,
@@ -278,7 +316,7 @@ async def workflow_trigger(
                     "checks, hand it to the existing governed publishing pipeline. "
                     "The trigger itself grants no execution or publishing authority."
                 ),
-                request_nonce=str(uuid4()),
+                request_nonce=request_nonce,
                 publication_intent=True,
             )
             receipt_response = await _async_wrap(
@@ -343,27 +381,13 @@ async def workflow_trigger(
                 "agents_spawned": False,
                 "external_actions_authorized": False,
             }, status_code=202)
-        # Manual publishing must use the manager-owned scheduler so the
-        # durable JobService and distributed lock dependencies are retained.
-        # Constructing a one-off scheduler here would bypass that composition.
-        manager = container.try_resolve(BrandSchedulerManager)
-        if manager is None or not hasattr(manager, "trigger_for_brand"):
-            return _err("Workspace scheduler is unavailable; manual trigger was not started", 503)
-
-        result = await manager.trigger_for_brand(brand_id)
-
-        response = {
-            "ok": result.get("ok", False),
-            "brand": result.get("brand", getattr(brand, "name", "")),
-            "topic": result.get("topic", ""),
-            "platforms": result.get("platforms", []),
-            "duration_ms": result.get("duration_ms"),
-            "job_id": result.get("job_id"),
-        }
-        if not result.get("ok"):
-            response["error"] = result.get("error", "Unknown error")
-
-        return _ok(response)
+        # Unreachable by construction: a disabled control returns above, and an
+        # enabled control always takes the Director-intake branch. Never fall
+        # through to a legacy scheduler trigger.
+        return _err(
+            "Content publishing is disabled by the global content-routing control",
+            409,
+        )
 
     except Exception as exc:
         return _safe_err(exc, "POST /api/v1/workflow/trigger")

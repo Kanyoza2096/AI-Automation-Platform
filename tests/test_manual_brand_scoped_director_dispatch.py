@@ -5,13 +5,48 @@ import pytest
 from services.director.scheduled_mission_processor import ScheduledMissionProposalProcessor
 
 
+class _FakeQuery:
+    def __init__(self, rows):
+        self.rows = rows
+        self.filters = {}
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=[
+            row for row in self.rows
+            if all(row.get(key) == value for key, value in self.filters.items())
+        ])
+
+
+class _FakeSupabase:
+    def __init__(self, brands):
+        self.brands = brands
+
+    def table(self, name):
+        assert name == "brands"
+        return _FakeQuery(self.brands)
+
+
 @pytest.mark.parametrize(
-    ("brand_id", "expected_dispatches"),
-    [("brand-a", 1), ("brand-b", 0)],
+    ("brand_id", "brands", "expected_dispatches"),
+    [
+        ("brand-a", [{"id": "brand-a", "workspace_id": "workspace-a", "status": "active"}], 1),
+        ("brand-b", [{"id": "brand-b", "workspace_id": "workspace-b", "status": "active"}], 0),
+        ("brand-a", [{"id": "brand-a", "workspace_id": "workspace-a", "status": "paused"}], 0),
+    ],
 )
 @pytest.mark.asyncio
-async def test_manual_content_dispatch_uses_exact_brand_rollout_allowlist(
-    monkeypatch, brand_id, expected_dispatches
+async def test_manual_content_dispatch_uses_workspace_scoped_active_brand(
+    monkeypatch, brand_id, brands, expected_dispatches
 ):
     dispatch_calls = []
 
@@ -37,12 +72,12 @@ async def test_manual_content_dispatch_uses_exact_brand_rollout_allowlist(
         lambda *, workspace_id: FakeSessionManager(),
     )
     monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
-    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", "brand-a")
+    monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", raising=False)
     monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", raising=False)
 
     processor = ScheduledMissionProposalProcessor(
         director_store=SimpleNamespace(),
-        supabase_client=object(),
+        supabase_client=_FakeSupabase(brands),
     )
     proposal = {
         "proposal_id": "manual-content-proposal",
