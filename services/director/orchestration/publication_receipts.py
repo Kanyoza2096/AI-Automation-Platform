@@ -287,18 +287,28 @@ def summarize_publication_receipts(
     if latest is not None:
         recorded = str(latest.get("status") or "").strip().lower()
         live_record = (outbox_states or {}).get(str(latest.get("outbox_id")))
+        lookup_error = bool(
+            isinstance(live_record, Mapping) and live_record.get("lookup_error") is True
+        )
         live = _live_status(live_record)
         outbox_found = live is not None
-        if live is not None:
+        if lookup_error:
+            # Do not misreport an unavailable read as a missing durable row.
+            classification = "outbox_lookup_unavailable"
+        elif live is not None:
             classification = live
             if recorded in TERMINAL_RECEIPT_STATUSES and live in TERMINAL_RECEIPT_STATUSES and recorded != live:
                 classification = "inconsistent"
                 inconsistent = True
-        elif recorded in TERMINAL_RECEIPT_STATUSES:
-            # A terminal claim without the durable outbox row is not proof of
-            # a publication outcome.
+        elif outbox_states is not None:
+            # The caller completed the live lookup and this outbox id was not
+            # present in its result. This applies to queued receipts too: a
+            # recorded admission is not evidence that the durable row still
+            # exists. Keep lookup failures separate via lookup_error above.
             classification = "receipt_recorded_outbox_missing"
         else:
+            # No live lookup was supplied; preserve the recorded state rather
+            # than claiming either presence or absence of the outbox row.
             classification = recorded
 
     post_reference = bool(
@@ -317,8 +327,9 @@ def summarize_publication_receipts(
         "inconsistent": inconsistent,
         "outbox_record_found": outbox_found,
         "platform_post_reference_present": post_reference,
-        "provider_outcome_uncertain": classification in {"uncertain", "published_without_reference"}
-        or bool(latest and latest.get("provider_outcome_uncertain")),
+        "provider_outcome_uncertain": classification in {
+            "uncertain", "published_without_reference", "outbox_lookup_unavailable"
+        } or bool(latest and latest.get("provider_outcome_uncertain")),
         "canonical_tasks_executed": executed,
         "canonical_tasks_verified": verified,
         "canonical_task_states": statuses,

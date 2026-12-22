@@ -661,7 +661,10 @@ def _publication_projection(
                 try:
                     item = publish_outbox.get(outbox_id, workspace_id)
                 except Exception:
-                    item = None
+                    # A failed read is not evidence that the outbox row is
+                    # absent. Preserve this uncertainty in the projection.
+                    outbox_states[outbox_id] = {"lookup_error": True}
+                    continue
                 if item is not None:
                     outbox_states[outbox_id] = {
                         "status": getattr(item, "status", None),
@@ -670,7 +673,12 @@ def _publication_projection(
                         ),
                     }
         except Exception:
-            outbox_states = {}
+            # Import/adapter failure makes every lookup unavailable, not missing.
+            outbox_states = {
+                str(receipt.get("outbox_id")): {"lookup_error": True}
+                for receipt in receipts
+                if isinstance(receipt, Mapping) and receipt.get("outbox_id")
+            }
     return summarize_publication_receipts(
         receipts,
         outbox_states=outbox_states,
