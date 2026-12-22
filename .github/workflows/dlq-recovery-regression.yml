@@ -32,6 +32,13 @@ on:
       - "tests/test_abandoned_job_archive_postgrest.py"
       - "tests/test_queued_drain_archives_without_execution.py"
       - "tests/test_scheduler_retry_classification.py"
+      - "services/failed_job_sweep.py"
+      - "services/failed_job_sweep_scheduler.py"
+      - "migrations/20261222090000_sweep_abandoned_pre_side_effect_stale_jobs.sql"
+      - "tests/test_failed_job_sweep.py"
+      - "tests/test_failed_job_sweep_scheduler.py"
+      - "tests/test_abandoned_pre_side_effect_stale_recovery_migration.py"
+      - "tests/test_abandoned_pre_side_effect_stale_postgres.py"
       - "tests/test_knowledge_repository_workspace_scope.py"
       - "tests/test_knowledge_repository_fail_closed.py"
       - "tests/test_new_nature_bible_teaching_style.py"
@@ -80,6 +87,8 @@ jobs:
           python -m py_compile repositories/knowledge_repository.py
           python -m py_compile services/knowledge_base.py
           python -m py_compile workflows/post_workflow.py
+          python -m py_compile services/failed_job_sweep.py
+          python -m py_compile services/failed_job_sweep_scheduler.py
       - name: Run DLQ, recovery, and Scripture regression tests
         run: >-
           python -m pytest -q
@@ -89,6 +98,10 @@ jobs:
           tests/test_abandoned_job_archive_postgrest.py
           tests/test_queued_drain_archives_without_execution.py
           tests/test_scheduler_retry_classification.py
+          tests/test_failed_job_sweep.py
+          tests/test_failed_job_sweep_scheduler.py
+          tests/test_abandoned_pre_side_effect_stale_recovery_migration.py
+          tests/test_abandoned_pre_side_effect_stale_postgres.py
           tests/test_knowledge_repository_workspace_scope.py
           tests/test_knowledge_repository_fail_closed.py
           tests/test_new_nature_bible_teaching_style.py
