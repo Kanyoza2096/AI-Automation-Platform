@@ -53,6 +53,7 @@ class SkillPlanRequest:
     objective: str = ""
     task_dependencies: Mapping[str, Sequence[str]] = field(default_factory=dict)
     available_engines: frozenset[str] | None = None
+    expand_skill_dependencies: bool = True
 
     def __post_init__(self) -> None:
         for name in ("mission_id", "workspace_id"):
@@ -64,6 +65,8 @@ class SkillPlanRequest:
             raise SkillPlanningError("skill_plan_requirement_invalid")
         if not isinstance(self.constraints, SkillConstraints):
             raise SkillPlanningError("skill_plan_constraints_invalid")
+        if not isinstance(self.expand_skill_dependencies, bool):
+            raise SkillPlanningError("skill_plan_expand_dependencies_invalid")
         try:
             budget = float(self.budget_seconds)
         except (TypeError, ValueError):
@@ -91,6 +94,7 @@ def _plan_id(request: SkillPlanRequest, registry: SkillRegistry, manifests: Sequ
         "catalogue": registry.catalogue_fingerprint(request.workspace_id),
         "constraints": request.constraints.to_operator_view(),
         "budget_seconds": request.budget_seconds,
+        "expand_skill_dependencies": request.expand_skill_dependencies,
         "requirements": [
             {
                 "capability": item.capability,
@@ -271,7 +275,10 @@ class SkillPlanner:
         # 2. Add declared skill dependencies (requires_skills), propagating
         #    the parent's inputs so a brand-scoped requirement can satisfy a
         #    Knowledge Base dependency without the caller repeating it.
-        queue = list(selected.values())
+        #    A live worker wave sets ``expand_skill_dependencies=False`` because
+        #    every dependency is already a persisted task with its own agent;
+        #    re-expanding it here would fabricate an unspawned step.
+        queue = list(selected.values()) if request.expand_skill_dependencies else []
         while queue:
             manifest = queue.pop(0)
             parent_requirement = requirement_by_key[manifest.key]
@@ -328,7 +335,15 @@ class SkillPlanner:
         for key, manifest in selected.items():
             requirement = requirement_by_key[key]
             inputs = dict(inputs_by_key.get(key, {}))
-            has_dependencies = bool(manifest.requires_skills or manifest.consumes_artifacts)
+            selected_producers = {
+                artifact
+                for item in selected.values()
+                for artifact in item.produces_artifacts
+            }
+            has_dependencies = bool(
+                (request.expand_skill_dependencies and manifest.requires_skills)
+                or (set(manifest.consumes_artifacts) & selected_producers)
+            )
             missing = _missing_required_inputs(manifest, inputs, has_dependencies=has_dependencies)
             if missing:
                 gaps.append(

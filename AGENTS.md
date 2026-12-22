@@ -338,3 +338,38 @@ Branch `feat/director-bounded-swarm-colony` (from `staging`). Contract:
   `tests/director/test_worker_wave_task_binding_contract.py` (13 incl. 2 guard contracts).
 - CI: colony tests added to `director-swarm-focused-tests.yml` (`swarm-focused` and
   `worker-wave-postgres-concurrency`).
+
+## Dynamic skill ecosystem phase 2: live worker-wave integration (2026-12-22)
+
+Branch `feat/director-dynamic-skill-ecosystem` (PR #900, base `staging` @
+`ebd577c`). Additive, no migrations applied, no Render/credential/schedule
+changes.
+
+- `services/director/skills/wave_integration.py` joins `SkillPlan` to the live
+  wave. It resolves each persisted agent's `task_id`/`engine_id`/`capability`
+  to an ACTIVE, trusted, version-compatible, **native** skill in the live
+  `AdapterRegistry`; it refuses to invent agents, in-process steps or governed
+  handoff steps. Unsupported capabilities raise `SkillWaveHold` with the
+  planner's `SkillGap` records.
+- `run_coordinated_wave` plans before any colony claim. `run_spawned_wave`
+  executes the plan's dependency groups in order inside the existing wave
+  budget, records `skill_step_id`/`skill_id`/`skill_version` on results, and
+  adds the plan to the durable wave summary. A failed prerequisite skips its
+  dependants (`skill_dependency_not_completed:*`); an exhausted budget records
+  `wave_deadline_exhausted`, never a truncated adapter timeout.
+- Rollout flag `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` (default off).
+  Missing service or adapter registry falls back to the existing worker path.
+  A gap returns `status: skill_gap_hold`, `accepted: false`,
+  `requires_operator_attention: true`, no claim and no adapter call.
+- `SkillPlanRequest.expand_skill_dependencies` (default True) lets a live
+  per-task wave avoid re-expanding `requires_skills` into unspawned steps.
+- Publishing is untouched: scheduled dispatch still calls the governed
+  workload handoff with `publish_handoff=True`; no per-post approval added.
+  A `publish.handoff` skill is refused before dispatch.
+- Tests: `tests/test_director_skill_wave_integration.py` (17),
+  `tests/test_director_skill_wave_api.py` (2),
+  `tests/test_director_skill_wave_publish_regression.py` (1). CI workflow
+  `director-skill-ecosystem-tests.yml` now runs them and watches
+  `worker_loop.py` / `colony.py`.
+- Remaining gap: the plan is per-wave; there is no durable replay of a plan
+  against a changed catalogue, and no automatic retry of a gap hold.

@@ -178,6 +178,7 @@ class SkillService:
         objective: str = "",
         task_dependencies: Mapping[str, Sequence[str]] | None = None,
         adapter_registry: Any | None = None,
+        expand_skill_dependencies: bool = True,
     ) -> SkillPlan:
         workspace = self._workspace(workspace_id)
         self.attach_adapter_registry(adapter_registry)
@@ -190,6 +191,7 @@ class SkillService:
             objective=objective,
             task_dependencies=task_dependencies or {},
             available_engines=self.available_engines(),
+            expand_skill_dependencies=expand_skill_dependencies,
         )
         plan = self.planner.plan(request)
         self._plans[(workspace, plan.plan_id)] = plan
@@ -206,6 +208,7 @@ class SkillService:
         constraints: SkillConstraints | None = None,
         budget_seconds: float = 120.0,
         adapter_registry: Any | None = None,
+        expand_skill_dependencies: bool = True,
     ) -> SkillPlan:
         """Consume the existing workforce design without duplicating inference."""
         roles = getattr(design, "roles", ()) or ()
@@ -236,6 +239,7 @@ class SkillService:
             constraints=constraints,
             budget_seconds=budget_seconds,
             adapter_registry=adapter_registry,
+            expand_skill_dependencies=expand_skill_dependencies,
         )
 
     def attach_adapter_registry(self, adapter_registry: Any | None) -> None:

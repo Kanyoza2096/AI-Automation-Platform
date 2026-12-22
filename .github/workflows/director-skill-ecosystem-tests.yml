@@ -5,8 +5,11 @@ on:
     paths:
       - "services/director/skills/**"
       - "services/director/api.py"
+      - "services/director/orchestration/worker_loop.py"
+      - "services/director/orchestration/colony.py"
       - "migrations/242_director_skill_ecosystem.sql"
       - "tests/skill_support.py"
+      - "tests/system/colony_integration_harness.py"
       - "tests/test_director_skill_*.py"
       - "docs/DIRECTOR_DYNAMIC_SKILL_ECOSYSTEM.md"
       - ".github/workflows/director-skill-ecosystem-tests.yml"
@@ -15,6 +18,8 @@ on:
       - staging
     paths:
       - "services/director/skills/**"
+      - "services/director/orchestration/worker_loop.py"
+      - "services/director/orchestration/colony.py"
       - "migrations/242_director_skill_ecosystem.sql"
       - "tests/test_director_skill_*.py"
       - ".github/workflows/director-skill-ecosystem-tests.yml"
@@ -51,7 +56,10 @@ jobs:
             tests/test_director_skill_execution.py \
             tests/test_director_skill_outcomes_ooda.py \
             tests/test_director_skill_persistence.py \
-            tests/test_director_skill_api.py
+            tests/test_director_skill_api.py \
+            tests/test_director_skill_wave_integration.py \
+            tests/test_director_skill_wave_api.py \
+            tests/test_director_skill_wave_publish_regression.py
 
   skill-postgres:
     runs-on: ubuntu-latest

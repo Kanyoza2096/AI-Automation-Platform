@@ -1,7 +1,8 @@
 # Director Dynamic Skill Ecosystem
 
 Status: implemented on `feat/director-dynamic-skill-ecosystem` (additive; no
-production migration applied).
+production migration applied). The live bounded worker wave can now consume a
+`SkillPlan` behind an opt-in rollout flag; see section 4.1.
 
 ## 1. Gap assessment (against `staging` @ `ebd577c`)
 
@@ -128,6 +129,39 @@ Errors are structured reason codes. The response always reports
 `authority: "advisory_only"`, `execution_authority_granted: false` and
 `publish_permitted: false`.
 
+## 4.1 Live bounded worker-wave integration
+
+`services/director/skills/wave_integration.py` joins the planner to the real
+execution path. For the exact agents a wave is about to run, it:
+
+1. reads each persisted agent's `task_id`, `engine_id` and `capability`;
+2. resolves each capability through the workspace-scoped registry against the
+   live `AdapterRegistry` (ACTIVE, trusted, version-compatible, native only);
+3. rejects any step that would need a new agent, an in-process function, a
+   governed handoff or an engine that is not registered;
+4. maps the plan's dependency groups onto the selected agent ids; and
+5. returns an explicit `SkillWaveHold` with `SkillGap` records when no real
+   skill fits.
+
+`run_coordinated_wave` calls this before any colony claim. `run_spawned_wave`
+then executes the groups in order inside the existing wave budget, records
+`skill_step_id` / `skill_id` / `skill_version` on each agent result, and adds the
+plan to the durable wave summary. A dependent group is skipped with
+`skill_dependency_not_completed:<step>` when its prerequisite did not complete;
+an exhausted wave budget is recorded as `wave_deadline_exhausted`, never as a
+truncated adapter timeout.
+
+Rollout flag: `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` (default off). When
+off, or when the skill service or a real adapter registry is unavailable, the
+route keeps the existing worker path. When on and a capability is unsupported,
+the route returns `status: "skill_gap_hold"` with `accepted: false`,
+`requires_operator_attention: true` and no claim or adapter call. The hold is
+not retried automatically.
+
+The plan is advisory composition only. It cannot add an agent, grant execution
+authority, verify a task or publish. A `publish.handoff` step is refused before
+dispatch, so publication stays on the existing Action Kernel / outbox path.
+
 ## 5. Persistence and migration
 
 `migrations/242_director_skill_ecosystem.sql` adds, additively:
@@ -213,14 +247,18 @@ python -m pytest -q \
   tests/test_director_skill_execution.py \
   tests/test_director_skill_outcomes_ooda.py \
   tests/test_director_skill_persistence.py \
-  tests/test_director_skill_api.py
+  tests/test_director_skill_api.py \
+  tests/test_director_skill_wave_integration.py \
+  tests/test_director_skill_wave_api.py \
+  tests/test_director_skill_wave_publish_regression.py
 
 DIRECTOR_SKILL_TEST_DSN="postgresql:///skill_test" \
   python -m pytest -q tests/test_director_skill_migration_postgres.py
 ```
 
-Result: **64 passed** with the PostgreSQL DSN set. Without a DSN the migration
-test is reported as **1 skipped**, never as passed. The PostgreSQL test applies
+Result: **83 passed** with the skill wave suites included (migration test
+separate). Without a DSN the migration test is reported as **1 skipped**, never
+as passed. The PostgreSQL test applies
 the real migration to a real database and checks version immutability, lifecycle
 transition, plan scope, execution idempotency and listing, outcome listing,
 cross-workspace denial and `service_role`/`anon` function privileges.
@@ -243,13 +281,15 @@ same suites, with a PostgreSQL 16 service for the migration job.
 
 ## 10. Limitations and deliberate non-goals
 
-- **The live worker-wave hot path is not rewired in this PR.** The skill service,
-  planner, executor and API are integrated into the Director app, and
-  `SkillService.plan_from_workforce_design` consumes the existing workforce
-  design. The next step is to replace the static `run_spawned_wave` inputs with a
-  skill plan. That touches `worker_loop.py` / `dispatch_gate.py`, which have
-  active PRs, so it is deliberately left as a separate, independently tested
-  change rather than a conflicting edit here.
+- **Live integration is opt-in.** The worker-wave route consumes a `SkillPlan`
+  only when `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` is on and a real
+  adapter registry is present. With the flag off, the existing static worker
+  path is unchanged. Enabling it on a workspace with external-research tasks
+  will hold those tasks rather than let them run outside the KB-only constraint;
+  enable it after the workspace catalogue has the skills it needs.
+- **A plan is per-wave, not a persisted execution authority.** The durable plan
+  row is evidence. A replay returns the persisted wave receipt without
+  re-planning; it does not replay a plan against a changed catalogue.
 - **Durable plans are inspection-only after a restart.** A plan must be
   re-planned in the current process before execution. This is deliberate: a
   persisted plan is not proof that the current catalogue, adapter registry or

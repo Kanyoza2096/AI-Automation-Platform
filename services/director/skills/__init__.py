@@ -51,6 +51,12 @@ from .outcomes import SkillOutcomeLedger, SkillOutcomeSignal
 from .persistence import SkillStoreError, SupabaseSkillStore, build_skill_store
 from .registry import SkillAuditEvent, SkillRegistry, SkillRegistryError, SkillResolution
 from .service import SkillService, SkillServiceError, build_skill_service
+from .wave_integration import (
+    SkillWaveHold,
+    WaveSkillPlan,
+    build_wave_skill_plan,
+    skill_wave_integration_enabled,
+)
 
 __all__ = [
     "ADAPTER_GOVERNED_HANDOFF",
@@ -93,15 +99,19 @@ __all__ = [
     "SkillResolution",
     "SkillService",
     "SkillServiceError",
+    "SkillWaveHold",
     "SkillStoreError",
     "SupabaseSkillStore",
     "TRUST_BUILTIN",
     "TRUST_TENANT",
     "TRUST_THIRD_PARTY",
     "TRUST_UNVERIFIED",
+    "WaveSkillPlan",
     "build_builtin_manifests",
     "build_default_skill_registry",
+    "build_wave_skill_plan",
     "build_skill_service",
     "build_skill_store",
     "run_output_eval",
+    "skill_wave_integration_enabled",
 ]
