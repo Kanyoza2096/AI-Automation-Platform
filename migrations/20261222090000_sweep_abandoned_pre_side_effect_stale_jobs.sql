@@ -24,8 +24,11 @@
 --      publish evidence in its result.
 --   3. Exactly one workflow_checkpoint exists and it is in_progress with
 --      current_step_state='running' (the vanished-worker cursor). Two or more
---      checkpoints matching the full job identity are ambiguous: the row is
---      protected, never reduced to one with LIMIT 1.
+--      checkpoints matching the coarse job identity are ambiguous: the row is
+--      protected, never reduced to one with LIMIT 1. The single candidate must
+--      also carry automation_job_pk = automation_jobs.id exactly: a NULL, empty
+--      or otherwise mismatched primary key is a distinct identity and is
+--      protected, never accepted as a wildcard match.
 --   4. external_action_state is empty: before_step() records 'starting' for an
 --      external-action step in the same compare-and-set as 'running', so an
 --      empty map proves no external step was ever started.
@@ -61,6 +64,7 @@ DECLARE
     v_has_evidence_surfaces BOOLEAN;
     v_inserted INTEGER := 0;
     v_checkpoint_count INTEGER;
+    v_exact_checkpoint_count INTEGER;
     v_has_more BOOLEAN := FALSE;
     v_step_order TEXT[];
     v_completed TEXT[];
@@ -137,10 +141,12 @@ BEGIN
                             COALESCE(step->>'step_name', ''))
                       ~ '(publish|publishing|action_kernel|social_api)'
            )
-           -- Select the job when at least one full-identity checkpoint exists.
-           -- Duplicates are deliberately not filtered out here: they must reach
-           -- the locked revalidation so they are reported as protected instead
-           -- of being silently archived.
+           -- Select the job when at least one checkpoint matching the coarse
+           -- job identity exists. The primary key is deliberately not required
+           -- here: a checkpoint with a missing/empty/mismatched pk must reach
+           -- the locked revalidation so it is reported as protected instead of
+           -- being silently skipped. Duplicates likewise reach the locked
+           -- revalidation rather than being filtered out.
            AND EXISTS (
                SELECT 1
                  FROM public.workflow_checkpoints c
@@ -148,8 +154,6 @@ BEGIN
                   AND c.workspace_id = j.workspace_id
                   AND c.brand_id = j.brand_id
                   AND c.idempotency_key = j.idempotency_key
-                  AND (c.automation_job_pk IS NULL OR c.automation_job_pk = ''
-                       OR c.automation_job_pk = j.id)
                   AND c.status = 'in_progress'
                   AND c.current_step_state = 'running'
                   AND COALESCE(c.external_action_state, '{}'::jsonb) = '{}'::jsonb
@@ -183,33 +187,45 @@ BEGIN
         v_cursor_updated := v_job.updated_at;
         v_cursor_id := v_job.id;
 
-        -- Lock every checkpoint that matches the job identity so a duplicate
-        -- cannot be hidden by a single-row lookup, then require exactly one.
+        -- Lock every checkpoint that binds to this job by its exact primary key
+        -- so a partitioned-but-alive worker cannot advance the cursor while the
+        -- identity is decided. Duplicates and checkpoints with a missing/empty
+        -- primary key are caught by the coarse count below.
         PERFORM 1
           FROM public.workflow_checkpoints c
          WHERE c.automation_job_id = v_job.job_id
            AND c.workspace_id = v_job.workspace_id
            AND c.brand_id = v_job.brand_id
            AND c.idempotency_key = v_job.idempotency_key
-           AND (c.automation_job_pk IS NULL OR c.automation_job_pk = ''
-                OR c.automation_job_pk = v_job.id)
+           AND c.automation_job_pk = v_job.id
          FOR UPDATE;
 
-        SELECT count(*)
-          INTO v_checkpoint_count
+        SELECT count(*),
+               count(*) FILTER (WHERE c.automation_job_pk = v_job.id)
+          INTO v_checkpoint_count, v_exact_checkpoint_count
           FROM public.workflow_checkpoints c
          WHERE c.automation_job_id = v_job.job_id
            AND c.workspace_id = v_job.workspace_id
            AND c.brand_id = v_job.brand_id
-           AND c.idempotency_key = v_job.idempotency_key
-           AND (c.automation_job_pk IS NULL OR c.automation_job_pk = ''
-                OR c.automation_job_pk = v_job.id);
+           AND c.idempotency_key = v_job.idempotency_key;
 
         IF v_checkpoint_count <> 1 THEN
             v_protected := array_append(v_protected, v_job.job_id);
             v_reasons := jsonb_set(
                 v_reasons, ARRAY['protected:checkpoint_ambiguous'],
                 to_jsonb(COALESCE((v_reasons->>'protected:checkpoint_ambiguous')::INTEGER, 0) + 1), true
+            );
+            CONTINUE;
+        END IF;
+
+        -- The single candidate checkpoint must bind to this job by its exact
+        -- primary key. A NULL, empty or otherwise mismatched automation_job_pk
+        -- is a distinct identity, not a wildcard: protect the job, never archive.
+        IF v_exact_checkpoint_count <> 1 THEN
+            v_protected := array_append(v_protected, v_job.job_id);
+            v_reasons := jsonb_set(
+                v_reasons, ARRAY['protected:checkpoint_pk_mismatch'],
+                to_jsonb(COALESCE((v_reasons->>'protected:checkpoint_pk_mismatch')::INTEGER, 0) + 1), true
             );
             CONTINUE;
         END IF;
@@ -221,8 +237,7 @@ BEGIN
            AND c.workspace_id = v_job.workspace_id
            AND c.brand_id = v_job.brand_id
            AND c.idempotency_key = v_job.idempotency_key
-           AND (c.automation_job_pk IS NULL OR c.automation_job_pk = ''
-                OR c.automation_job_pk = v_job.id)
+           AND c.automation_job_pk = v_job.id
          FOR UPDATE;
 
         IF NOT FOUND THEN
@@ -429,8 +444,6 @@ BEGIN
                   AND c.workspace_id = j.workspace_id
                   AND c.brand_id = j.brand_id
                   AND c.idempotency_key = j.idempotency_key
-                  AND (c.automation_job_pk IS NULL OR c.automation_job_pk = ''
-                       OR c.automation_job_pk = j.id)
                   AND c.status = 'in_progress'
                   AND c.current_step_state = 'running'
                   AND COALESCE(c.external_action_state, '{}'::jsonb) = '{}'::jsonb

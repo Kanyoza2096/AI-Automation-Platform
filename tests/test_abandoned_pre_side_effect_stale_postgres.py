@@ -149,6 +149,8 @@ DEFAULT_STEP_ORDER = (
     "emit_event",
 )
 
+_UNSET = object()
+
 
 def insert_job(
     conn,
@@ -218,7 +220,7 @@ def insert_checkpoint(
     version=1,
     attempt_count=1,
     hold_code=None,
-    automation_job_pk=None,
+    automation_job_pk=_UNSET,
     workflow_fingerprint="fp",
     checkpoint_id=None,
     idempotency_key=None,
@@ -239,7 +241,7 @@ def insert_checkpoint(
         (
             checkpoint_id or f"chk_{job_id}",
             job_id,
-            automation_job_pk if automation_job_pk is not None else f"id_{job_id}",
+            f"id_{job_id}" if automation_job_pk is _UNSET else automation_job_pk,
             workspace_id,
             brand_id,
             workflow_name,
@@ -600,6 +602,53 @@ def test_automation_job_pk_mismatch_checkpoint_is_protected(conn):
 
     assert sweep(conn)["archived_count"] == 0
     assert status_of(conn, "pub_pk") == "STALE"
+
+
+def test_null_automation_job_pk_checkpoint_is_protected(conn):
+    # A NULL automation_job_pk cannot prove the checkpoint belongs to this job.
+    # It is a distinct, unmatched identity, so the job must be protected (never
+    # archived) and the checkpoint must be left exactly as it was.
+    insert_job(conn, job_id="pub_pk_null")
+    insert_checkpoint(conn, job_id="pub_pk_null", automation_job_pk=None)
+
+    result = sweep(conn)
+
+    assert result["archived_count"] == 0
+    assert result["protected_count"] == 1
+    assert result["archived"] == []
+    assert result["protected"] == ["pub_pk_null"]
+    assert result["reason_counts"]["protected:checkpoint_pk_mismatch"] == 1
+    assert status_of(conn, "pub_pk_null") == "STALE"
+    assert archived_row(conn, "pub_pk_null") is None
+    checkpoint = checkpoint_of(conn, "pub_pk_null")
+    assert checkpoint[0] == "in_progress"
+    assert checkpoint[1] == "running"
+    assert checkpoint[2] == "select_topic"
+    assert checkpoint[3] == 1
+    assert checkpoint[4] is None  # hold_code untouched
+
+
+def test_empty_automation_job_pk_checkpoint_is_protected(conn):
+    # An empty-string automation_job_pk is likewise not an exact match for
+    # automation_jobs.id and must fail closed.
+    insert_job(conn, job_id="pub_pk_empty")
+    insert_checkpoint(conn, job_id="pub_pk_empty", automation_job_pk="")
+
+    result = sweep(conn)
+
+    assert result["archived_count"] == 0
+    assert result["protected_count"] == 1
+    assert result["archived"] == []
+    assert result["protected"] == ["pub_pk_empty"]
+    assert result["reason_counts"]["protected:checkpoint_pk_mismatch"] == 1
+    assert status_of(conn, "pub_pk_empty") == "STALE"
+    assert archived_row(conn, "pub_pk_empty") is None
+    checkpoint = checkpoint_of(conn, "pub_pk_empty")
+    assert checkpoint[0] == "in_progress"
+    assert checkpoint[1] == "running"
+    assert checkpoint[2] == "select_topic"
+    assert checkpoint[3] == 1
+    assert checkpoint[4] is None  # hold_code untouched
 
 
 def test_matching_checkpoints_are_archived_per_workspace(conn):
