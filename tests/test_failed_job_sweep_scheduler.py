@@ -40,6 +40,15 @@ def _patch_lifecycle_rpc_helpers(monkeypatch):
         fake_held_publish,
     )
 
+    async def fake_abandoned_stale(*, job_service, batch_size, max_batches, after=None):
+        return {"batches": 0, "scanned": 0, "archived": 0, "protected": 0,
+                "reason_counts": {}, "cursor": None, "drained": True}
+
+    monkeypatch.setattr(
+        "services.failed_job_sweep.drain_abandoned_pre_side_effect_stale_jobs",
+        fake_abandoned_stale,
+    )
+
 
 def _patch_service_role(monkeypatch, service_client):
     calls = {}

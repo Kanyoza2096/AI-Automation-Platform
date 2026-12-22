@@ -30,6 +30,8 @@ _scheduler_task: asyncio.Task | None = None
 # starve older archivable rows when one drain hits its row cap. Best effort and
 # per process: a restart simply rescans from the oldest FAILED row.
 _drain_cursor: dict | None = None
+# Independent forward-only cursor for the abandoned pre-side-effect STALE lane.
+_abandoned_stale_cursor: dict | None = None
 
 
 def _interval_seconds() -> int:
@@ -43,8 +45,9 @@ def _interval_seconds() -> int:
 
 
 def _reset_drain_cursor() -> None:
-    global _drain_cursor
+    global _drain_cursor, _abandoned_stale_cursor
     _drain_cursor = None
+    _abandoned_stale_cursor = None
 
 
 def _service_role_job_service():
@@ -81,8 +84,9 @@ async def run_failed_job_sweep_once() -> dict:
 
 async def run_failed_job_sweep_drain() -> dict:
     """Run independent bounded lifecycle-recovery operations in one scheduler cycle."""
-    global _drain_cursor
+    global _drain_cursor, _abandoned_stale_cursor
     from services.failed_job_sweep import (
+        drain_abandoned_pre_side_effect_stale_jobs,
         drain_failed_automation_jobs,
         drain_expired_unstarted_scheduled_jobs,
         drain_unrestorable_held_publish_jobs,
@@ -155,6 +159,22 @@ async def run_failed_job_sweep_drain() -> dict:
             extra={"event": "autonomous_held_publish_checkpoint_recovery_failed", "error_class": type(exc).__name__},
         )
 
+    abandoned_stale_result: dict = {}
+    try:
+        abandoned_stale_result = await drain_abandoned_pre_side_effect_stale_jobs(
+            job_service=job_service,
+            batch_size=BATCH_SIZE,
+            max_batches=MAX_BATCHES_PER_DRAIN,
+            after=_abandoned_stale_cursor,
+        )
+        _abandoned_stale_cursor = abandoned_stale_result.get("cursor")
+    except Exception as exc:
+        operation_errors["abandoned_pre_side_effect_stale"] = type(exc).__name__
+        logger.exception(
+            "autonomous_abandoned_pre_side_effect_stale_recovery_failed",
+            extra={"event": "autonomous_abandoned_pre_side_effect_stale_recovery_failed", "error_class": type(exc).__name__},
+        )
+
     result["active_jobs_marked_stale"] = int(stale_result.get("marked_stale_count") or 0)
     result["unstarted_archived"] = int(unstarted_result.get("archived") or 0)
     result["unstarted_protected"] = int(unstarted_result.get("protected") or 0)
@@ -164,6 +184,10 @@ async def run_failed_job_sweep_drain() -> dict:
     result["unrestorable_held_publish_protected"] = int(held_publish_result.get("protected") or 0)
     result["unrestorable_held_publish_drained"] = bool(held_publish_result.get("drained"))
     result["held_publish_reason_counts"] = held_publish_result.get("reason_counts") or {}
+    result["abandoned_pre_side_effect_stale_archived"] = int(abandoned_stale_result.get("archived") or 0)
+    result["abandoned_pre_side_effect_stale_protected"] = int(abandoned_stale_result.get("protected") or 0)
+    result["abandoned_pre_side_effect_stale_drained"] = bool(abandoned_stale_result.get("drained"))
+    result["abandoned_pre_side_effect_stale_reason_counts"] = abandoned_stale_result.get("reason_counts") or {}
     result["operation_errors"] = operation_errors
     logger.info(
         "autonomous_job_lifecycle_recovery_completed",
@@ -185,6 +209,10 @@ async def run_failed_job_sweep_drain() -> dict:
             "unrestorable_held_publish_protected": int(result.get("unrestorable_held_publish_protected") or 0),
             "unrestorable_held_publish_drained": bool(result.get("unrestorable_held_publish_drained")),
             "held_publish_reason_counts": result.get("held_publish_reason_counts") or {},
+            "abandoned_pre_side_effect_stale_archived": int(result.get("abandoned_pre_side_effect_stale_archived") or 0),
+            "abandoned_pre_side_effect_stale_protected": int(result.get("abandoned_pre_side_effect_stale_protected") or 0),
+            "abandoned_pre_side_effect_stale_drained": bool(result.get("abandoned_pre_side_effect_stale_drained")),
+            "abandoned_pre_side_effect_stale_reason_counts": result.get("abandoned_pre_side_effect_stale_reason_counts") or {},
             "operation_errors": operation_errors,
         },
     )

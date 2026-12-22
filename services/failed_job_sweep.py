@@ -252,3 +252,61 @@ async def drain_unrestorable_held_publish_jobs(
         if int(result.get("scanned_count") or 0) <= 0:
             break
     return {**totals, "reason_counts": reasons, "drained": not has_more}
+
+
+async def drain_abandoned_pre_side_effect_stale_jobs(
+    *, job_service: Any, batch_size: int = DEFAULT_BATCH_SIZE, max_batches: int = DEFAULT_MAX_BATCHES,
+    after: Optional[dict] = None,
+) -> dict[str, Any]:
+    """Archive STALE scheduled jobs that died before any external action.
+
+    The transactional RPC is the only authority: it requires an in-progress,
+    running checkpoint at a non-publish step, an empty external-action map, a
+    restorable completed prefix, and queryable-empty publish/action/ledger
+    surfaces. This drain never requeues or executes work; it only records the
+    terminal archive disposition and invalidates the checkpoint.
+
+    ``after`` is the ``next_cursor`` of a previous call. Supplying it makes the
+    scan strictly forward-only so a prefix of protected rows cannot starve
+    older archivable rows.
+    """
+    totals = {"batches": 0, "scanned": 0, "archived": 0, "protected": 0}
+    reasons: dict[str, int] = {}
+    cursor = after if isinstance(after, dict) and after.get("updated_at") else None
+    has_more = True
+    while has_more and totals["batches"] < max(1, int(max_batches)):
+        params: dict[str, Any] = {"p_batch_size": _bounded_batch_size(batch_size)}
+        params.update(_cursor_params(cursor))
+        result = await _run_recovery_rpc(
+            job_service=job_service,
+            rpc_name="sweep_abandoned_pre_side_effect_stale_jobs",
+            params=params,
+        )
+        totals["batches"] += 1
+        scanned = int(result.get("scanned_count") or 0)
+        totals["scanned"] += scanned
+        totals["archived"] += int(result.get("archived_count") or 0)
+        totals["protected"] += int(result.get("protected_count") or 0)
+        batch_reasons = result.get("reason_counts")
+        if isinstance(batch_reasons, dict):
+            for reason, count in batch_reasons.items():
+                try:
+                    reasons[str(reason)] = reasons.get(str(reason), 0) + int(count)
+                except (TypeError, ValueError):
+                    continue
+        has_more = bool(result.get("has_more"))
+        next_cursor = result.get("next_cursor")
+        if scanned <= 0:
+            break
+        if not isinstance(next_cursor, dict) or not next_cursor.get("updated_at"):
+            break
+        if cursor is not None and next_cursor == cursor:
+            break
+        cursor = next_cursor
+    drained = not has_more
+    return {
+        **totals,
+        "reason_counts": reasons,
+        "cursor": None if drained else cursor,
+        "drained": drained,
+    }
