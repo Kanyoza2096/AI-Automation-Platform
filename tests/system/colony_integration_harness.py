@@ -558,26 +558,6 @@ class InMemoryDurableColonyStore:
         wave["updated_at"] = self._stamp()
         return {"status": status}
 
-    # --- receipt helpers -------------------------------------------------
-
-    def set_receipt_objective_hash(
-        self, *, wave_id: str, agent_id: str, objective: str
-    ) -> None:
-        """Bind a receipt to an objective using the hash the wrapper compares.
-
-        The durable store projects objective_sha256 from the wave-agent row;
-        this helper seeds that persisted receipt field for replay-fencing tests.
-        """
-        for row in self.waves[wave_id]["agents"]:
-            if row["agent_id"] == agent_id:
-                from services.director.orchestration.worker_loop import _sha256_json
-
-                row["objective_sha256"] = _sha256_json(
-                    str(objective or "").strip()[:4000]
-                )
-                return
-        raise KeyError(agent_id)
-
 
 class DeterministicColonyRuntime:
     """Runtime double: real snapshot shape, deterministic adapter output."""
@@ -732,8 +712,52 @@ class ColonyHarness:
         )
 
 
+def make_colony_agent(
+    task_id: str,
+    capability: str,
+    *,
+    engine: str = "engine-a",
+    status: str = "spawned",
+    tokens: int = 500,
+) -> dict[str, Any]:
+    """Build a worker-wave agent row shared by colony harness tests."""
+    return {
+        "status": status,
+        "task_id": task_id,
+        "engine_id": engine,
+        "capability": capability,
+        "estimated_tokens": tokens,
+    }
+
+
+def make_colony_harness(
+    agents: Mapping[str, Mapping[str, Any]],
+    *,
+    store: InMemoryDurableColonyStore | None = None,
+    mission_id: str = "mission-a",
+    workspace_id: str = "workspace-a",
+    task_status: Mapping[str, str] | None = None,
+    task_ids: Sequence[str] | None = None,
+    summaries: Mapping[str, str] | None = None,
+    outcomes: Mapping[str, str] | None = None,
+) -> ColonyHarness:
+    """Build a ``ColonyHarness`` with the shared test defaults."""
+    return ColonyHarness(
+        store=store,
+        mission_id=mission_id,
+        workspace_id=workspace_id,
+        agents=agents,
+        task_status=task_status,
+        task_ids=task_ids,
+        summaries=summaries,
+        outcomes=outcomes,
+    )
+
+
 __all__ = [
     "ColonyHarness",
     "DeterministicColonyRuntime",
     "InMemoryDurableColonyStore",
+    "make_colony_agent",
+    "make_colony_harness",
 ]
