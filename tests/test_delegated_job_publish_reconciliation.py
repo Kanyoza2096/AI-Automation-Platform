@@ -21,6 +21,12 @@ import pytest
 from core.publish_outbox import PublishOutbox
 from models.automation_job import JobStatus
 from services.job_service import (
+    DELEGATED_ACTIVE_OUTBOX,
+    DELEGATED_AMBIGUOUS_RECEIPTS,
+    DELEGATED_NO_PUBLISHED_RECEIPT,
+    DELEGATED_NOT_DELEGATED,
+    DELEGATED_RECEIPT_REJECTED,
+    DELEGATED_RECONCILED,
     JOB_IDENTITY_AMBIGUOUS,
     JOB_IDENTITY_NOT_FOUND,
     JOB_IDENTITY_RESOLVED,
@@ -37,6 +43,7 @@ SLOT_IDEMPOTENCY = "brand-a-2026-12-22-09-content"
 PUBLISH_IDEMPOTENCY = "director-mission-publish:mission-1"
 OUTBOX_ID = "obx_" + "a" * 24
 POST_ID = "fb_post_123"
+DELEGATION_CORRELATION = "corr-1"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -224,13 +231,47 @@ def _job_row(**overrides):
             "director_delegation": {
                 "status": "received",
                 "request_id": "request-1",
-                "correlation_id": "corr-1",
+                "correlation_id": DELEGATION_CORRELATION,
                 "idempotency_key": "scheduled-content:" + SLOT_IDEMPOTENCY,
             }
         },
     }
     row.update(overrides)
     return row
+
+
+def _handoff_payload(
+    *,
+    mission_id: str = "mission-1",
+    correlation_id: str = DELEGATION_CORRELATION,
+    workspace_id: str = WORKSPACE,
+    brand_id: str = BRAND,
+    idempotency_key: str | None = None,
+    extra=None,
+) -> dict:
+    """A realistic Director handoff payload as persisted on the outbox row.
+
+    The outbox publish key is the mission identity, deliberately distinct from
+    the job's ``scheduled-content:<slot>`` delegation key.
+    """
+    publish_key = idempotency_key or ("director-mission-publish:" + mission_id)
+    payload = {
+        "director_handoff": {
+            "mission_id": mission_id,
+            "trigger_source": "scheduled",
+            "action_parameters": {
+                "workspace_id": workspace_id,
+                "brand_id": brand_id,
+                "mission_id": mission_id,
+                "platform": "facebook",
+                "idempotency_key": publish_key,
+                "correlation_id": correlation_id,
+            },
+        }
+    }
+    if extra:
+        payload.update(extra)
+    return payload
 
 
 def _outbox_row(**overrides):
@@ -240,13 +281,13 @@ def _outbox_row(**overrides):
         "brand_id": BRAND,
         "platform": "facebook",
         "decision_id": "decision-1",
-        "correlation_id": "corr-1",
+        "correlation_id": DELEGATION_CORRELATION,
         "automation_job_id": JOB_PK,
         "idempotency_key": PUBLISH_IDEMPOTENCY,
         "status": "published",
         "platform_post_id": POST_ID,
         "attempts": 1,
-        "payload": {},
+        "payload": _handoff_payload(),
     }
     row.update(overrides)
     return row
@@ -628,23 +669,308 @@ def test_receipt_validation_is_pure_and_reusable():
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# Durable binding: the receipt must be this job's exact mission handoff
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _resolved_job(client, identifier=JOB_PK):
+    return asyncio.run(
+        _service(client).resolve_job_identity(identifier, workspace_id=WORKSPACE)
+    ).job
+
+
+def test_job_without_a_recorded_delegation_cannot_be_closed():
+    client = FakeSupabase(jobs=[_job_row(result={})], outbox=[_outbox_row()])
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt())
+
+    assert excinfo.value.reason == "job_delegation_missing"
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+def test_recorded_delegation_must_derive_from_the_job_slot_key():
+    client = FakeSupabase(
+        jobs=[_job_row(result={
+            "director_delegation": {
+                "status": "received",
+                "request_id": "request-1",
+                "correlation_id": DELEGATION_CORRELATION,
+                "idempotency_key": "scheduled-content:some-other-slot",
+            }
+        })],
+        outbox=[_outbox_row()],
+    )
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt())
+
+    assert excinfo.value.reason == "job_delegation_idempotency_mismatch"
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+def test_durable_row_without_director_handoff_evidence_is_rejected():
+    client = FakeSupabase(jobs=[_job_row()], outbox=[_outbox_row(payload={})])
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt())
+
+    assert excinfo.value.reason == "outbox_receipt_handoff_missing"
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+@pytest.mark.parametrize(
+    "payload,reason",
+    [
+        (_handoff_payload(workspace_id="ws-b"), "outbox_receipt_handoff_workspace_mismatch"),
+        (_handoff_payload(brand_id="brand-b"), "outbox_receipt_handoff_brand_mismatch"),
+    ],
+)
+def test_durable_handoff_tenant_must_match_the_job(payload, reason):
+    client = FakeSupabase(jobs=[_job_row()], outbox=[_outbox_row(payload=payload)])
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt())
+
+    assert excinfo.value.reason == reason
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+def test_durable_handoff_mission_must_match_its_action_parameters():
+    payload = _handoff_payload()
+    payload["director_handoff"]["action_parameters"]["mission_id"] = "mission-2"
+    client = FakeSupabase(jobs=[_job_row()], outbox=[_outbox_row(payload=payload)])
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt())
+
+    assert excinfo.value.reason == "outbox_receipt_mission_mismatch"
+
+
+def test_durable_handoff_key_must_match_the_outbox_key():
+    payload = _handoff_payload()
+    payload["director_handoff"]["action_parameters"]["idempotency_key"] = (
+        "director-mission-publish:mission-2"
+    )
+    client = FakeSupabase(jobs=[_job_row()], outbox=[_outbox_row(payload=payload)])
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt())
+
+    assert excinfo.value.reason == "outbox_receipt_handoff_key_mismatch"
+
+
+def test_job_slot_key_is_not_accepted_as_the_outbox_publish_key():
+    """The outbox key is the mission identity, not the job's slot key."""
+    slot_key = "scheduled-content:" + SLOT_IDEMPOTENCY
+    client = FakeSupabase(
+        jobs=[_job_row()],
+        outbox=[_outbox_row(
+            idempotency_key=slot_key,
+            payload=_handoff_payload(idempotency_key=slot_key),
+        )],
+    )
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt(idempotency_key=slot_key))
+
+    assert excinfo.value.reason == "outbox_receipt_mission_key_mismatch"
+
+
+def test_published_receipt_from_another_mission_for_the_same_job_is_rejected():
+    """A published row for a different mission of the same job must not close it."""
+    other_payload = _handoff_payload(mission_id="mission-2", correlation_id="corr-2")
+    client = FakeSupabase(
+        jobs=[_job_row()],
+        outbox=[_outbox_row(
+            idempotency_key="director-mission-publish:mission-2",
+            correlation_id="corr-2",
+            payload=other_payload,
+        )],
+    )
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt(
+            idempotency_key="director-mission-publish:mission-2",
+        ))
+
+    assert excinfo.value.reason == "outbox_receipt_correlation_mismatch"
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+def test_published_receipt_from_another_job_in_the_same_tenant_is_rejected():
+    """A fully valid-looking row for another job in the same workspace+brand fails."""
+    other_job_pk = "job_pk_0002"
+    other_job_public = "pub_20261222_bbbb2222"
+    other_slot = "brand-a-2026-12-22-10-content"
+    other_payload = _handoff_payload(
+        mission_id="mission-2", correlation_id="corr-2",
+    )
+    client = FakeSupabase(
+        jobs=[
+            _job_row(),
+            _job_row(
+                id=other_job_pk,
+                job_id=other_job_public,
+                idempotency_key=other_slot,
+                result={"director_delegation": {
+                    "status": "received",
+                    "request_id": "request-2",
+                    "correlation_id": "corr-2",
+                    "idempotency_key": "scheduled-content:" + other_slot,
+                }},
+            ),
+        ],
+        outbox=[_outbox_row(
+            automation_job_id=other_job_pk,
+            idempotency_key="director-mission-publish:mission-2",
+            correlation_id="corr-2",
+            payload=other_payload,
+        )],
+    )
+
+    with pytest.raises(PublishReceiptError) as excinfo:
+        _mark(client, receipt=_receipt(
+            automation_job_id=JOB_PK,
+            idempotency_key="director-mission-publish:mission-2",
+        ))
+
+    assert excinfo.value.reason == "outbox_receipt_job_identity_mismatch"
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Crash-window recovery: published outbox row, job still DELEGATED
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _recover(client, job=None):
+    service = _service(client)
+    job = job or _resolved_job(client)
+    return asyncio.run(service.reconcile_delegated_from_durable_outbox(job))
+
+
+def test_recovery_closes_a_delegated_job_from_its_single_published_row():
+    client = FakeSupabase(jobs=[_job_row()], outbox=[_outbox_row()])
+
+    result = _recover(client)
+
+    assert result.reason == DELEGATED_RECONCILED
+    assert result.job.status == JobStatus.PUBLISHED
+    stored = client.tables["automation_jobs"][0]
+    assert stored["status"] == "PUBLISHED"
+    assert stored["platform_post_id"] == POST_ID
+    # Recovery must never publish, claim, or replay: the outbox row is unchanged.
+    assert client.rpc_calls == []
+    assert client.tables["publish_outbox"][0]["status"] == "published"
+    assert client.tables["publish_outbox"][0]["platform_post_id"] == POST_ID
+
+
+def test_recovery_keeps_the_delegation_evidence_on_the_job():
+    client = FakeSupabase(jobs=[_job_row()], outbox=[_outbox_row()])
+
+    result = _recover(client)
+
+    assert result.reason == DELEGATED_RECONCILED
+    stored = client.tables["automation_jobs"][0]
+    assert stored["result"]["director_delegation"]["correlation_id"] == DELEGATION_CORRELATION
+
+
+def test_recovery_without_a_published_row_is_held():
+    client = FakeSupabase(jobs=[_job_row()], outbox=[_outbox_row(status="uncertain")])
+
+    result = _recover(client)
+
+    assert result.reason == DELEGATED_ACTIVE_OUTBOX
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+def test_recovery_with_no_outbox_rows_is_held():
+    client = FakeSupabase(jobs=[_job_row()], outbox=[])
+
+    result = _recover(client)
+
+    assert result.reason == DELEGATED_NO_PUBLISHED_RECEIPT
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+def test_recovery_with_multiple_published_rows_is_ambiguous():
+    client = FakeSupabase(
+        jobs=[_job_row()],
+        outbox=[
+            _outbox_row(),
+            _outbox_row(id="obx_" + "b" * 24, platform_post_id="fb_post_other"),
+        ],
+    )
+
+    result = _recover(client)
+
+    assert result.reason == DELEGATED_AMBIGUOUS_RECEIPTS
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+def test_recovery_rejects_a_published_row_from_another_mission():
+    other_payload = _handoff_payload(mission_id="mission-2", correlation_id="corr-2")
+    client = FakeSupabase(
+        jobs=[_job_row()],
+        outbox=[_outbox_row(
+            idempotency_key="director-mission-publish:mission-2",
+            correlation_id="corr-2",
+            payload=other_payload,
+        )],
+    )
+
+    result = _recover(client)
+
+    assert result.reason == DELEGATED_RECEIPT_REJECTED
+    assert result.detail == "outbox_receipt_correlation_mismatch"
+    assert client.tables["automation_jobs"][0]["status"] == "DELEGATED"
+
+
+def test_recovery_of_an_already_published_job_is_a_noop():
+    client = FakeSupabase(jobs=[_job_row(status="PUBLISHED")], outbox=[_outbox_row()])
+    job = _resolved_job(client)
+
+    result = asyncio.run(
+        _service(client).reconcile_delegated_from_durable_outbox(job)
+    )
+
+    assert result.reason == DELEGATED_NOT_DELEGATED
+    assert client.tables["automation_jobs"][0]["status"] == "PUBLISHED"
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # Outbox wiring: process_item resolves either identity and reconciles
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def _outbox_with_item(client, *, automation_job_id=JOB_PK, brand_id=BRAND):
+def _outbox_with_item(
+    client,
+    *,
+    automation_job_id=JOB_PK,
+    brand_id=BRAND,
+    monkeypatch=None,
+    handoff=None,
+):
+    if monkeypatch is not None:
+        # The deep DecisionGate re-validation of a real Director handoff is
+        # exercised elsewhere; here we isolate the DELEGATED reconciliation
+        # binding, so only the handoff identity payload is required.
+        monkeypatch.setattr(
+            PublishOutbox, "_validate_director_handoff", lambda self, item: None
+        )
     outbox = PublishOutbox(supabase_client=client)
     item = outbox.enqueue(
         workspace_id=WORKSPACE,
         decision_id="decision-1",
-        correlation_id="corr-1",
+        correlation_id=DELEGATION_CORRELATION,
         brand_id=brand_id,
         platform="facebook",
         caption="A scheduled devotional.",
         topic="devotional",
         idempotency_key=PUBLISH_IDEMPOTENCY,
         automation_job_id=automation_job_id,
-        payload={"page_id": "page-1"},
+        payload={**(handoff or _handoff_payload()), "page_id": "page-1"},
     )
     # Mirror a real claim: the durable row must be `processing` and leased by
     # this worker, otherwise every finalization RPC legitimately refuses it.
@@ -678,7 +1004,7 @@ def _published_result():
 
 def test_outbox_closes_a_delegated_job_identified_by_primary_key(monkeypatch):
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
-    outbox, item = _outbox_with_item(client)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch)
     _publish_returns(monkeypatch, _published_result())
 
     published = asyncio.run(outbox.process_item(item))
@@ -691,7 +1017,7 @@ def test_outbox_closes_a_delegated_job_identified_by_primary_key(monkeypatch):
 
 def test_outbox_closes_a_job_identified_by_public_job_id(monkeypatch):
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
-    outbox, item = _outbox_with_item(client, automation_job_id=JOB_PUBLIC_ID)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch, automation_job_id=JOB_PUBLIC_ID)
     _publish_returns(monkeypatch, _published_result())
 
     published = asyncio.run(outbox.process_item(item))
@@ -704,7 +1030,7 @@ def test_outbox_keeps_the_handoff_when_durable_finalization_is_lost(monkeypatch)
     """A lost worker lease must never reach the job as a PUBLISHED claim."""
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
     client.lease_lost = True
-    outbox, item = _outbox_with_item(client)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch)
     _publish_returns(monkeypatch, _published_result())
 
     published = asyncio.run(outbox.process_item(item))
@@ -716,7 +1042,7 @@ def test_outbox_keeps_the_handoff_when_durable_finalization_is_lost(monkeypatch)
 
 def test_outbox_keeps_the_handoff_when_the_item_brand_is_missing(monkeypatch):
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
-    outbox, item = _outbox_with_item(client, brand_id=None)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch, brand_id=None)
     _publish_returns(monkeypatch, _published_result())
 
     published = asyncio.run(outbox.process_item(item))
@@ -733,7 +1059,7 @@ def test_outbox_does_not_guess_between_ambiguous_identities(monkeypatch):
         ],
         outbox=[],
     )
-    outbox, item = _outbox_with_item(client, automation_job_id="job_shared")
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch, automation_job_id="job_shared")
     _publish_returns(monkeypatch, _published_result())
 
     published = asyncio.run(outbox.process_item(item))
@@ -746,7 +1072,7 @@ def test_outbox_does_not_guess_between_ambiguous_identities(monkeypatch):
 
 def test_outbox_failure_leaves_a_delegated_job_untouched(monkeypatch):
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
-    outbox, item = _outbox_with_item(client)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch)
     _publish_returns(monkeypatch, {"status": "error", "error": "provider rejected"})
 
     published = asyncio.run(outbox.process_item(item))
@@ -758,7 +1084,7 @@ def test_outbox_failure_leaves_a_delegated_job_untouched(monkeypatch):
 
 def test_outbox_still_fails_a_non_delegated_job(monkeypatch):
     client = FakeSupabase(jobs=[_job_row(status="RUNNING", attempt_count=3)], outbox=[])
-    outbox, item = _outbox_with_item(client)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch)
     _publish_returns(monkeypatch, {"status": "error", "error": "provider rejected"})
 
     published = asyncio.run(outbox.process_item(item))
@@ -805,7 +1131,7 @@ def test_reconciliation_observes_the_durably_finalized_outbox_row(monkeypatch):
     DELEGATED, so this ordering assertion is load-bearing.
     """
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
-    outbox, item = _outbox_with_item(client)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch)
     _publish_returns(monkeypatch, _published_result())
 
     assert asyncio.run(outbox.process_item(item)) is True
@@ -824,7 +1150,7 @@ def test_reconciliation_observes_the_durably_finalized_outbox_row(monkeypatch):
 def test_lost_lease_never_writes_the_outbox_row(monkeypatch):
     """A worker that lost the lease must not upsert its way to `published`."""
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
-    outbox, item = _outbox_with_item(client)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch)
     before = deepcopy(client.tables["publish_outbox"])
     client.lease_lost = True
     _publish_returns(monkeypatch, _published_result())
@@ -845,7 +1171,7 @@ def test_reconciliation_never_republishes(monkeypatch):
         return _published_result()
 
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
-    outbox, item = _outbox_with_item(client)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch)
     monkeypatch.setattr(
         "services.publish_orchestration.execute_governed_publish",
         _recording_publish,
@@ -862,7 +1188,7 @@ def test_reconciliation_never_republishes(monkeypatch):
 def test_crash_between_finalization_and_reconciliation_is_recoverable(monkeypatch):
     """Durable publish + still-DELEGATED job is recoverable, never republished."""
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
-    outbox, item = _outbox_with_item(client)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch)
     _publish_returns(monkeypatch, _published_result())
 
     async def _died_before_reconcile(self, item, result):
@@ -887,7 +1213,7 @@ def test_crash_between_finalization_and_reconciliation_is_recoverable(monkeypatc
 
 def test_uncertain_publish_keeps_the_delegated_handoff(monkeypatch):
     client = FakeSupabase(jobs=[_job_row()], outbox=[])
-    outbox, item = _outbox_with_item(client)
+    outbox, item = _outbox_with_item(client, monkeypatch=monkeypatch)
     _publish_returns(monkeypatch, {"status": "uncertain", "error": "provider timeout"})
 
     assert asyncio.run(outbox.process_item(item)) is False

@@ -38,10 +38,12 @@ on:
       - "services/failed_job_sweep.py"
       - "services/failed_job_sweep_scheduler.py"
       - "migrations/20261222090000_sweep_abandoned_pre_side_effect_stale_jobs.sql"
+      - "migrations/20261222120000_pk_aware_lifecycle_recovery_evidence.sql"
       - "tests/test_failed_job_sweep.py"
       - "tests/test_failed_job_sweep_scheduler.py"
       - "tests/test_failed_job_sweep_startup_wiring.py"
       - "tests/test_abandoned_pre_side_effect_stale_recovery_migration.py"
+      - "tests/test_pk_aware_lifecycle_recovery_evidence_migration.py"
       - "tests/test_abandoned_pre_side_effect_stale_postgres.py"
       - "tests/test_knowledge_repository_workspace_scope.py"
       - "tests/test_knowledge_repository_fail_closed.py"
@@ -108,6 +110,7 @@ jobs:
           tests/test_failed_job_sweep_scheduler.py
           tests/test_failed_job_sweep_startup_wiring.py
           tests/test_abandoned_pre_side_effect_stale_recovery_migration.py
+          tests/test_pk_aware_lifecycle_recovery_evidence_migration.py
           tests/test_knowledge_repository_workspace_scope.py
           tests/test_knowledge_repository_fail_closed.py
           tests/test_new_nature_bible_teaching_style.py

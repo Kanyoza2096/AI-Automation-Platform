@@ -97,6 +97,29 @@ class AutomationJobResolution:
         return self.job is not None
 
 
+# Outcomes of a per-job DELEGATED reconciliation attempt.
+DELEGATED_RECONCILED = "reconciled"
+DELEGATED_NOT_DELEGATED = "not_delegated"
+DELEGATED_NO_PUBLISHED_RECEIPT = "no_published_receipt"
+DELEGATED_AMBIGUOUS_RECEIPTS = "ambiguous_published_receipts"
+DELEGATED_ACTIVE_OUTBOX = "active_outbox_present"
+DELEGATED_MISSING_SCOPE = "missing_scope"
+DELEGATED_RECEIPT_REJECTED = "receipt_rejected"
+
+
+@dataclass(frozen=True)
+class DelegatedReconciliation:
+    """Result of reconciling one DELEGATED job from its durable outbox."""
+
+    job: Optional[AutomationJob] = None
+    reason: str = DELEGATED_NOT_DELEGATED
+    detail: str = ""
+
+    @property
+    def reconciled(self) -> bool:
+        return self.reason == DELEGATED_RECONCILED
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Publish receipt attestation (DELEGATED -> PUBLISHED)
 # ═══════════════════════════════════════════════════════════════════════════
@@ -129,6 +152,52 @@ def _receipt_text(receipt: Mapping[str, Any], key: str) -> str:
     return value.strip()
 
 
+# The scheduler records this exact delegation identity on the source job when
+# it hands a scheduled slot to Director. The outbox row's publish key is
+# deliberately different (``director-mission-publish:<mission>``), so the job's
+# slot key is never compared to the outbox key directly; it is compared to the
+# delegation record, which is what proves the mission belongs to this job.
+SCHEDULED_DELEGATION_KEY_PREFIX = "scheduled-content:"
+DIRECTOR_MISSION_PUBLISH_PREFIX = "director-mission-publish:"
+
+
+def _director_delegation(job: AutomationJob) -> Optional[Mapping[str, Any]]:
+    """Return the scheduler-recorded Director delegation on *job*, if any."""
+    result = getattr(job, "result", None)
+    if not isinstance(result, Mapping):
+        return None
+    delegation = result.get("director_delegation")
+    return delegation if isinstance(delegation, Mapping) else None
+
+
+def _validate_job_delegation(job: AutomationJob) -> Mapping[str, Any]:
+    """Prove the job's recorded delegation is internally bound to its slot key.
+
+    A DELEGATED job may only be closed by a publish that belongs to the mission
+    the scheduler actually handed off. That handoff is recorded on the job as
+    ``result.director_delegation`` and its idempotency key is the deterministic
+    ``scheduled-content:<job slot key>``. Anything else is not this job's
+    delegation and must fail closed rather than close the slot.
+    """
+    delegation = _director_delegation(job)
+    if delegation is None:
+        raise PublishReceiptError(
+            "job_delegation_missing", "DELEGATED job has no recorded Director delegation"
+        )
+    job_key = str(job.idempotency_key or "").strip()
+    delegation_key = str(delegation.get("idempotency_key") or "").strip()
+    if not job_key or delegation_key != SCHEDULED_DELEGATION_KEY_PREFIX + job_key:
+        raise PublishReceiptError(
+            "job_delegation_idempotency_mismatch",
+            "recorded delegation does not derive from this job's slot key",
+        )
+    if not str(delegation.get("correlation_id") or "").strip():
+        raise PublishReceiptError("job_delegation_correlation_missing")
+    if not str(delegation.get("request_id") or "").strip():
+        raise PublishReceiptError("job_delegation_request_missing")
+    return delegation
+
+
 def validate_publish_receipt(
     job: AutomationJob,
     receipt: Any,
@@ -138,7 +207,8 @@ def validate_publish_receipt(
     """Fail closed unless *receipt* binds one confirmed publish to *job*.
 
     The receipt identifies the durable publish_outbox row; it is not itself
-    evidence. `JobService._attest_durable_publish_receipt` re-reads that row.
+    evidence. `JobService._attest_durable_publish_receipt` re-reads that row and
+    proves the row is the handoff for this job's exact mission.
     """
     if not isinstance(receipt, Mapping):
         raise PublishReceiptError("receipt_missing", "DELEGATED job has no publish receipt")
@@ -169,6 +239,10 @@ def validate_publish_receipt(
     identities = {str(job.id or "").strip(), str(job.job_id or "").strip()} - {""}
     if not identities or _receipt_text(receipt, "automation_job_id") not in identities:
         raise PublishReceiptError("receipt_job_identity_mismatch")
+    # The receipt key is the outbox publish key, not the job slot key. Bind the
+    # job to a real, self-consistent Director delegation here; the durable
+    # mission/handoff binding is completed against the re-read outbox row.
+    _validate_job_delegation(job)
 
 
 class JobService:
@@ -1476,7 +1550,11 @@ class JobService:
         if social_account_id:
             job.social_account_id = str(social_account_id)
         if result is not None:
-            job.result = result
+            # Keep the recorded delegation: it is the evidence that ties this
+            # slot to the mission whose publish just closed it.
+            merged = dict(job.result) if isinstance(job.result, Mapping) else {}
+            merged.update(result)
+            job.result = merged
         return await self.transition(job, JobStatus.PUBLISHED)
 
     async def _attest_durable_publish_receipt(
@@ -1496,7 +1574,7 @@ class JobService:
                 client.table("publish_outbox")
                 .select(
                     "id,workspace_id,brand_id,status,platform_post_id,"
-                    "idempotency_key,automation_job_id,published_at"
+                    "idempotency_key,automation_job_id,published_at,payload"
                 )
                 .eq("id", outbox_id)
                 .eq("workspace_id", workspace_id)
@@ -1535,6 +1613,152 @@ class JobService:
         identities = {str(job.id or "").strip(), str(job.job_id or "").strip()} - {""}
         if str(row.get("automation_job_id") or "") not in identities:
             raise PublishReceiptError("outbox_receipt_job_identity_mismatch")
+        self._assert_receipt_bound_to_job_handoff(job, row)
+
+    @staticmethod
+    def _assert_receipt_bound_to_job_handoff(
+        job: AutomationJob, row: Mapping[str, Any]
+    ) -> None:
+        """Prove the durable outbox row is this job's mission handoff.
+
+        ``automation_job_id`` alone is not enough: a stale or foreign published
+        row can share the workspace and brand. The Director handoff payload
+        carries the mission identity, and its correlation id is derived from the
+        same scheduled request that the job recorded as its delegation. Only
+        that chain may close the slot.
+        """
+        delegation = _validate_job_delegation(job)
+        payload = row.get("payload")
+        handoff = payload.get("director_handoff") if isinstance(payload, Mapping) else None
+        if not isinstance(handoff, Mapping):
+            raise PublishReceiptError(
+                "outbox_receipt_handoff_missing",
+                "durable row carries no Director handoff evidence",
+            )
+        action_parameters = handoff.get("action_parameters")
+        if not isinstance(action_parameters, Mapping):
+            raise PublishReceiptError("outbox_receipt_handoff_invalid")
+        mission_id = str(handoff.get("mission_id") or "").strip()
+        if not mission_id:
+            raise PublishReceiptError("outbox_receipt_mission_missing")
+        if str(action_parameters.get("workspace_id") or "").strip() != str(
+            job.workspace_id or ""
+        ).strip():
+            raise PublishReceiptError("outbox_receipt_handoff_workspace_mismatch")
+        if str(action_parameters.get("brand_id") or "").strip() != str(
+            job.brand_id or ""
+        ).strip():
+            raise PublishReceiptError("outbox_receipt_handoff_brand_mismatch")
+        if str(action_parameters.get("mission_id") or "").strip() != mission_id:
+            raise PublishReceiptError("outbox_receipt_mission_mismatch")
+        outbox_key = str(row.get("idempotency_key") or "").strip()
+        if outbox_key != DIRECTOR_MISSION_PUBLISH_PREFIX + mission_id:
+            raise PublishReceiptError(
+                "outbox_receipt_mission_key_mismatch",
+                "durable key is not the mission publish identity",
+            )
+        if str(action_parameters.get("idempotency_key") or "").strip() != outbox_key:
+            raise PublishReceiptError("outbox_receipt_handoff_key_mismatch")
+        delegation_correlation = str(delegation.get("correlation_id") or "").strip()
+        if str(action_parameters.get("correlation_id") or "").strip() != delegation_correlation:
+            raise PublishReceiptError(
+                "outbox_receipt_correlation_mismatch",
+                "handoff does not belong to this job's delegation",
+            )
+
+    async def reconcile_delegated_from_durable_outbox(
+        self, job: AutomationJob
+    ) -> DelegatedReconciliation:
+        """Close one DELEGATED job from an already-published durable outbox row.
+
+        This is the crash-window recovery path: the provider published and the
+        outbox row is durably ``published``, but the job write never happened.
+        It is deliberately per-job and read-mostly: it never claims, publishes,
+        replays, or bulk-updates. A row is only used when it is the single
+        published outbox row for this exact job identity and it passes the same
+        mission/handoff binding as the live reconciler. Anything ambiguous or
+        unprovable is left untouched for an operator.
+        """
+        if job is None or job.status != JobStatus.DELEGATED:
+            return DelegatedReconciliation(job=job, reason=DELEGATED_NOT_DELEGATED)
+        workspace_id = str(job.workspace_id or "").strip()
+        brand_id = str(job.brand_id or "").strip()
+        identities = [
+            value for value in (str(job.id or "").strip(), str(job.job_id or "").strip())
+            if value
+        ]
+        if not workspace_id or not brand_id or not identities:
+            return DelegatedReconciliation(job=job, reason=DELEGATED_MISSING_SCOPE)
+
+        client = self._require_client()
+        loop = asyncio.get_running_loop()
+
+        def _read(identity: str):
+            return (
+                client.table("publish_outbox")
+                .select(
+                    "id,workspace_id,brand_id,status,platform_post_id,"
+                    "idempotency_key,automation_job_id,published_at,payload"
+                )
+                .eq("automation_job_id", identity)
+                .eq("workspace_id", workspace_id)
+                .eq("brand_id", brand_id)
+                .limit(5)
+                .execute()
+            )
+
+        rows: dict[str, dict[str, Any]] = {}
+        for identity in identities:
+            try:
+                response = await loop.run_in_executor(None, lambda value=identity: _read(value))
+            except Exception as exc:
+                raise PublishReceiptError(
+                    "outbox_receipt_unreadable", type(exc).__name__
+                ) from exc
+            for row in getattr(response, "data", None) or []:
+                if isinstance(row, Mapping):
+                    rows[str(row.get("id") or "")] = dict(row)
+
+        if not rows:
+            return DelegatedReconciliation(job=job, reason=DELEGATED_NO_PUBLISHED_RECEIPT)
+
+        active = [
+            row for row in rows.values()
+            if str(row.get("status") or "").strip() in {"pending", "processing", "uncertain"}
+        ]
+        if active:
+            return DelegatedReconciliation(job=job, reason=DELEGATED_ACTIVE_OUTBOX)
+
+        published = {
+            row_id: row for row_id, row in rows.items()
+            if str(row.get("status") or "").strip() == "published"
+            and str(row.get("platform_post_id") or "").strip()
+        }
+        if not published:
+            return DelegatedReconciliation(job=job, reason=DELEGATED_NO_PUBLISHED_RECEIPT)
+        if len(published) > 1:
+            return DelegatedReconciliation(job=job, reason=DELEGATED_AMBIGUOUS_RECEIPTS)
+
+        row = next(iter(published.values()))
+        post_id = str(row.get("platform_post_id") or "").strip()
+        receipt = {
+            "outbox_id": str(row.get("id") or ""),
+            "status": str(row.get("status") or ""),
+            "platform_post_id": post_id,
+            "workspace_id": str(row.get("workspace_id") or ""),
+            "brand_id": str(row.get("brand_id") or ""),
+            "idempotency_key": str(row.get("idempotency_key") or ""),
+            "automation_job_id": str(row.get("automation_job_id") or ""),
+        }
+        try:
+            reconciled = await self.mark_published(
+                job, post_id=post_id, outbox_receipt=receipt,
+            )
+        except PublishReceiptError as exc:
+            return DelegatedReconciliation(
+                job=job, reason=DELEGATED_RECEIPT_REJECTED, detail=exc.reason,
+            )
+        return DelegatedReconciliation(job=reconciled, reason=DELEGATED_RECONCILED)
 
     async def mark_failed(self, job: AutomationJob, *, error: str, error_code: Optional[str] = None, retryable: bool = False) -> AutomationJob:
         if job.status in TERMINAL_STATES and job.status != JobStatus.FAILED:
