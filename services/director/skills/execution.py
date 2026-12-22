@@ -320,11 +320,24 @@ class SkillExecutor:
             return _StepOutcome(self._failed(step, "skill_version_not_found", attempts=0), {})
         if manifest.capability != step.capability:
             return _StepOutcome(self._failed(step, "skill_plan_manifest_mismatch", attempts=0), {})
+        # A plan can outlive the catalogue it was built from. Re-check the
+        # registry at execution time so a version disabled or downgraded after
+        # planning is never invoked.
+        if manifest.lifecycle != "ACTIVE":
+            return _StepOutcome(
+                self._failed(step, f"skill_not_active:{manifest.lifecycle}", attempts=0), {}
+            )
+        if not manifest.trusted:
+            return _StepOutcome(
+                self._failed(step, f"skill_trust_level_not_allowed:{manifest.trust_level}", attempts=0), {}
+            )
         if step.adapter_kind == ADAPTER_GOVERNED_HANDOFF or manifest.requires_governed_handoff:
             return _StepOutcome(
                 self._handoff(step, "governed_handoff_required"),
                 {},
             )
+        if not manifest.executable:
+            return _StepOutcome(self._failed(step, "skill_not_executable", attempts=0), {})
 
         dependency_ids = [item for item in step.depends_on if item in results]
         dependency_results = [results[item] for item in dependency_ids]

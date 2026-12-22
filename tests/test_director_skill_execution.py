@@ -244,6 +244,52 @@ async def test_workspace_isolation_prevents_execution():
 
 
 @pytest.mark.asyncio
+async def test_skill_disabled_after_planning_is_not_invoked():
+    manifest = tenant_manifest(skill_id="tenant.skill.stale", capability="tenant.stale", engine_id="fake_engine")
+    adapter = FakeAdapter("fake_engine", "tenant.stale")
+    service = _service(adapter)
+    _activate(service, manifest)
+    plan = service.plan(
+        mission_id="mission-stale",
+        workspace_id="ws-a",
+        requirements=(SkillRequirement(capability="tenant.stale", task_id="t1"),),
+    )
+    service.transition_skill(
+        manifest.skill_id,
+        manifest.version,
+        "DISABLED",
+        workspace_id="ws-a",
+        actor_id="op-a",
+        reason="operator disabled after planning",
+    )
+    record = await service.execute(plan, actor_id="op-a", idempotency_key="k1", correlation_id="c1")
+    assert record.status == "failed"
+    assert record.step_results[0].reason_codes == ("skill_not_active:DISABLED",)
+    assert adapter.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_unreadable_adapter_catalogue_blocks_native_planning():
+    class BrokenCatalogue(FakeAdapterRegistry):
+        def describe(self):
+            raise RuntimeError("catalogue_unavailable")
+
+    manifest = tenant_manifest(skill_id="tenant.skill.catalogue", capability="tenant.catalogue", engine_id="fake_engine")
+    service = SkillService(
+        adapter_registry=BrokenCatalogue([FakeAdapter("fake_engine", "tenant.catalogue")])
+    )
+    _activate(service, manifest)
+    plan = service.plan(
+        mission_id="mission-catalogue",
+        workspace_id="ws-a",
+        requirements=(SkillRequirement(capability="tenant.catalogue", task_id="t1"),),
+    )
+    assert plan.status in ("BLOCKED", "UNSUPPORTED")
+    assert plan.steps == ()
+    assert any(gap.kind == "skill_binding_unavailable" for gap in plan.gaps)
+
+
+@pytest.mark.asyncio
 async def test_blocked_plan_cannot_execute():
     service = _service()
     plan = service.plan(

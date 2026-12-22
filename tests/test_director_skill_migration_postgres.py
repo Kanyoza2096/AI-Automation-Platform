@@ -266,3 +266,50 @@ def test_skill_migration_rpcs_immutability_idempotency_and_scope():
         ).fetchone()[0]
         assert service_execute is True
         assert anon_execute is False
+
+        # Direct table access is denied to every API role; only the RPCs write.
+        for table in (
+            "director_skill_versions",
+            "director_skill_audit_events",
+            "director_skill_plans",
+            "director_skill_executions",
+            "director_skill_outcomes",
+        ):
+            assert conn.execute(
+                "SELECT relrowsecurity FROM pg_class WHERE oid = %s::regclass", (f"public.{table}",)
+            ).fetchone()[0] is True
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert conn.execute(
+                    "SELECT has_table_privilege('service_role', %s, %s)",
+                    (f"public.{table}", privilege),
+                ).fetchone()[0] is False, (table, privilege)
+
+        # A tenant-trust version cannot be written as a global row, and a missing
+        # workspace key never silently becomes a global skill.
+        tenant_global = _payload(
+            skill_id="tenant.skill.global",
+            version="1.0.0",
+            workspace_id=None,
+            lifecycle="VALIDATED",
+            fingerprint="sha256:" + "5" * 64,
+        )
+        # _payload marks a global row builtin; force the contradictory combination
+        # the guard exists to reject: tenant trust with no workspace.
+        tenant_global["trust_level"] = "tenant_verified"
+        with pytest.raises(Exception) as exc:
+            conn.execute(
+                "SELECT public.record_director_skill_version(%s::jsonb, %s)",
+                (json.dumps(tenant_global), "op-a"),
+            )
+        assert "skill_workspace_required" in str(exc.value)
+
+        missing_workspace = {
+            key: value for key, value in tenant_global.items() if key != "workspace_id"
+        }
+        missing_workspace["skill_id"] = "tenant.skill.no_ws"
+        with pytest.raises(Exception) as exc:
+            conn.execute(
+                "SELECT public.record_director_skill_version(%s::jsonb, %s)",
+                (json.dumps(missing_workspace), "op-a"),
+            )
+        assert "skill_workspace_id_required" in str(exc.value)

@@ -192,6 +192,59 @@ Tests: `tests/test_director_skill_wave_advisory.py` (unit + live
 `run_coordinated_wave` proving the downstream adapter receives the evidence and
 the advisory block is recorded and inadmissible).
 
+## 4.3 Exact activation conditions
+
+Both flags are environment variables read at call time, default **off**. Neither
+is enabled by this change, and no Render/production setting was touched.
+
+| Flag | Default | What it turns on | What it does **not** do |
+| --- | --- | --- | --- |
+| `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` | off | Planning the live worker wave through the skill catalogue, in-plan dependency ordering, upstream evidence passing, advisory outcome recording | Does not create agents, engines or skills; does not publish; does not change the Action Kernel |
+| `KDO_DIRECTOR_SKILL_DURABLE_ENABLED` | off | Mirroring registry/plan/execution/outcome records into migration 242 via service-role RPCs | Does not make the durable row authoritative; in-memory state stays authoritative |
+
+Accepted truthy values are `1`, `true`, `yes`, `on` (case-insensitive).
+
+**Wave integration** turns on for a wave only when **all** of these hold:
+
+1. `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` is truthy;
+2. a `SkillService` is constructible (it is cached on `app.state`);
+3. `runtime.adapters` is present and `AdapterRegistry.describe()` succeeds;
+4. every selected agent has a `task_id`, a `capability` and an `engine_id`;
+5. every capability resolves to an ACTIVE, trusted, version-compatible,
+   **native** skill bound to exactly that agent's engine;
+6. the plan status is `READY` or `PARTIAL` and its critical path fits the wave
+   budget.
+
+If 1–3 fail, the route silently keeps the existing worker path (logged as
+`director_skill_wave_service_unavailable` / `director_skill_wave_planning_failed`).
+If 4–6 fail, the route returns `status: "skill_gap_hold"`, `accepted: false`,
+`requires_operator_attention: true` and performs **no** claim and **no** adapter
+call. A hold is never retried automatically.
+
+**Durable persistence** turns on only when
+`KDO_DIRECTOR_SKILL_DURABLE_ENABLED` is truthy **and** the Director store is the
+canonical durable store (it exposes `durable is True` and a Supabase client). If
+either is missing, the service reports `durable: false`. Migration 242 is not
+required to boot; it is required only for `durable: true`.
+
+**API surface** (catalog, describe, plan, status, evidence, gaps, outcomes,
+signals) is mounted regardless of both flags, because it is read-only and
+workspace-scoped. `POST .../skills/execute` requires authenticated write access
+**and** a human operator, and can only run advisory/read-only skills; it is not
+part of the autonomous publish path.
+
+### Rollout order
+
+1. Apply migration 242 in a controlled environment (not production here) and run
+   `tests/test_director_skill_migration_postgres.py` with
+   `DIRECTOR_SKILL_TEST_DSN`.
+2. Enable `KDO_DIRECTOR_SKILL_DURABLE_ENABLED` in a staging environment and
+   confirm `durable: true` on the catalog route.
+3. Confirm every capability a workspace's waves need resolves to an ACTIVE
+   native skill; a missing one is a hold, not a fallback.
+4. Enable `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` last, per environment.
+   Watch for `skill_gap_hold` and `director_skill_wave_planning_failed`.
+
 ## 5. Persistence and migration
 
 `migrations/242_director_skill_ecosystem.sql` adds, additively:
@@ -204,6 +257,18 @@ the advisory block is recorded and inadmissible).
 
 All writes go through `SECURITY DEFINER` RPCs with workspace/mission scope checks.
 No existing object is altered. Rollback statements are in the migration header.
+
+Table isolation matches migrations 234/240: RLS is enabled on all five tables and
+`ALL` is revoked from `PUBLIC`, `anon`, `authenticated` **and** `service_role`, so
+the only path to the data is the audited RPC surface. `service_role` keeps
+`EXECUTE` on the RPCs and no table privilege; a direct insert could otherwise
+write a version or plan with no audit event and flip `lifecycle` outside the
+transition RPC. `record_director_skill_version` also rejects a payload without a
+`workspace_id` key and rejects a non-`builtin` version with an empty workspace, so
+a tenant-trust skill can never become a global row visible to every workspace.
+SECURITY DEFINER functions pin `search_path = public` and the mission-scope
+helper resolves `public.director_missions` explicitly (and fails closed when it is
+absent).
 
 The in-memory registry is the default. When a durable store is attached, the
 same operations persist. The API reports `durable: true/false` so an in-memory
@@ -341,3 +406,34 @@ same suites, with a PostgreSQL 16 service for the migration job.
 - **News was not restarted or expanded.** No news entry point was touched.
 - **No brand, schedule, job, credential, Render or KCPG Gateway change.** The
   migration was not applied to production.
+
+### 10.1 Residual risks (post-merge security audit)
+
+Accepted, documented, not fixed here:
+
+- **Audit events are not scope-checked by the RPC.**
+  `append_director_skill_audit_event` trusts the `workspace_id`/`skill_id` in its
+  payload. Only `service_role` can call it and the app always writes its own
+  event, but a compromised backend could forge an audit row for another
+  workspace. Closing it needs an event-to-object lookup the current schema does
+  not support.
+- **The DB does not enforce the lifecycle graph.** `transition_director_skill_version`
+  is a compare-and-set on `lifecycle` plus the immutability trigger; the
+  `DRAFT→VALIDATED→ACTIVE` map lives in Python (`LIFECYCLE_TRANSITIONS`). A
+  direct `service_role` call could jump states (now blocked by the table revoke
+  above, which is why that revoke matters).
+- **Object ids are globally unique, not workspace-unique.** `plan_id`,
+  `execution_id` and `outcome_id` are primary keys, so two workspaces cannot hold
+  the same id. Ids are content hashes, so a collision is not a leak: the second
+  insert fails closed with a unique violation.
+- **Durable mirroring is best-effort.** A persistence failure is logged, never
+  raised into the wave, and the in-memory journal stays authoritative. A restart
+  can therefore lose advisory lineage that never reached the store.
+- **A skill disabled between planning and execution** is now rejected at
+  execution time (`skill_not_active:*`, `skill_trust_level_not_allowed:*`,
+  `skill_not_executable`) instead of being invoked.
+- **A wave whose planning infrastructure fails** (not a capability gap) falls
+  back to the existing worker path with only a warning log; there is no metric or
+  alert for `director_skill_wave_planning_failed` yet.
+- **No Director-side alerting** on `skill_gap_hold`; it is visible on the wave
+  receipt and in logs only.

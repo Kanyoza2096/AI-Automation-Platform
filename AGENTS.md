@@ -426,8 +426,8 @@ process. Do not invoke the RPC or mutate job rows by hand.
 ## Dynamic skill ecosystem phase 2: live worker-wave integration (2026-12-22)
 
 Branch `feat/director-dynamic-skill-ecosystem` (PR #900, base `staging` @
-`ebd577c`). Additive, no migrations applied, no Render/credential/schedule
-changes.
+`ebd577c`). Additive; adds migration `242_director_skill_ecosystem.sql`
+(**not applied to production**); no Render/credential/schedule changes.
 
 - `services/director/skills/wave_integration.py` joins `SkillPlan` to the live
   wave. It resolves each persisted agent's `task_id`/`engine_id`/`capability`
@@ -457,3 +457,29 @@ changes.
   `worker_loop.py` / `colony.py`.
 - Remaining gap: the plan is per-wave; there is no durable replay of a plan
   against a changed catalogue, and no automatic retry of a gap hold.
+
+### Merge-conflict resolution + security audit (2026-12-22)
+
+- `origin/staging` merged into the branch (`b9afa916`). The only conflict was
+  this file, both sides appending at the end. Resolution keeps the newer staging
+  sections (abandoned pre-side-effect STALE recovery, recovery-sweep deployment
+  note) verbatim and in place, then the PR section. Nothing from staging was
+  removed.
+- Migration 242 was hardened to match the 234/240 pattern: RLS enabled on all
+  five tables and `ALL` revoked from `PUBLIC`, `anon`, `authenticated` **and**
+  `service_role`. Before this, Supabase default privileges left `service_role`
+  with full DML, so a backend bug could write a version/plan with no audit event
+  and flip `lifecycle` outside the transition RPC. Verified against a real
+  PostgreSQL 17 with Supabase-style `ALTER DEFAULT PRIVILEGES` installed.
+- `record_director_skill_version` now rejects a payload with no `workspace_id`
+  key and a non-`builtin` version with an empty workspace, so a tenant skill can
+  never become a global row visible to every workspace.
+- `SkillExecutor._execute_step` re-checks `ACTIVE` + trusted + `executable` at
+  execution time, so a skill disabled after planning is not invoked.
+- `SkillService.available_engines` fails closed on an unreadable
+  `AdapterRegistry.describe()` (in-process engines only -> gap) instead of
+  returning `None` (no engine constraint).
+- Tests: 97 skill tests pass (incl. the real-PostgreSQL migration test on PG 17)
+  plus the 5 related Director regression modules.
+- Residual risks are listed in `docs/DIRECTOR_DYNAMIC_SKILL_ECOSYSTEM.md`
+  section 10.1.

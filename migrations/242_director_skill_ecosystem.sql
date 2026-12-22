@@ -3,7 +3,9 @@
 -- This migration adds durable skill versions, audit events, plans, executions
 -- and outcomes. It does not alter any existing object and it does not grant
 -- execution or publishing authority. Every write goes through a SECURITY
--- DEFINER RPC with workspace/mission scope checks.
+-- DEFINER RPC with workspace/mission scope checks. RLS is enabled and direct
+-- table access is revoked from PUBLIC, anon, authenticated and service_role, so
+-- the audited RPCs are the only path (same isolation as migrations 234/240).
 --
 -- Rollback (only before skill history is relied upon):
 --   DROP FUNCTION IF EXISTS public.list_director_skill_outcomes(TEXT,INTEGER);
@@ -115,6 +117,19 @@ CREATE TABLE IF NOT EXISTS public.director_skill_outcomes (
 CREATE INDEX IF NOT EXISTS director_skill_outcomes_workspace_capability
     ON public.director_skill_outcomes (workspace_id, capability, created_at DESC);
 
+-- Direct table access is denied to every API role, including service_role, so
+-- the audited RPCs above are the only write path. RLS is defence in depth: the
+-- owner still bypasses it, and only SECURITY DEFINER functions run as the owner.
+-- Without this, Supabase default privileges leave service_role with full DML on
+-- these tables, which would allow writing a version or plan without an audit
+-- event and flipping lifecycle outside the transition RPC. Matches migrations
+-- 234 and 240.
+ALTER TABLE public.director_skill_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.director_skill_audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.director_skill_plans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.director_skill_executions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.director_skill_outcomes ENABLE ROW LEVEL SECURITY;
+
 -- A published version is immutable. Only the lifecycle field may change, and
 -- only through the transition RPC. Content and fingerprint changes are rejected.
 CREATE OR REPLACE FUNCTION public.director_skill_version_immutable()
@@ -200,6 +215,15 @@ BEGIN
     END IF;
     IF v_lifecycle IS NULL OR v_lifecycle NOT IN ('DRAFT', 'VALIDATED', 'ACTIVE', 'DEPRECATED', 'DISABLED') THEN
         RAISE EXCEPTION 'skill_lifecycle_invalid';
+    END IF;
+    -- A missing workspace key must never silently become a global skill, and a
+    -- tenant-trust version must never be global: a global row is visible to every
+    -- workspace, so either case would leak a tenant skill across tenants.
+    IF NOT (p_payload ? 'workspace_id') THEN
+        RAISE EXCEPTION 'skill_workspace_id_required';
+    END IF;
+    IF COALESCE(p_payload->>'trust_level', '') <> 'builtin' AND v_workspace = '' THEN
+        RAISE EXCEPTION 'skill_workspace_required';
     END IF;
     IF length(v_workspace) > 128 THEN
         RAISE EXCEPTION 'skill_workspace_invalid';
@@ -659,6 +683,15 @@ BEGIN
         EXECUTE 'REVOKE ALL ON TABLE public.director_skill_plans FROM authenticated';
         EXECUTE 'REVOKE ALL ON TABLE public.director_skill_executions FROM authenticated';
         EXECUTE 'REVOKE ALL ON TABLE public.director_skill_outcomes FROM authenticated';
+    END IF;
+    -- service_role keeps EXECUTE on the RPCs below and no table privilege, so a
+    -- caller cannot bypass the audit trail or the lifecycle transition RPC.
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        EXECUTE 'REVOKE ALL ON TABLE public.director_skill_versions FROM service_role';
+        EXECUTE 'REVOKE ALL ON TABLE public.director_skill_audit_events FROM service_role';
+        EXECUTE 'REVOKE ALL ON TABLE public.director_skill_plans FROM service_role';
+        EXECUTE 'REVOKE ALL ON TABLE public.director_skill_executions FROM service_role';
+        EXECUTE 'REVOKE ALL ON TABLE public.director_skill_outcomes FROM service_role';
     END IF;
     FOR v_sig IN
         SELECT p.oid::regprocedure::text

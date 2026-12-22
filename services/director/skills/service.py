@@ -116,13 +116,17 @@ class SkillService:
             runtime_version=self.runtime_version,
         )
 
-    def available_engines(self) -> frozenset[str] | None:
+    def available_engines(self) -> frozenset[str]:
+        """Engines this service can prove are registered. Never returns None."""
         engines: set[str] = set(in_process_engine_ids())
         if self.adapter_registry is not None and callable(getattr(self.adapter_registry, "describe", None)):
             try:
                 engines.update(str(item.get("engine_id")) for item in self.adapter_registry.describe())
             except Exception:
-                return None
+                # An unreadable catalogue cannot prove a native binding exists.
+                # Return the in-process engines only so the planner reports a gap
+                # instead of assuming every engine is available.
+                return frozenset(engines)
         if self.adapter_registry is None:
             # Without an adapter registry the planner cannot prove a native
             # binding is available. Keep the in-process engines only.
