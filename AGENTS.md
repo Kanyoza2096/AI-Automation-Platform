@@ -289,3 +289,48 @@ single decision path, blackboard wiring into the worker runtime.
 - This AGENTS.md is untracked and uncommitted; it is NOT part of PR #818.
 - Running pytest in this repo mutates tracked `*.pyc` files; restore with
   `git checkout -- '*.pyc'` before committing.
+
+## PR #859 correctness pass (2026-12-21)
+
+Branch `fix/phase4-content-routing-correctness` from PR #859 head `94520d79`
+(base `staging` @ `4446635`). Four verified operational defects fixed, additive
+only; workspace isolation, fail-closed legacy publishing, Director authority and
+reversibility preserved.
+
+1. Manual intake idempotency regression. Both manual entry points minted a fresh
+   `uuid4()` request nonce per call and ignored `Idempotency-Key`, so a client
+   retry became a second mission. Added `derive_manual_request_nonce()` (uuid5
+   over `workspace|key`) in `scheduled_mission_requests.py`; `bot_control.force_post`
+   and `workflows.workflow_trigger` now read the `Idempotency-Key` header (or body
+   `idempotency_key`) and pass it through. Same key -> same `request_id`/
+   `request_fingerprint` -> inbox `ON CONFLICT` dedupes. Same key + different
+   payload surfaces as a 503 conflict (fail closed).
+2. Eligibility lookup failure acknowledged a job. `_dispatch_admitted_mission`
+   caught a brand-lookup exception, logged, then fell through to
+   `brand_not_found` -> returned `True` (ack), stranding the already-admitted
+   mission. Now a lookup exception returns `False` (retryable, lease
+   re-delivers). Genuine missing/inactive brand stays a safe hold (`True`).
+3. Fence after RUNNING. `_trigger_workflow` claims the automation job `RUNNING`
+   then hits the unconditional legacy-publish fence and returned `False` without
+   a terminal transition -> job stuck RUNNING/leased. The fence now parks a
+   claimed RUNNING job via `hold_for_reconciliation` (`LEGACY_PUBLISH_FENCED`,
+   STALE), a non-FAILED hold that the FAILED sweeper will not requeue.
+4. Kill-switch malformed values. `director_content_routing_enabled()` treated
+   unknown values as enabled. Now `invalid` fails closed (content held) and is
+   surfaced via `director_content_routing_flag_status()` + an error log.
+
+CI: added `.github/workflows/director-content-routing-tests.yml` (runs the 12
+central routing test files + 4 new regression files). Repaired
+`post-scheduler-director-hold-tests.yml`, which referenced two nonexistent test
+files and always skipped; it now runs the real safe-hold files and still picks
+up the dependent-PR files if present. New tests: `test_manual_content_intake_idempotency.py`,
+`test_processor_eligibility_lookup_retry.py`, `test_scheduler_fence_job_state.py`,
+`test_content_routing_kill_switch.py` (32 tests). 171 affected tests pass; the 20
+failures in a wider sweep are identical on unmodified #859 head (stale
+`trend_publish_bridge` / source-string assertions), i.e. pre-existing.
+
+Known remaining blocker (not in scope): if the Director event bus publish fails
+*after* a durable manual receipt, the request stays durable but no event is
+produced and no sweeper re-dispatches it; the caller gets a safe 503. Needs a
+re-dispatch sweeper or transactional outbox.
+
