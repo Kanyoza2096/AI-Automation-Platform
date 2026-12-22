@@ -639,6 +639,97 @@ class PublishOutbox:
                 raise
             raise RuntimeError("Director outbox DecisionGate verification failed") from exc
 
+    def _job_service(self):
+        from services.job_service import JobService
+        return JobService(supabase_client=self._db)
+
+    @staticmethod
+    def _job_receipt(item: OutboxItem) -> Dict[str, Any]:
+        """Describe the durable receipt for this item's publication.
+
+        This is an identifier for the publish_outbox row, not evidence:
+        ``JobService`` re-reads the row and refuses the transition when the
+        durable record does not agree.
+        """
+        return {
+            "outbox_id": item.id,
+            "status": item.status,
+            "platform_post_id": item.platform_post_id,
+            "workspace_id": item.workspace_id,
+            "brand_id": item.brand_id,
+            "idempotency_key": item.idempotency_key,
+            "automation_job_id": item.automation_job_id,
+        }
+
+    async def _resolve_automation_job(self, js, item: OutboxItem):
+        """Resolve the item's job by either durable identity inside its tenant."""
+        if not item.automation_job_id:
+            return None
+        resolution = await js.resolve_job_identity(
+            item.automation_job_id,
+            workspace_id=item.workspace_id,
+            brand_id=item.brand_id,
+        )
+        if resolution.job is None:
+            logger.error(
+                "Outbox job identity unresolved item=%s job_ref=%s reason=%s",
+                item.id, item.automation_job_id, resolution.reason,
+            )
+        return resolution.job
+
+    async def _reconcile_published_job(self, item: OutboxItem, result: Any) -> None:
+        """Close the item's job as PUBLISHED from the durable publish receipt."""
+        try:
+            js = self._job_service()
+            job = await self._resolve_automation_job(js, item)
+            if job is None:
+                return
+            await js.mark_published(
+                job,
+                post_id=item.platform_post_id,
+                result=result,
+                outbox_receipt=self._job_receipt(item),
+            )
+        except Exception as exc:
+            logger.error(
+                "Outbox job publish reconciliation failed item=%s job=%s: %s",
+                item.id, item.automation_job_id, exc,
+            )
+
+    async def _reconcile_failed_job(
+        self,
+        item: OutboxItem,
+        *,
+        error: str,
+        error_code: str,
+        retryable: bool,
+        log_label: str,
+    ) -> None:
+        """Record a non-publication outcome on the item's job.
+
+        A DELEGATED job is left untouched on purpose: it has no transition to
+        RETRY_PENDING, and nothing here may infer that the delegated slot is
+        terminal without an explicit reconciliation decision.
+        """
+        try:
+            from models.automation_job import JobStatus
+
+            js = self._job_service()
+            job = await self._resolve_automation_job(js, item)
+            if job is None:
+                return
+            if job.status == JobStatus.DELEGATED:
+                logger.warning(
+                    "Outbox: delegated job %s left DELEGATED after %s item=%s error_code=%s",
+                    job.job_id, log_label, item.id, error_code,
+                )
+                return
+            await js.mark_failed(
+                job, error=error, error_code=error_code, retryable=retryable,
+            )
+        except Exception as exc:
+            logger.error("Outbox job %s reconciliation failed: %s", log_label, exc)
+
     async def process_item(self, item: OutboxItem) -> bool:
         """Execute one claimed outbox item and reconcile its AutomationJob."""
         from services.publish_orchestration import execute_governed_publish
@@ -647,12 +738,20 @@ class PublishOutbox:
             if not item.automation_job_id:
                 return
             try:
-                from services.job_service import JobService
                 from models.automation_job import JobStatus
-                js = JobService(supabase_client=self._db)
-                job = await js.find_by_id(item.automation_job_id)
-                if job:
-                    await js.transition(job, status)
+                js = self._job_service()
+                job = await self._resolve_automation_job(js, item)
+                if job is None:
+                    return
+                if status == JobStatus.PUBLISHING and job.status == JobStatus.DELEGATED:
+                    # A delegated slot has no DELEGATED -> PUBLISHING edge and
+                    # must stay DELEGATED until a confirmed publish receipt.
+                    logger.info(
+                        "Outbox: delegated job %s stays DELEGATED while its publish runs item=%s",
+                        job.job_id, item.id,
+                    )
+                    return
+                await js.transition(job, status)
             except Exception as exc:
                 logger.error("Outbox job transition failed job=%s status=%s: %s", item.automation_job_id, status, exc)
 
@@ -724,14 +823,7 @@ class PublishOutbox:
                 item.locked_by = None
                 self._save(item)
                 if item.automation_job_id:
-                    try:
-                        from services.job_service import JobService
-                        js = JobService(supabase_client=self._db)
-                        job = await js.find_by_id(item.automation_job_id)
-                        if job:
-                            await js.mark_published(job, post_id=item.platform_post_id, result=result)
-                    except Exception as exc:
-                        logger.error("Outbox job publish reconciliation failed: %s", exc)
+                    await self._reconcile_published_job(item, result)
                 return True
 
             if receipt["status"] == "ok" and not receipt["platform_post_id"]:
@@ -769,19 +861,13 @@ class PublishOutbox:
                 item.locked_by = None
                 self._save(item)
                 if item.automation_job_id:
-                    try:
-                        from services.job_service import JobService
-                        js = JobService(supabase_client=self._db)
-                        job = await js.find_by_id(item.automation_job_id)
-                        if job:
-                            await js.mark_failed(
-                                job,
-                                error=item.last_error or "publish uncertain",
-                                error_code="PUBLISH_UNCERTAIN",
-                                retryable=False,
-                            )
-                    except Exception as exc:
-                        logger.error("Outbox job uncertain reconciliation failed: %s", exc)
+                    await self._reconcile_failed_job(
+                        item,
+                        error=item.last_error or "publish uncertain",
+                        error_code="PUBLISH_UNCERTAIN",
+                        retryable=False,
+                        log_label="uncertain",
+                    )
                 return False
 
             # Explicit failure
@@ -798,19 +884,13 @@ class PublishOutbox:
             item.locked_by = None
             self._save(item)
             if item.automation_job_id:
-                try:
-                    from services.job_service import JobService
-                    js = JobService(supabase_client=self._db)
-                    job = await js.find_by_id(item.automation_job_id)
-                    if job:
-                        await js.mark_failed(
-                            job,
-                            error=item.last_error or "publish failed",
-                            error_code="PUBLISH_FAILED",
-                            retryable=item.status != "dead",
-                        )
-                except Exception as exc:
-                    logger.error("Outbox job failure reconciliation failed: %s", exc)
+                await self._reconcile_failed_job(
+                    item,
+                    error=item.last_error or "publish failed",
+                    error_code="PUBLISH_FAILED",
+                    retryable=item.status != "dead",
+                    log_label="failure",
+                )
             return False
 
         except Exception as exc:

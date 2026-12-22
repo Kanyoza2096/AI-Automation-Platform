@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
-from typing import Any, Optional, List
+from typing import Any, List, Mapping, Optional
 
 from models.automation_job import (
     AutomationJob,
@@ -68,6 +69,106 @@ class _RecoveryEvidenceError(RuntimeError):
         super().__init__(f"{surface} lookup failed: {type(cause).__name__}")
         self.surface = surface
         self.cause = cause
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Job identity resolution
+# ═══════════════════════════════════════════════════════════════════════════
+
+JOB_IDENTITY_RESOLVED = "resolved"
+JOB_IDENTITY_NOT_FOUND = "not_found"
+JOB_IDENTITY_AMBIGUOUS = "ambiguous_identity"
+
+# A durable publish handoff records `automation_jobs.id`; workflow callers
+# record `automation_jobs.job_id`. Both name the same job.
+JOB_IDENTITY_COLUMNS: tuple[str, ...] = ("id", "job_id")
+
+
+@dataclass(frozen=True)
+class AutomationJobResolution:
+    """One tenant-scoped automation job resolved by either durable identity."""
+
+    job: Optional[AutomationJob] = None
+    reason: str = JOB_IDENTITY_NOT_FOUND
+    matched_columns: tuple[str, ...] = ()
+
+    @property
+    def resolved(self) -> bool:
+        return self.job is not None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Publish receipt attestation (DELEGATED -> PUBLISHED)
+# ═══════════════════════════════════════════════════════════════════════════
+
+# The exact shape of a durable publish_outbox receipt at the reconciliation
+# boundary. A caller cannot widen or narrow it.
+PUBLISH_RECEIPT_FIELDS: frozenset[str] = frozenset({
+    "outbox_id",
+    "status",
+    "platform_post_id",
+    "workspace_id",
+    "brand_id",
+    "idempotency_key",
+    "automation_job_id",
+})
+
+
+class PublishReceiptError(ValueError):
+    """A durable publish receipt did not attest the requested transition."""
+
+    def __init__(self, reason: str, detail: str = "") -> None:
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+
+
+def _receipt_text(receipt: Mapping[str, Any], key: str) -> str:
+    value = receipt.get(key)
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
+def validate_publish_receipt(
+    job: AutomationJob,
+    receipt: Any,
+    *,
+    post_id: str,
+) -> None:
+    """Fail closed unless *receipt* binds one confirmed publish to *job*.
+
+    The receipt identifies the durable publish_outbox row; it is not itself
+    evidence. `JobService._attest_durable_publish_receipt` re-reads that row.
+    """
+    if not isinstance(receipt, Mapping):
+        raise PublishReceiptError("receipt_missing", "DELEGATED job has no publish receipt")
+    if set(receipt) != PUBLISH_RECEIPT_FIELDS:
+        raise PublishReceiptError(
+            "receipt_shape_invalid",
+            f"expected {sorted(PUBLISH_RECEIPT_FIELDS)} got {sorted(receipt)}",
+        )
+    if _receipt_text(receipt, "status") != "published":
+        raise PublishReceiptError("receipt_not_published", "receipt status is not published")
+    receipt_post_id = _receipt_text(receipt, "platform_post_id")
+    if not receipt_post_id:
+        raise PublishReceiptError("receipt_post_id_missing", "receipt carries no provider post ID")
+    if receipt_post_id != post_id:
+        raise PublishReceiptError("receipt_post_id_mismatch", "receipt post ID differs from the transition")
+    if not _receipt_text(receipt, "outbox_id"):
+        raise PublishReceiptError("receipt_outbox_id_missing")
+    workspace_id = str(job.workspace_id or "").strip()
+    if not workspace_id or _receipt_text(receipt, "workspace_id") != workspace_id:
+        raise PublishReceiptError("receipt_workspace_mismatch")
+    brand_id = str(job.brand_id or "").strip()
+    if not brand_id or _receipt_text(receipt, "brand_id") != brand_id:
+        raise PublishReceiptError("receipt_brand_mismatch")
+    if not _receipt_text(receipt, "idempotency_key"):
+        raise PublishReceiptError("receipt_idempotency_missing")
+    if not str(job.idempotency_key or "").strip():
+        raise PublishReceiptError("job_idempotency_missing")
+    identities = {str(job.id or "").strip(), str(job.job_id or "").strip()} - {""}
+    if not identities or _receipt_text(receipt, "automation_job_id") not in identities:
+        raise PublishReceiptError("receipt_job_identity_mismatch")
 
 
 class JobService:
@@ -341,6 +442,79 @@ class JobService:
             return AutomationJob(**result.data[0]) if result.data else None
         except Exception as e:
             raise DatabaseQueryError(message=f"Failed to find job: {job_id}", cause=e)
+
+    async def resolve_job_identity(
+        self,
+        identifier: str,
+        *,
+        workspace_id: str,
+        brand_id: str | None = None,
+    ) -> AutomationJobResolution:
+        """Resolve one job by its primary key **or** its public ``job_id``.
+
+        Durable publish handoffs record ``automation_jobs.id`` while workflow
+        callers record ``automation_jobs.job_id``; both identify the same job.
+        Resolution is always scoped to one workspace (and optionally one brand),
+        and two different rows answering to the same identifier is reported as
+        ambiguous rather than guessed: reconciliation must hold, not pick.
+        """
+        reference = str(identifier or "").strip()
+        workspace = str(workspace_id or "").strip()
+        brand = str(brand_id or "").strip()
+        if not reference:
+            raise ValueError("identifier is required")
+        if len(reference) > 128:
+            raise ValueError("identifier exceeds 128 characters")
+        if not workspace:
+            raise ValueError("workspace_id is required")
+
+        client = self._require_client()
+        loop = asyncio.get_running_loop()
+
+        def _read(column: str):
+            query = (
+                client.table(self._table)
+                .select("*")
+                .eq(column, reference)
+                .eq("workspace_id", workspace)
+            )
+            if brand:
+                query = query.eq("brand_id", brand)
+            return query.limit(2).execute()
+
+        rows: dict[str, dict[str, Any]] = {}
+        matched: set[str] = set()
+        for column in JOB_IDENTITY_COLUMNS:
+            try:
+                result = await loop.run_in_executor(None, lambda c=column: _read(c))
+            except Exception as exc:
+                raise DatabaseQueryError(
+                    message=f"Failed to resolve job identity: {reference}", cause=exc,
+                )
+            for row in getattr(result, "data", None) or []:
+                if not isinstance(row, Mapping):
+                    continue
+                row = dict(row)
+                if str(row.get("workspace_id") or "") != workspace:
+                    continue
+                if brand and str(row.get("brand_id") or "") != brand:
+                    continue
+                rows[str(row.get("id") or "")] = row
+                matched.add(column)
+
+        if not rows:
+            return AutomationJobResolution(reason=JOB_IDENTITY_NOT_FOUND)
+        if len(rows) > 1:
+            logger.error(
+                "Ambiguous automation job identity ws=%s brand=%s reference=%s candidates=%s",
+                workspace, brand or "-", reference, sorted(rows),
+            )
+            return AutomationJobResolution(reason=JOB_IDENTITY_AMBIGUOUS)
+        return AutomationJobResolution(
+            job=AutomationJob(**next(iter(rows.values()))),
+            reason=JOB_IDENTITY_RESOLVED,
+            matched_columns=tuple(sorted(matched)),
+        )
 
     async def find_archived_by_job_id(
         self, job_id: str, *, brand_id: str, workspace_id: str
@@ -1014,12 +1188,17 @@ class JobService:
                 )
                 return bool(getattr(query_result, "data", None))
 
+            # Outbox rows may carry either durable job identity (the primary
+            # key or the public job_id), so a handoff bound to the other one
+            # must still block recovery.
+            row_id = str(row.get("id") or "").strip()
             if await outbox_exists("automation_job_id", job_id):
+                return None
+            if row_id and row_id != job_id and await outbox_exists("automation_job_id", row_id):
                 return None
             if await outbox_exists("idempotency_key", idempotency_key):
                 return None
 
-            row_id = str(row.get("id") or "").strip()
             updated_at = row.get("updated_at")
             if not row_id or not updated_at:
                 return None
@@ -1220,6 +1399,7 @@ class JobService:
         post_id: Optional[str] = None,
         social_account_id: Optional[str] = None,
         result: Optional[dict] = None,
+        outbox_receipt: Optional[Mapping[str, Any]] = None,
     ) -> AutomationJob:
         """Persist PUBLISHED together with its confirmed provider receipt."""
         post_id = str(post_id or "").strip()
@@ -1230,6 +1410,14 @@ class JobService:
         current = job
         if current.status == JobStatus.QUEUED:
             current = await self.transition(current, JobStatus.RUNNING)
+        if current.status == JobStatus.DELEGATED:
+            return await self._mark_delegated_published(
+                current,
+                post_id=post_id,
+                social_account_id=social_account_id,
+                result=result,
+                outbox_receipt=outbox_receipt,
+            )
         if current.status in {JobStatus.RUNNING, JobStatus.GENERATING, JobStatus.VALIDATING, JobStatus.RENDERING, JobStatus.READY}:
             current = await self.transition(current, JobStatus.PUBLISHING)
         if current.status == JobStatus.PUBLISHING:
@@ -1261,6 +1449,92 @@ class JobService:
                 current, expected_status=JobStatus.PUBLISHED
             ) if changed else current
         raise ValueError(f"Cannot mark job {job.job_id} published from {current.status.value}")
+
+    async def _mark_delegated_published(
+        self,
+        job: AutomationJob,
+        *,
+        post_id: str,
+        social_account_id: Optional[str],
+        result: Optional[dict],
+        outbox_receipt: Optional[Mapping[str, Any]],
+    ) -> AutomationJob:
+        """Reconcile a DELEGATED job to PUBLISHED from a durable publish receipt.
+
+        DELEGATED means the scheduler handed the slot to Director; only a
+        confirmed external publication may close it. The receipt must return a
+        real provider post ID, bind this workspace/brand/job identity, and
+        re-read as ``published`` from the durable publish_outbox row. Mission
+        admission or task completion alone is never evidence of publication,
+        and nothing here publishes.
+        """
+        validate_publish_receipt(job, outbox_receipt, post_id=post_id)
+        await self._attest_durable_publish_receipt(
+            job, outbox_receipt, post_id=post_id,
+        )
+        job.platform_post_id = post_id
+        if social_account_id:
+            job.social_account_id = str(social_account_id)
+        if result is not None:
+            job.result = result
+        return await self.transition(job, JobStatus.PUBLISHED)
+
+    async def _attest_durable_publish_receipt(
+        self,
+        job: AutomationJob,
+        receipt: Mapping[str, Any],
+        *,
+        post_id: str,
+    ) -> None:
+        """Re-read the receipt's publish_outbox row; the dict is not authority."""
+        client = self._require_client()
+        outbox_id = _receipt_text(receipt, "outbox_id")
+        workspace_id = str(job.workspace_id or "").strip()
+
+        def _read():
+            return (
+                client.table("publish_outbox")
+                .select(
+                    "id,workspace_id,brand_id,status,platform_post_id,"
+                    "idempotency_key,automation_job_id,published_at"
+                )
+                .eq("id", outbox_id)
+                .eq("workspace_id", workspace_id)
+                .limit(2)
+                .execute()
+            )
+
+        try:
+            response = await asyncio.get_running_loop().run_in_executor(None, _read)
+        except Exception as exc:
+            raise PublishReceiptError(
+                "outbox_receipt_unreadable", f"{type(exc).__name__}"
+            ) from exc
+        rows = [
+            dict(row) for row in (getattr(response, "data", None) or [])
+            if isinstance(row, Mapping)
+        ]
+        if not rows:
+            raise PublishReceiptError("outbox_receipt_missing")
+        if len(rows) > 1:
+            raise PublishReceiptError("outbox_receipt_ambiguous")
+        row = rows[0]
+        if str(row.get("workspace_id") or "") != workspace_id:
+            raise PublishReceiptError("outbox_receipt_workspace_mismatch")
+        if str(row.get("status") or "").strip() != "published":
+            raise PublishReceiptError("outbox_receipt_not_published")
+        durable_post_id = str(row.get("platform_post_id") or "").strip()
+        if not durable_post_id:
+            raise PublishReceiptError("outbox_receipt_post_id_missing")
+        if durable_post_id != post_id:
+            raise PublishReceiptError("outbox_receipt_post_id_mismatch")
+        if str(row.get("brand_id") or "") != str(job.brand_id or ""):
+            raise PublishReceiptError("outbox_receipt_brand_mismatch")
+        if str(row.get("idempotency_key") or "") != _receipt_text(receipt, "idempotency_key"):
+            raise PublishReceiptError("outbox_receipt_idempotency_mismatch")
+        identities = {str(job.id or "").strip(), str(job.job_id or "").strip()} - {""}
+        if str(row.get("automation_job_id") or "") not in identities:
+            raise PublishReceiptError("outbox_receipt_job_identity_mismatch")
 
     async def mark_failed(self, job: AutomationJob, *, error: str, error_code: Optional[str] = None, retryable: bool = False) -> AutomationJob:
         if job.status in TERMINAL_STATES and job.status != JobStatus.FAILED:

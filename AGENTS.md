@@ -338,3 +338,41 @@ Branch `feat/director-bounded-swarm-colony` (from `staging`). Contract:
   `tests/director/test_worker_wave_task_binding_contract.py` (13 incl. 2 guard contracts).
 - CI: colony tests added to `director-swarm-focused-tests.yml` (`swarm-focused` and
   `worker-wave-postgres-concurrency`).
+
+## DELEGATED job reconciliation defect (2026-12-22, branch `fix/delegated-job-publish-reconciliation`)
+
+Confirmed defect found while tracing PR #898: a scheduled slot handed to
+Director could publish successfully and still never close.
+
+- Identity split: the scheduler's durable handoff records
+  `automation_job_id = automation_jobs.id` (the primary key, required by
+  `evaluate_source_job_delegation` and `get_source_automation_job`), while
+  workflow publishers (`workflows/post_workflow.py`) record
+  `automation_jobs.job_id`. `JobService.find_by_id()` filters the `job_id`
+  column, so the outbox could never resolve the Director handoff and the job
+  stayed DELEGATED after a real publish.
+- `mark_published()` had no DELEGATED branch at all, so even a resolved
+  DELEGATED job raised instead of reconciling.
+- Fix: `JobService.resolve_job_identity()` resolves either identity, scoped to
+  one workspace (and optionally brand); two rows answering to one identifier
+  report `ambiguous_identity` and nothing is touched.
+  `mark_published(..., outbox_receipt=...)` closes DELEGATED -> PUBLISHED only
+  after `validate_publish_receipt` binds workspace/brand/idempotency/job
+  identity and `_attest_durable_publish_receipt` re-reads the durable
+  `publish_outbox` row (published + non-null post id). Nothing in that path
+  publishes; it only records an external fact.
+- `process_item` now leaves a DELEGATED job in DELEGATED while its publish runs
+  (there is no DELEGATED -> PUBLISHING edge) and leaves it DELEGATED on failure
+  paths too. Publish rejection for a delegated slot is deliberately an operator
+  reconciliation, not an automatic terminal state.
+- Also hardened `recover_safe_pre_publish_stale_job`: the outbox evidence guard
+  now checks both job identities, not only `job_id`.
+- No migration, no prod writes, no backfill. Existing orphaned DELEGATED rows
+  are not repaired automatically; the Director projection already reports them
+  as `mission_tasks_completed_job_still_delegated`.
+- Tests: `tests/test_delegated_job_publish_reconciliation.py` (41) plus a PK
+  case in `tests/test_job_service_safe_stale_recovery.py`.
+- Known related gap (not fixed, needs a migration): the SQL sweep/recovery RPCs
+  in `20261215170000_autonomous_job_lifecycle_health_recovery.sql` compare
+  `publish_outbox.automation_job_id = automation_jobs.job_id`, so they also miss
+  PK-bound handoff rows. DELEGATED rows are excluded from those sweeps today.
