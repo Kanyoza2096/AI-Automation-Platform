@@ -20,6 +20,10 @@ from ..evidence_verification import (
     VerificationRecord,
     verification_allows_completion,
 )
+from .publication_receipt_journal import (
+    PublicationReceiptTransitionError,
+    guard_publication_receipt_transition,
+)
 from .publication_receipts import (
     PUBLICATION_RECEIPT_EVENT,
     merge_publication_receipts,
@@ -1671,6 +1675,12 @@ class MissionStateMachine:
             existing_receipts = state.get("publication_receipts")
             if not isinstance(existing_receipts, list):
                 existing_receipts = []
+            # Never let a stale admission overwrite a settled outcome: a
+            # queued re-record after published would erase real evidence.
+            try:
+                guard_publication_receipt_transition(existing_receipts, receipt)
+            except PublicationReceiptTransitionError as exc:
+                raise MissionTransitionRejected(str(exc)) from exc
             state["publication_receipts"] = merge_publication_receipts(
                 existing_receipts, receipt
             )
