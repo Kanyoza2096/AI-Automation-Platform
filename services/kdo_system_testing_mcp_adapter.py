@@ -563,14 +563,13 @@ class KdoSystemTestingMcpAdapter:
         }
 
     def _check_deployment_guards(self) -> None:
-        if self.actor_registry_error and not (
-            self.actor_registry_error == "mcp_actor_registry_not_configured"
-            and self.gateway_workspaces
-            and not self.gateway_workspace_error
-        ):
+        if self.actor_registry_error and self.actor_registry_error != "mcp_actor_registry_not_configured":
             raise McpError(-32001, self.actor_registry_error)
-        if self.gateway_workspace_error and not self.actor_roles:
-            raise McpError(-32001, self.gateway_workspace_error)
+        if not self.actor_roles and not self.gateway_workspaces:
+            error = self.gateway_workspace_error
+            if error and error != "mcp_gateway_workspace_bindings_not_configured":
+                raise McpError(-32001, error)
+            raise McpError(-32001, self.actor_registry_error or error or "mcp_actor_registry_not_configured")
         if not self.replay_posture.get("multi_instance_safe", False):
             raise McpError(-32001, "mcp_in_process_replay_state_not_multi_instance_safe")
 
