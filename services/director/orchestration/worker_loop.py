@@ -9,6 +9,8 @@ import asyncio
 import hashlib
 import json
 import math
+import os
+import time
 from typing import Any, Mapping, Sequence
 
 from .runtime import MissionOrchestrationRuntime, MissionTaskNotReady
@@ -19,6 +21,18 @@ from .workspace_authorization import WorkspaceAuthorizationDenied
 
 MAX_AGENTS_PER_RUN = 4
 MAX_RUN_SECONDS = 120.0
+
+SKILL_WAVE_INTEGRATION_FLAG = "KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED"
+
+
+def _skill_wave_integration_required() -> bool:
+    return str(os.getenv(SKILL_WAVE_INTEGRATION_FLAG, "")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
 
 # Process-local guard: durable agent status/version transitions remain the cross-process
 # protection. This guard additionally prevents overlapping wave requests in one worker.
@@ -47,6 +61,7 @@ async def run_spawned_wave(
     correlation_id: str,
     timeout_seconds: float = MAX_RUN_SECONDS,
     director_id: str = "director",
+    skill_wave_plan: Any | None = None,
 ) -> dict[str, Any]:
     """Run a deterministic, bounded set of persisted spawned agents.
 
@@ -60,6 +75,11 @@ async def run_spawned_wave(
     must be passed separately in ``dispatch_inputs_by_agent``. It is delivered
     to the adapter but excluded from the fingerprint, so a replay after the
     board changes still matches the original request.
+
+    ``skill_wave_plan`` is an optional plan projected onto these exact agents.
+    When supplied, it is validated before any durable admission and the wave
+    executes in the plan's dependency groups. It never adds an agent, engine or
+    authority; a plan that does not match the selected agents is rejected.
     """
     if not workspace_id or not mission_id:
         raise MissionTransitionRejected("workspace_mission_identity_required")
@@ -97,6 +117,7 @@ async def run_spawned_wave(
             dispatch_inputs_by_agent=dispatch_inputs_by_agent,
             idempotency_prefix=idempotency_prefix, correlation_id=correlation_id,
             timeout=timeout, director_id=director_id,
+            skill_wave_plan=skill_wave_plan,
         )
 
 
@@ -164,13 +185,118 @@ def _agent_route_budget(runtime: Any, engine_id: str) -> tuple[float, float] | N
     return required, adapter_budget
 
 
+def _skill_wave_groups(
+    skill_wave_plan: Any | None, selected: Sequence[str]
+) -> tuple[tuple[str, ...], ...] | None:
+    """Validate that a skill plan covers exactly the selected agents.
+
+    The plan is advisory composition, never an agent source. A step with no
+    spawned agent, or an agent with no step, is rejected before admission.
+    """
+    if skill_wave_plan is None:
+        if _skill_wave_integration_required():
+            # The rollout flag is enabled but the executor was reached without a
+            # bound plan. That would silently skip the execution guard, so fail
+            # closed instead of running the legacy unguarded path.
+            raise MissionTransitionRejected("worker_wave_skill_plan_required")
+        return None
+    if getattr(skill_wave_plan, "execution_guard", None) is None:
+        # A plan that is not bound to an execution guard would only decorate the
+        # wave with metadata and skip typed validation. Fail closed instead.
+        raise MissionTransitionRejected("worker_wave_skill_guard_required")
+    groups = getattr(skill_wave_plan, "groups", None)
+    if not groups:
+        raise MissionTransitionRejected("worker_wave_skill_plan_groups_required")
+    flattened = [str(agent_id) for group in groups for agent_id in group]
+    if sorted(flattened) != sorted(str(agent_id) for agent_id in selected):
+        raise MissionTransitionRejected("worker_wave_skill_plan_agent_coverage_invalid")
+    if len(flattened) != len(set(flattened)):
+        raise MissionTransitionRejected("worker_wave_skill_plan_duplicate_agent")
+    return tuple(tuple(str(agent_id) for agent_id in group) for group in groups)
+
+
+def _skill_dependency_block_reason(
+    step: Any | None,
+    step_by_agent: Mapping[str, Any],
+    results_by_agent: Mapping[str, Mapping[str, Any]],
+) -> str:
+    if step is None:
+        return ""
+    agent_by_step = {item.step_id: agent_id for agent_id, item in step_by_agent.items()}
+    for dependency_step_id in getattr(step, "depends_on", ()) or ():
+        dependency_agent = agent_by_step.get(dependency_step_id)
+        if dependency_agent is None:
+            return f"skill_dependency_agent_missing:{dependency_step_id}"
+        dependency_result = results_by_agent.get(dependency_agent)
+        if dependency_result is None:
+            return f"skill_dependency_not_run:{dependency_step_id}"
+        if str(dependency_result.get("status") or "") != "completed":
+            return f"skill_dependency_not_completed:{dependency_step_id}"
+    return ""
+
+
+async def _run_skill_groups(
+    groups: Sequence[Sequence[str]],
+    execute: Any,
+    *,
+    step_by_agent: Mapping[str, Any],
+    timeout: float,
+) -> list[dict[str, Any]]:
+    """Run dependency groups in order inside one durable wave budget."""
+    deadline = time.monotonic() + float(timeout)
+    results_by_agent: dict[str, dict[str, Any]] = {}
+    ordered: list[dict[str, Any]] = []
+    for group in groups:
+        runnable: list[tuple[str, float]] = []
+        for agent_id in group:
+            block_reason = _skill_dependency_block_reason(
+                step_by_agent.get(agent_id), step_by_agent, results_by_agent
+            )
+            if block_reason:
+                result = await execute(agent_id, skip_reason=block_reason)
+                results_by_agent[agent_id] = result
+                ordered.append(result)
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                result = await execute(agent_id, skip_reason="wave_deadline_exhausted")
+                results_by_agent[agent_id] = result
+                ordered.append(result)
+                continue
+            runnable.append((agent_id, min(float(timeout), remaining)))
+        if not runnable:
+            continue
+        group_results = await asyncio.gather(
+            *(
+                execute(agent_id, execution_timeout=execution_timeout)
+                for agent_id, execution_timeout in runnable
+            )
+        )
+        for item in group_results:
+            results_by_agent[str(item.get("agent_id") or "")] = item
+            ordered.append(item)
+    return ordered
+
+
 async def _run_wave_locked(
     runtime: MissionOrchestrationRuntime, *, mission_id: str, workspace_id: str,
     selected: list[str], objectives: Mapping[str, str],
     inputs_by_agent: Mapping[str, Mapping[str, Any]] | None,
     dispatch_inputs_by_agent: Mapping[str, Mapping[str, Any]] | None,
     idempotency_prefix: str, correlation_id: str, timeout: float, director_id: str,
+    skill_wave_plan: Any | None = None,
 ) -> dict[str, Any]:
+    skill_groups = _skill_wave_groups(skill_wave_plan, selected)
+    skill_step_by_agent = (
+        dict(getattr(skill_wave_plan, "step_by_agent", {}) or {})
+        if skill_wave_plan is not None
+        else {}
+    )
+    skill_guard = (
+        getattr(skill_wave_plan, "execution_guard", None)
+        if skill_wave_plan is not None
+        else None
+    )
     snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
     agents = snapshot.state_snapshot.get("agents") or {}
     normalized_objectives: dict[str, str] = {}
@@ -307,11 +433,31 @@ async def _run_wave_locked(
             "authority": "advisory_only",
             "external_actions_permitted": False,
             "task_approval_or_verification_performed": False,
+            "skill_plan": (
+                dict(persisted_summary.get("skill_plan"))
+                if isinstance(persisted_summary.get("skill_plan"), Mapping)
+                else None
+            ),
         }
 
     semaphore = asyncio.Semaphore(MAX_AGENTS_PER_RUN)
 
-    async def execute(agent_id: str) -> dict[str, Any]:
+    async def execute(
+        agent_id: str,
+        *,
+        execution_timeout: float | None = None,
+        skip_reason: str | None = None,
+    ) -> dict[str, Any]:
+        step = skill_step_by_agent.get(agent_id)
+        skill_meta = (
+            {
+                "skill_step_id": step.step_id,
+                "skill_id": step.skill_id,
+                "skill_version": step.skill_version,
+            }
+            if step is not None
+            else {}
+        )
         async with semaphore:
             claim = await runtime.store.claim_worker_wave_agent(
                 workspace_id=workspace_id, mission_id=mission_id,
@@ -322,19 +468,37 @@ async def _run_wave_locked(
                     "agent_id": agent_id,
                     "status": "not_started",
                     "reason": "durable_agent_claim_not_acquired",
+                    **skill_meta,
                 }
-            try:
-                contribution = await runtime.execute_agent(
-                    mission_id=mission_id,
-                    workspace_id=workspace_id,
-                    agent_id=agent_id,
-                    objective=normalized_objectives[agent_id],
-                    inputs=dispatch_inputs[agent_id],
-                    idempotency_prefix=f"wave:{wave_id}:{hashlib.sha256(agent_id.encode('utf-8')).hexdigest()[:32]}",
-                    correlation_id=correlation_id,
-                    timeout_seconds=timeout,
-                    director_id=director_id,
+            if skip_reason:
+                await runtime.store.finish_worker_wave_agent(
+                    workspace_id=workspace_id, mission_id=mission_id,
+                    wave_id=wave_id, agent_id=agent_id, status="failed",
+                    result_summary={"status": "not_started", "reason": skip_reason, **skill_meta},
+                    stop_reason=skip_reason,
                 )
+                return {
+                    "agent_id": agent_id,
+                    "status": "failed",
+                    "reason": skip_reason,
+                    **skill_meta,
+                }
+            effective_timeout = timeout if execution_timeout is None else execution_timeout
+            try:
+                execute_kwargs: dict[str, Any] = {
+                    "mission_id": mission_id,
+                    "workspace_id": workspace_id,
+                    "agent_id": agent_id,
+                    "objective": normalized_objectives[agent_id],
+                    "inputs": dispatch_inputs[agent_id],
+                    "idempotency_prefix": f"wave:{wave_id}:{hashlib.sha256(agent_id.encode('utf-8')).hexdigest()[:32]}",
+                    "correlation_id": correlation_id,
+                    "timeout_seconds": effective_timeout,
+                    "director_id": director_id,
+                }
+                if skill_guard is not None:
+                    execute_kwargs["skill_guard"] = skill_guard
+                contribution = await runtime.execute_agent(**execute_kwargs)
             except asyncio.TimeoutError:
                 await runtime.store.finish_worker_wave_agent(
                     workspace_id=workspace_id, mission_id=mission_id,
@@ -342,7 +506,7 @@ async def _run_wave_locked(
                     result_summary={"status": "timeout"},
                     stop_reason="adapter_timeout_outcome_requires_reconciliation",
                 )
-                return {"agent_id": agent_id, "status": "timeout", "reason": "worker_run_timeout"}
+                return {"agent_id": agent_id, "status": "timeout", "reason": "worker_run_timeout", **skill_meta}
             except WorkspaceAuthorizationDenied as exc:
                 # The claim exists, but policy denied execution before any
                 # agent event or adapter invocation. This is a known non-success.
@@ -352,16 +516,17 @@ async def _run_wave_locked(
                     result_summary={"error_type": type(exc).__name__, "reason": exc.reason},
                     stop_reason=f"workspace_authorization_denied:{exc.reason}",
                 )
-                return {"agent_id": agent_id, "status": "failed", "reason": exc.reason}
+                return {"agent_id": agent_id, "status": "failed", "reason": exc.reason, **skill_meta}
             except MissionTransitionRejected as exc:
                 # A deterministic runtime/policy rejection is a known non-success.
+                reason = str(exc)[:200] or type(exc).__name__
                 await runtime.store.finish_worker_wave_agent(
                     workspace_id=workspace_id, mission_id=mission_id,
                     wave_id=wave_id, agent_id=agent_id, status="failed",
-                    result_summary={"error_type": type(exc).__name__},
-                    stop_reason=f"advisory_agent_rejected:{type(exc).__name__}",
+                    result_summary={"error_type": type(exc).__name__, "reason": reason},
+                    stop_reason=f"advisory_agent_rejected:{reason}",
                 )
-                return {"agent_id": agent_id, "status": "failed", "reason": type(exc).__name__}
+                return {"agent_id": agent_id, "status": "failed", "reason": reason, **skill_meta}
             except Exception as exc:
                 # Once a durable claim exists, an adapter/runtime exception may
                 # occur after provider dispatch. Preserve uncertainty; never
@@ -372,22 +537,40 @@ async def _run_wave_locked(
                     result_summary={"error_type": type(exc).__name__},
                     stop_reason=f"advisory_adapter_outcome_unknown:{type(exc).__name__}",
                 )
-                return {"agent_id": agent_id, "status": "outcome_unknown", "reason": type(exc).__name__}
+                return {"agent_id": agent_id, "status": "outcome_unknown", "reason": type(exc).__name__, **skill_meta}
 
+            skill_execution = None
+            source_metadata = getattr(contribution, "source_metadata", None)
+            if isinstance(source_metadata, Mapping):
+                raw_skill_execution = source_metadata.get("skill_execution")
+                if isinstance(raw_skill_execution, Mapping):
+                    skill_execution = dict(raw_skill_execution)
             status = "completed" if contribution.status == "completed" else "failed"
+            stop_reason = None if status == "completed" else "advisory_contribution_not_completed"
+            if skill_execution is not None and not bool(skill_execution.get("output_valid", True)):
+                # The adapter returned, but its output violated the skill's
+                # declared output contract. Record it as a failed step; never
+                # retry and never treat it as a usable contribution.
+                status = "failed"
+                stop_reason = "skill_output_schema_invalid:" + ",".join(
+                    str(item) for item in (skill_execution.get("reason_codes") or ())
+                )
             summary = {
-                "status": contribution.status,
+                "status": status,
+                "contribution_status": contribution.status,
                 "summary": str(contribution.summary or "")[:2000],
                 "confidence": contribution.confidence,
                 "evidence_count": len(contribution.evidence or []),
                 "limitations": list(contribution.limitations or [])[:20],
+                **skill_meta,
+                **({"skill_execution": skill_execution} if skill_execution is not None else {}),
             }
             try:
                 await runtime.store.finish_worker_wave_agent(
                     workspace_id=workspace_id, mission_id=mission_id,
                     wave_id=wave_id, agent_id=agent_id,
                     status=status, result_summary=summary,
-                    stop_reason=None if status == "completed" else "advisory_contribution_not_completed",
+                    stop_reason=stop_reason,
                 )
             except Exception:
                 # The adapter returned, but durable acknowledgement is uncertain.
@@ -395,9 +578,17 @@ async def _run_wave_locked(
                 # relabel it failed or invoke the adapter a second time.
                 return {"agent_id": agent_id, "status": "outcome_unknown",
                         "reason": "durable_result_acknowledgement_unknown", **summary}
-            return {"agent_id": agent_id, "status": contribution.status, **summary}
+            return {"agent_id": agent_id, "status": status, **summary}
 
-    results = await asyncio.gather(*(execute(agent_id) for agent_id in selected))
+    if skill_groups is None:
+        results = await asyncio.gather(*(execute(agent_id) for agent_id in selected))
+    else:
+        results = await _run_skill_groups(
+            skill_groups,
+            execute,
+            step_by_agent=skill_step_by_agent,
+            timeout=timeout,
+        )
     final_snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
     route_budget_view = [
         {
@@ -419,6 +610,8 @@ async def _run_wave_locked(
         ],
         "route_budget": route_budget_view,
     }
+    if skill_wave_plan is not None and callable(getattr(skill_wave_plan, "to_operator_view", None)):
+        wave_summary["skill_plan"] = skill_wave_plan.to_operator_view()
     finalized = await runtime.store.finalize_worker_wave(
         workspace_id=workspace_id, mission_id=mission_id,
         wave_id=wave_id, result_summary=wave_summary,
@@ -440,4 +633,9 @@ async def _run_wave_locked(
             for agent_id, limitation in gate.capability_limitations
         ],
         "route_budget": route_budget_view,
+        **(
+            {"skill_plan": skill_wave_plan.to_operator_view()}
+            if skill_wave_plan is not None and callable(getattr(skill_wave_plan, "to_operator_view", None))
+            else {}
+        ),
     }

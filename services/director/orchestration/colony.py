@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import logging
 import math
+import os
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -70,6 +71,9 @@ REASON_CONCURRENCY_LIMIT = "colony_wave_concurrency_limit"
 
 STATUS_NO_DISPATCH = "no_dispatch"
 STATUS_WORK_IN_PROGRESS = "colony_work_in_progress"
+STATUS_SKILL_GAP_HOLD = "skill_gap_hold"
+
+SKILL_WAVE_INTEGRATION_FLAG = "KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED"
 
 
 class ColonyError(ValueError):
@@ -675,6 +679,69 @@ async def _publish_wave_publications(
         )
 
 
+def _skill_wave_integration_enabled() -> bool:
+    return str(os.getenv(SKILL_WAVE_INTEGRATION_FLAG, "")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _skill_gap_hold_response(*, mission_id: str, workspace_id: str, hold: Any) -> dict[str, Any]:
+    """An explicit hold. No claim, no adapter call and no fabricated agent."""
+    return {
+        "mission_id": mission_id,
+        "workspace_id": workspace_id,
+        "status": STATUS_SKILL_GAP_HOLD,
+        "results": [],
+        "replayed": False,
+        "authority": "advisory_only",
+        "external_actions_permitted": False,
+        "task_approval_or_verification_performed": False,
+        "requires_operator_attention": True,
+        "skill_wave": hold.to_operator_view(),
+    }
+
+
+def _skill_wave_fail_closed_response(
+    *, mission_id: str, workspace_id: str, reason: str, detail: str = ""
+) -> dict[str, Any]:
+    """Fail-closed hold for the enabled path when no plan can be bound.
+
+    Used when the integration flag is on but the skill service, adapter registry
+    or planner is unavailable, or when a returned plan lacks an execution guard.
+    It mirrors ``SkillWaveHold.to_operator_view`` without importing the planner,
+    so an import failure cannot re-raise here. No claim, no adapter call and no
+    fabricated agent: the wave simply does not run.
+    """
+    return {
+        "mission_id": mission_id,
+        "workspace_id": workspace_id,
+        "status": STATUS_SKILL_GAP_HOLD,
+        "results": [],
+        "replayed": False,
+        "authority": "advisory_only",
+        "external_actions_permitted": False,
+        "task_approval_or_verification_performed": False,
+        "requires_operator_attention": True,
+        "skill_wave": {
+            "schema_version": "kdo.director.skill-wave.v1",
+            "status": "skill_gap_hold",
+            "reason_codes": [str(reason or "skill_wave_hold")],
+            "detail": str(detail or "")[:1000],
+            "task_id": "",
+            "gaps": [],
+            "plan": None,
+            "requires_operator_attention": True,
+            "automatic_retry_permitted": False,
+            "authority": "advisory_only",
+            "execution_authority_granted": False,
+            "publish_permitted": False,
+        },
+    }
+
+
 async def run_coordinated_wave(
     runtime: MissionOrchestrationRuntime,
     *,
@@ -689,6 +756,7 @@ async def run_coordinated_wave(
     director_id: str = "director",
     claim_lease_seconds: int = DEFAULT_CLAIM_LEASE_SECONDS,
     max_parallel_agents: int = MAX_PARALLEL_AGENTS,
+    skill_service: Any | None = None,
 ) -> dict[str, Any]:
     """Run a bounded wave through the colony, then the real dispatch path.
 
@@ -841,6 +909,10 @@ async def run_coordinated_wave(
             replay=True,
         )
         degraded = bool(repair.get("persistence_degraded"))
+        persisted_summary = persisted.get("result_summary")
+        persisted_summary = (
+            persisted_summary if isinstance(persisted_summary, Mapping) else {}
+        )
         return {
             "mission_id": mission_id,
             "workspace_id": workspace_id,
@@ -854,6 +926,11 @@ async def run_coordinated_wave(
             "task_approval_or_verification_performed": False,
             "coordination_degraded": degraded,
             "requires_operator_attention": degraded,
+            "skill_plan": (
+                dict(persisted_summary.get("skill_plan"))
+                if isinstance(persisted_summary.get("skill_plan"), Mapping)
+                else None
+            ),
             "colony": {
                 "schema_version": COLONY_SCHEMA,
                 "replayed": True,
@@ -903,6 +980,71 @@ async def run_coordinated_wave(
             "task_approval_or_verification_performed": False,
             "colony": colony_view,
         }
+
+    skill_wave = None
+    if _skill_wave_integration_enabled():
+        # Once the rollout flag is enabled the wave must bind every selected
+        # agent to an ACTIVE trusted native skill and pass through the execution
+        # guard. Anything that prevents that is a fail-closed hold, never a
+        # silent fall back to the legacy worker path.
+        if skill_service is None or getattr(runtime, "adapters", None) is None:
+            logger.error(
+                "director_skill_wave_service_unavailable mission=%s; failing closed",
+                mission_id,
+            )
+            return _skill_wave_fail_closed_response(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                reason="skill_wave_service_unavailable",
+                detail="skill service or adapter registry unavailable",
+            )
+        try:
+            from ..skills.wave_integration import (
+                SkillWaveHold,
+                build_wave_skill_plan,
+            )
+
+            skill_wave = build_wave_skill_plan(
+                skill_service,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                agents={agent.agent_id: agent for agent in decision.selected},
+                objectives=objectives,
+                inputs_by_agent=inputs_by_agent or {},
+                tasks=tasks,
+                budget_seconds=timeout_seconds,
+            )
+        except SkillWaveHold as hold:
+            return _skill_gap_hold_response(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                hold=hold,
+            )
+        except Exception as exc:
+            # A planning infrastructure failure is not a capability gap and must
+            # not degrade into an unguarded legacy execution.
+            logger.error(
+                "director_skill_wave_planning_failed mission=%s; failing closed",
+                mission_id,
+                exc_info=True,
+            )
+            return _skill_wave_fail_closed_response(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                reason="skill_wave_planning_failed",
+                detail=type(exc).__name__,
+            )
+        if skill_wave is None or getattr(skill_wave, "execution_guard", None) is None:
+            # Defensive: never reach the executor without a complete guarded plan.
+            logger.error(
+                "director_skill_wave_guard_missing mission=%s; failing closed",
+                mission_id,
+            )
+            return _skill_wave_fail_closed_response(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                reason="skill_wave_execution_guard_missing",
+            )
 
     acquired: list[dict[str, Any]] = []
     lost: list[dict[str, str]] = []
@@ -974,6 +1116,17 @@ async def run_coordinated_wave(
             stable_inputs, _coordination_agents(selected_agents)
         )
 
+        # Pass upstream task evidence to downstream agents. This is derived
+        # context (not part of the durable fingerprint) and only runs when a
+        # skill plan is bound, so the pre-integration path is unchanged.
+        skill_evidence: dict[str, list[str]] = {}
+        if skill_wave is not None:
+            from ..skills.wave_advisory import inject_upstream_task_evidence
+
+            skill_evidence = inject_upstream_task_evidence(
+                dispatch_inputs, inputs_by_agent, snapshot
+            )
+
         wave_result = await run_spawned_wave(
             runtime,
             mission_id=mission_id,
@@ -986,6 +1139,7 @@ async def run_coordinated_wave(
             correlation_id=correlation_id,
             timeout_seconds=timeout_seconds,
             director_id=director_id,
+            skill_wave_plan=skill_wave,
         )
 
         # Publish through the blackboard contract. A concurrent admission returns
@@ -1015,6 +1169,21 @@ async def run_coordinated_wave(
         # here, but a lost coordination write must not look like a clean success.
         wave_result["coordination_degraded"] = degraded
         wave_result["requires_operator_attention"] = degraded
+        # Record the wave's skill lineage as advisory-only outcomes and expose
+        # them to OODA as explicitly inadmissible candidates. Never verification,
+        # never publishing, never authority.
+        if skill_wave is not None:
+            from ..skills.wave_advisory import record_wave_skill_advisory
+
+            wave_result["skill_advisory"] = record_wave_skill_advisory(
+                skill_service,
+                skill_wave,
+                wave_result,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+            )
+            if skill_evidence:
+                wave_result["skill_evidence"] = skill_evidence
         return wave_result
     finally:
         await _release_claims_safely(

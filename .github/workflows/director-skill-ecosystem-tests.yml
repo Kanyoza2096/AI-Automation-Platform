@@ -1,0 +1,96 @@
+name: Director Dynamic Skill Ecosystem Tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "services/director/skills/**"
+      - "services/director/api.py"
+      - "services/director/orchestration/runtime.py"
+      - "services/director/orchestration/worker_loop.py"
+      - "services/director/orchestration/colony.py"
+      - "migrations/242_director_skill_ecosystem.sql"
+      - "tests/skill_support.py"
+      - "tests/system/colony_integration_harness.py"
+      - "tests/test_director_skill_*.py"
+      - "docs/DIRECTOR_DYNAMIC_SKILL_ECOSYSTEM.md"
+      - ".github/workflows/director-skill-ecosystem-tests.yml"
+  push:
+    branches:
+      - staging
+    paths:
+      - "services/director/skills/**"
+      - "services/director/orchestration/runtime.py"
+      - "services/director/orchestration/worker_loop.py"
+      - "services/director/orchestration/colony.py"
+      - "migrations/242_director_skill_ecosystem.sql"
+      - "tests/test_director_skill_*.py"
+      - ".github/workflows/director-skill-ecosystem-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  skill-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libcairo2-dev pkg-config python3-dev
+      - name: Install application and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pytest-asyncio
+      - name: Compile skill modules
+        run: |
+          python -m py_compile services/director/skills/*.py services/director/api.py
+      - name: Run skill contract, registry, composition, execution, outcome and API tests
+        run: |
+          python -m pytest -q \
+            tests/test_director_skill_contracts.py \
+            tests/test_director_skill_registry.py \
+            tests/test_director_skill_composition.py \
+            tests/test_director_skill_execution.py \
+            tests/test_director_skill_outcomes_ooda.py \
+            tests/test_director_skill_persistence.py \
+            tests/test_director_skill_api.py \
+            tests/test_director_skill_wave_integration.py \
+            tests/test_director_skill_wave_advisory.py \
+            tests/test_director_skill_wave_api.py \
+            tests/test_director_skill_wave_publish_regression.py
+
+  skill-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: skill-test-password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: director-skill-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d director-skill-tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PostgreSQL test driver
+        run: python -m pip install --disable-pip-version-check "psycopg[binary]" pytest pytest-asyncio
+      - name: Apply migration 242 and test RPCs, immutability, idempotency and scope
+        env:
+          DIRECTOR_SKILL_TEST_DSN: postgresql://postgres:skill-test-password@localhost:5432/director-skill-tests
+        run: |
+          python -m pytest -q tests/test_director_skill_migration_postgres.py

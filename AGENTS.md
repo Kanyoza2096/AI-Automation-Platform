@@ -472,3 +472,93 @@ Director could publish successfully and still never close.
   in `20261215170000_autonomous_job_lifecycle_health_recovery.sql` compare
   `publish_outbox.automation_job_id = automation_jobs.job_id`, so they also miss
   PK-bound handoff rows. DELEGATED rows are excluded from those sweeps today.
+
+## Dynamic skill ecosystem phase 2: live worker-wave integration (2026-12-22)
+
+Branch `feat/director-dynamic-skill-ecosystem` (PR #900, base `staging` @
+`ebd577c`). Additive; adds migration `242_director_skill_ecosystem.sql`
+(**not applied to production**); no Render/credential/schedule changes.
+
+- `services/director/skills/wave_integration.py` joins `SkillPlan` to the live
+  wave. It resolves each persisted agent's `task_id`/`engine_id`/`capability`
+  to an ACTIVE, trusted, version-compatible, **native** skill in the live
+  `AdapterRegistry`; it refuses to invent agents, in-process steps or governed
+  handoff steps. Unsupported capabilities raise `SkillWaveHold` with the
+  planner's `SkillGap` records.
+- `run_coordinated_wave` plans before any colony claim. `run_spawned_wave`
+  executes the plan's dependency groups in order inside the existing wave
+  budget, records `skill_step_id`/`skill_id`/`skill_version` on results, and
+  adds the plan to the durable wave summary. A failed prerequisite skips its
+  dependants (`skill_dependency_not_completed:*`); an exhausted budget records
+  `wave_deadline_exhausted`, never a truncated adapter timeout.
+- Rollout flag `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` (default off).
+  Missing service or adapter registry falls back to the existing worker path.
+  A gap returns `status: skill_gap_hold`, `accepted: false`,
+  `requires_operator_attention: true`, no claim and no adapter call.
+- `SkillPlanRequest.expand_skill_dependencies` (default True) lets a live
+  per-task wave avoid re-expanding `requires_skills` into unspawned steps.
+- Publishing is untouched: scheduled dispatch still calls the governed
+  workload handoff with `publish_handoff=True`; no per-post approval added.
+  A `publish.handoff` skill is refused before dispatch.
+- Tests: `tests/test_director_skill_wave_integration.py` (17),
+  `tests/test_director_skill_wave_api.py` (2),
+  `tests/test_director_skill_wave_publish_regression.py` (1). CI workflow
+  `director-skill-ecosystem-tests.yml` now runs them and watches
+  `worker_loop.py` / `colony.py`.
+- Remaining gap: the plan is per-wave; there is no durable replay of a plan
+  against a changed catalogue, and no automatic retry of a gap hold.
+
+### Merge-conflict resolution + security audit (2026-12-22)
+
+- `origin/staging` merged into the branch (`b9afa916`). The only conflict was
+  this file, both sides appending at the end. Resolution keeps the newer staging
+  sections (abandoned pre-side-effect STALE recovery, recovery-sweep deployment
+  note) verbatim and in place, then the PR section. Nothing from staging was
+  removed.
+- Migration 242 was hardened to match the 234/240 pattern: RLS enabled on all
+  five tables and `ALL` revoked from `PUBLIC`, `anon`, `authenticated` **and**
+  `service_role`. Before this, Supabase default privileges left `service_role`
+  with full DML, so a backend bug could write a version/plan with no audit event
+  and flip `lifecycle` outside the transition RPC. Verified against a real
+  PostgreSQL 17 with Supabase-style `ALTER DEFAULT PRIVILEGES` installed.
+- `record_director_skill_version` now rejects a payload with no `workspace_id`
+  key and a non-`builtin` version with an empty workspace, so a tenant skill can
+  never become a global row visible to every workspace.
+- `SkillExecutor._execute_step` re-checks `ACTIVE` + trusted + `executable` at
+  execution time, so a skill disabled after planning is not invoked.
+- `SkillService.available_engines` fails closed on an unreadable
+  `AdapterRegistry.describe()` (in-process engines only -> gap) instead of
+  returning `None` (no engine constraint).
+- Tests: 97 skill tests pass (incl. the real-PostgreSQL migration test on PG 17)
+  plus the 5 related Director regression modules.
+- Residual risks are listed in `docs/DIRECTOR_DYNAMIC_SKILL_ECOSYSTEM.md`
+  section 10.1.
+
+### Execution-time enforcement + migration 242 integrity (2026-12-22)
+
+Follow-up on PR #900 after auditing the Phase 2 claim. The plan previously only
+changed dependency grouping; `run_spawned_wave` still called
+`runtime.execute_agent` directly, so `SkillExecutor`'s typed validation,
+journal and lineage were not on the live path.
+
+- `services/director/skills/runtime_binding.py` adds
+  `WaveSkillExecutionGuard`, called from inside `execute_agent` after
+  workspace authorization, execution authority, task binding and the durable
+  agent claim, and before `AdapterRegistry.invoke`. It re-reads the live
+  ACTIVE/trusted manifest, validates typed inputs/outputs, journals the step by
+  durable attempt key, and appends `skill-step` + `skill-manifest:<fingerprint>`
+  evidence. Replays return the recorded contribution without a second invoke.
+- `worker_loop` passes the guard into every claimed-agent execution and fails
+  closed with `worker_wave_skill_guard_required` if a plan has none. Invalid
+  typed output marks the step failed with `skill_output_schema_invalid` and is
+  never retried.
+- Migration 242 now adds `NOT VALID` FKs for execution->plan and
+  outcome->execution and rejects invented plan/execution ids, plan/mission
+  mismatches, cross-plan outcome bindings and authority claims on advisory
+  outcomes. Reused outcome ids with a different lineage raise
+  `skill_outcome_immutable_conflict`.
+- Tests: 9 execution tests (adapter invoked exactly once, same-process and
+  fresh-runtime durable replay do not invoke again), 2 PostgreSQL 17.12
+  migration tests, 106 skill tests and 280 focused Director tests pass.
+- `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` remains off; migration 242 is
+  not applied to production.
