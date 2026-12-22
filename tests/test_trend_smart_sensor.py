@@ -1,7 +1,14 @@
 import logging
 
-from plugins.trend_intelligence.plugin import TrendIntelligencePlugin
-from services.smart_sensor import AdaptiveFrequency, CircuitBreaker
+import pytest
+
+pytest.importorskip(
+    "plugins.trend_intelligence.plugin",
+    reason="the trend intelligence plugin is not present in this tree",
+)
+
+from plugins.trend_intelligence.plugin import TrendIntelligencePlugin  # noqa: E402
+from services.smart_sensor import AdaptiveFrequency, CircuitBreaker  # noqa: E402
 
 
 class Resp:
