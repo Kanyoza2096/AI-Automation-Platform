@@ -1055,6 +1055,17 @@ async def run_coordinated_wave(
             stable_inputs, _coordination_agents(selected_agents)
         )
 
+        # Pass upstream task evidence to downstream agents. This is derived
+        # context (not part of the durable fingerprint) and only runs when a
+        # skill plan is bound, so the pre-integration path is unchanged.
+        skill_evidence: dict[str, list[str]] = {}
+        if skill_wave is not None:
+            from ..skills.wave_advisory import inject_upstream_task_evidence
+
+            skill_evidence = inject_upstream_task_evidence(
+                dispatch_inputs, inputs_by_agent, snapshot
+            )
+
         wave_result = await run_spawned_wave(
             runtime,
             mission_id=mission_id,
@@ -1097,6 +1108,21 @@ async def run_coordinated_wave(
         # here, but a lost coordination write must not look like a clean success.
         wave_result["coordination_degraded"] = degraded
         wave_result["requires_operator_attention"] = degraded
+        # Record the wave's skill lineage as advisory-only outcomes and expose
+        # them to OODA as explicitly inadmissible candidates. Never verification,
+        # never publishing, never authority.
+        if skill_wave is not None:
+            from ..skills.wave_advisory import record_wave_skill_advisory
+
+            wave_result["skill_advisory"] = record_wave_skill_advisory(
+                skill_service,
+                skill_wave,
+                wave_result,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+            )
+            if skill_evidence:
+                wave_result["skill_evidence"] = skill_evidence
         return wave_result
     finally:
         await _release_claims_safely(

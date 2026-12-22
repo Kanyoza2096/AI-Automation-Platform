@@ -162,6 +162,36 @@ The plan is advisory composition only. It cannot add an agent, grant execution
 authority, verify a task or publish. A `publish.handoff` step is refused before
 dispatch, so publication stays on the existing Action Kernel / outbox path.
 
+## 4.2 Advisory runtime additions (evidence passing + OODA)
+
+`services/director/skills/wave_advisory.py` adds the two caller-side
+responsibilities that `wave_integration` leaves out. Both run only when a
+`SkillWavePlan` is actually bound, so the pre-integration path is byte-for-byte
+unchanged.
+
+- **Upstream evidence passing.** For each agent, the runtime reads the task's
+  `depends_on` and appends any completed/partial upstream contribution (summary
+  plus evidence refs) to `source_material` as a bounded, labelled block
+  (`KDO_SKILL_EVIDENCE_JSON`, "evidence only"). It is delivered to the adapter
+  through `dispatch_inputs`, which the durable request fingerprint excludes, so a
+  replay after the board changes still matches the original admission.
+- **Advisory outcomes + OODA.** After the wave, the plan's step lineage is
+  recorded as a `SkillExecutionRecord` (`service.record_runtime_execution`, which
+  never re-invokes an adapter and is idempotent on `execution_id`). The resulting
+  signals are offered to OODA as explicitly **inadmissible** candidates:
+  `advisory_only=true`, `verified=false`, `grants_publish_authority=false`,
+  `admissible_for_ooda=false`. Replayed waves are not recorded.
+
+The wave result carries `skill_evidence` (which upstream task fed which agent)
+and `skill_advisory` (execution id, step statuses, candidates). Both always report
+`publish_permitted=false`, `execution_authority_granted=false` and
+`task_approval_or_verification_performed=false`. A skill outcome is never task
+verification (WP-04); it is a learning/advisory signal only.
+
+Tests: `tests/test_director_skill_wave_advisory.py` (unit + live
+`run_coordinated_wave` proving the downstream adapter receives the evidence and
+the advisory block is recorded and inadmissible).
+
 ## 5. Persistence and migration
 
 `migrations/242_director_skill_ecosystem.sql` adds, additively:

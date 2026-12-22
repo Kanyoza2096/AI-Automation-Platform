@@ -312,6 +312,25 @@ class SkillService:
         workspace = self._workspace(workspace_id)
         return tuple(self._executions.get((workspace, plan_id), ()))
 
+    def record_runtime_execution(
+        self, record: SkillExecutionRecord, *, actor_id: str = "director-runtime"
+    ) -> None:
+        """Adopt an execution the runtime already performed.
+
+        The live worker wave executes skill steps through the existing agent
+        path; this records the resulting lineage/outcomes for inspection and
+        advisory OODA signals. It never re-invokes an adapter, and it is
+        idempotent on ``execution_id`` so a repaired/replayed wave cannot
+        duplicate outcomes.
+        """
+        if not isinstance(record, SkillExecutionRecord):
+            raise SkillExecutionError("skill_execution_record_invalid")
+        bucket = self._executions.setdefault((record.workspace_id, record.plan_id), [])
+        if any(item.execution_id == record.execution_id for item in bucket):
+            return
+        bucket.append(record)
+        self.ledger.record(record, actor_id=actor_id)
+
     def _execution_views(self, workspace_id: str, plan_id: str) -> list[dict[str, Any]]:
         workspace = self._workspace(workspace_id)
         records = self._executions.get((workspace, plan_id), [])
