@@ -447,6 +447,34 @@ async def test_worker_loop_rejects_plan_that_does_not_cover_selected_agents():
     assert runtime.invoked == []
 
 
+@pytest.mark.asyncio
+async def test_worker_loop_rejects_unguarded_wave_when_flag_enabled(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
+    runtime = SkillAwareRuntime(
+        InMemoryDurableColonyStore(),
+        adapters=_wave_registry(),
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        agents=_agents(),
+        task_status={"task-kb": "approved", "task-draft": "approved"},
+        task_ids=["task-kb", "task-draft"],
+    )
+    with pytest.raises(MissionTransitionRejected, match="worker_wave_skill_plan_required"):
+        await run_spawned_wave(
+            runtime,
+            mission_id="mission-a",
+            workspace_id="workspace-a",
+            agent_ids=["agent-kb", "agent-draft"],
+            objectives={"agent-kb": "retrieve", "agent-draft": "draft"},
+            inputs_by_agent=_inputs(),
+            idempotency_prefix="wave-skill-03",
+            correlation_id="correlation-skill-03",
+            timeout_seconds=60,
+            skill_wave_plan=None,
+        )
+    assert runtime.invoked == []
+
+
 # ---------------------------------------------------------------------------
 # Live colony path
 # ---------------------------------------------------------------------------
@@ -573,7 +601,7 @@ class _BrokenSkillService:
 
 
 @pytest.mark.asyncio
-async def test_live_colony_wave_falls_back_when_skill_planning_raises(monkeypatch):
+async def test_live_colony_wave_holds_when_skill_planning_raises(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
     store = InMemoryDurableColonyStore()
     runtime, _registry = _runtime(store, _agents())
@@ -591,9 +619,13 @@ async def test_live_colony_wave_falls_back_when_skill_planning_raises(monkeypatc
         skill_service=_BrokenSkillService(),
     )
 
-    assert result["status"] == "completed"
+    assert result["status"] == "skill_gap_hold"
+    assert result["requires_operator_attention"] is True
+    assert result["skill_wave"]["reason_codes"] == ["skill_wave_planning_failed"]
+    assert result["skill_wave"]["publish_permitted"] is False
     assert "skill_plan" not in result
-    assert sorted(runtime.invoked) == ["agent-draft", "agent-kb"]
+    assert store.claim_attempts == []
+    assert runtime.invoked == []
 
 
 class _CountingSkillService:
@@ -610,7 +642,7 @@ class _CountingSkillService:
 
 
 @pytest.mark.asyncio
-async def test_live_colony_wave_falls_back_when_skill_service_is_missing(monkeypatch):
+async def test_live_colony_wave_holds_when_skill_service_is_missing(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
     store = InMemoryDurableColonyStore()
     runtime, _registry = _runtime(store, _agents())
@@ -628,9 +660,70 @@ async def test_live_colony_wave_falls_back_when_skill_service_is_missing(monkeyp
         skill_service=None,
     )
 
+    assert result["status"] == "skill_gap_hold"
+    assert result["requires_operator_attention"] is True
+    assert result["skill_wave"]["reason_codes"] == ["skill_wave_service_unavailable"]
+    assert result["skill_wave"]["publish_permitted"] is False
+    assert "skill_plan" not in result
+    assert store.claim_attempts == []
+    assert runtime.invoked == []
+
+
+@pytest.mark.asyncio
+async def test_live_colony_wave_holds_when_adapter_registry_is_missing(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
+    store = InMemoryDurableColonyStore()
+    runtime, registry = _runtime(store, _agents())
+    runtime.adapters = None
+
+    result = await run_coordinated_wave(
+        runtime,
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        agent_ids=["agent-kb", "agent-draft"],
+        objectives={"agent-kb": "retrieve", "agent-draft": "draft"},
+        inputs_by_agent=_inputs(),
+        idempotency_prefix="colony-skill-08",
+        correlation_id="correlation-colony-skill-08",
+        timeout_seconds=60,
+        skill_service=_wave_service(registry),
+    )
+
+    assert result["status"] == "skill_gap_hold"
+    assert result["requires_operator_attention"] is True
+    assert result["skill_wave"]["reason_codes"] == ["skill_wave_service_unavailable"]
+    assert result["skill_wave"]["publish_permitted"] is False
+    assert store.claim_attempts == []
+    assert runtime.invoked == []
+
+
+@pytest.mark.asyncio
+async def test_live_colony_wave_flag_off_uses_legacy_path(monkeypatch):
+    monkeypatch.delenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", raising=False)
+    store = InMemoryDurableColonyStore()
+    runtime, registry = _runtime(store, _agents())
+    service = _CountingSkillService(_wave_service(registry))
+
+    result = await run_coordinated_wave(
+        runtime,
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        agent_ids=["agent-kb", "agent-draft"],
+        objectives={"agent-kb": "retrieve", "agent-draft": "draft"},
+        inputs_by_agent=_inputs(),
+        idempotency_prefix="colony-skill-09",
+        correlation_id="correlation-colony-skill-09",
+        timeout_seconds=60,
+        skill_service=service,
+    )
+
+    # Flag off: the planner is never consulted and the existing worker path runs
+    # exactly as before the integration existed.
+    assert service.plan_calls == 0
     assert result["status"] == "completed"
     assert "skill_plan" not in result
     assert sorted(runtime.invoked) == ["agent-draft", "agent-kb"]
+    assert store.admissions
 
 
 @pytest.mark.asyncio

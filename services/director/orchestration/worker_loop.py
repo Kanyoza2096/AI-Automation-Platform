@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import time
 from typing import Any, Mapping, Sequence
 
@@ -20,6 +21,18 @@ from .workspace_authorization import WorkspaceAuthorizationDenied
 
 MAX_AGENTS_PER_RUN = 4
 MAX_RUN_SECONDS = 120.0
+
+SKILL_WAVE_INTEGRATION_FLAG = "KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED"
+
+
+def _skill_wave_integration_required() -> bool:
+    return str(os.getenv(SKILL_WAVE_INTEGRATION_FLAG, "")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
 
 # Process-local guard: durable agent status/version transitions remain the cross-process
 # protection. This guard additionally prevents overlapping wave requests in one worker.
@@ -181,6 +194,11 @@ def _skill_wave_groups(
     spawned agent, or an agent with no step, is rejected before admission.
     """
     if skill_wave_plan is None:
+        if _skill_wave_integration_required():
+            # The rollout flag is enabled but the executor was reached without a
+            # bound plan. That would silently skip the execution guard, so fail
+            # closed instead of running the legacy unguarded path.
+            raise MissionTransitionRejected("worker_wave_skill_plan_required")
         return None
     if getattr(skill_wave_plan, "execution_guard", None) is None:
         # A plan that is not bound to an execution guard would only decorate the

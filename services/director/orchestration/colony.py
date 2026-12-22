@@ -704,6 +704,44 @@ def _skill_gap_hold_response(*, mission_id: str, workspace_id: str, hold: Any) -
     }
 
 
+def _skill_wave_fail_closed_response(
+    *, mission_id: str, workspace_id: str, reason: str, detail: str = ""
+) -> dict[str, Any]:
+    """Fail-closed hold for the enabled path when no plan can be bound.
+
+    Used when the integration flag is on but the skill service, adapter registry
+    or planner is unavailable, or when a returned plan lacks an execution guard.
+    It mirrors ``SkillWaveHold.to_operator_view`` without importing the planner,
+    so an import failure cannot re-raise here. No claim, no adapter call and no
+    fabricated agent: the wave simply does not run.
+    """
+    return {
+        "mission_id": mission_id,
+        "workspace_id": workspace_id,
+        "status": STATUS_SKILL_GAP_HOLD,
+        "results": [],
+        "replayed": False,
+        "authority": "advisory_only",
+        "external_actions_permitted": False,
+        "task_approval_or_verification_performed": False,
+        "requires_operator_attention": True,
+        "skill_wave": {
+            "schema_version": "kdo.director.skill-wave.v1",
+            "status": "skill_gap_hold",
+            "reason_codes": [str(reason or "skill_wave_hold")],
+            "detail": str(detail or "")[:1000],
+            "task_id": "",
+            "gaps": [],
+            "plan": None,
+            "requires_operator_attention": True,
+            "automatic_retry_permitted": False,
+            "authority": "advisory_only",
+            "execution_authority_granted": False,
+            "publish_permitted": False,
+        },
+    }
+
+
 async def run_coordinated_wave(
     runtime: MissionOrchestrationRuntime,
     *,
@@ -945,45 +983,68 @@ async def run_coordinated_wave(
 
     skill_wave = None
     if _skill_wave_integration_enabled():
+        # Once the rollout flag is enabled the wave must bind every selected
+        # agent to an ACTIVE trusted native skill and pass through the execution
+        # guard. Anything that prevents that is a fail-closed hold, never a
+        # silent fall back to the legacy worker path.
         if skill_service is None or getattr(runtime, "adapters", None) is None:
-            # Safe fallback: without the skill service or a real adapter
-            # registry the planner cannot prove a native binding is available.
-            logger.warning(
-                "director_skill_wave_service_unavailable mission=%s; using existing worker path",
+            logger.error(
+                "director_skill_wave_service_unavailable mission=%s; failing closed",
                 mission_id,
             )
-        else:
-            try:
-                from ..skills.wave_integration import (
-                    SkillWaveHold,
-                    build_wave_skill_plan,
-                )
+            return _skill_wave_fail_closed_response(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                reason="skill_wave_service_unavailable",
+                detail="skill service or adapter registry unavailable",
+            )
+        try:
+            from ..skills.wave_integration import (
+                SkillWaveHold,
+                build_wave_skill_plan,
+            )
 
-                skill_wave = build_wave_skill_plan(
-                    skill_service,
-                    mission_id=mission_id,
-                    workspace_id=workspace_id,
-                    agents={agent.agent_id: agent for agent in decision.selected},
-                    objectives=objectives,
-                    inputs_by_agent=inputs_by_agent or {},
-                    tasks=tasks,
-                    budget_seconds=timeout_seconds,
-                )
-            except SkillWaveHold as hold:
-                return _skill_gap_hold_response(
-                    mission_id=mission_id,
-                    workspace_id=workspace_id,
-                    hold=hold,
-                )
-            except Exception:
-                # Planning infrastructure failure is not a capability gap. Fall
-                # back to the existing worker path and leave the reason visible.
-                logger.warning(
-                    "director_skill_wave_planning_failed mission=%s; using existing worker path",
-                    mission_id,
-                    exc_info=True,
-                )
-                skill_wave = None
+            skill_wave = build_wave_skill_plan(
+                skill_service,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                agents={agent.agent_id: agent for agent in decision.selected},
+                objectives=objectives,
+                inputs_by_agent=inputs_by_agent or {},
+                tasks=tasks,
+                budget_seconds=timeout_seconds,
+            )
+        except SkillWaveHold as hold:
+            return _skill_gap_hold_response(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                hold=hold,
+            )
+        except Exception as exc:
+            # A planning infrastructure failure is not a capability gap and must
+            # not degrade into an unguarded legacy execution.
+            logger.error(
+                "director_skill_wave_planning_failed mission=%s; failing closed",
+                mission_id,
+                exc_info=True,
+            )
+            return _skill_wave_fail_closed_response(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                reason="skill_wave_planning_failed",
+                detail=type(exc).__name__,
+            )
+        if skill_wave is None or getattr(skill_wave, "execution_guard", None) is None:
+            # Defensive: never reach the executor without a complete guarded plan.
+            logger.error(
+                "director_skill_wave_guard_missing mission=%s; failing closed",
+                mission_id,
+            )
+            return _skill_wave_fail_closed_response(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                reason="skill_wave_execution_guard_missing",
+            )
 
     acquired: list[dict[str, Any]] = []
     lost: list[dict[str, str]] = []
