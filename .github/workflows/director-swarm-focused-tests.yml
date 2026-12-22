@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "services/director/orchestration/**"
+      - "tests/test_director_colony_blackboard_integration.py"
       - "migrations/203_director_engine_capacity_leases.sql"
       - "tests/test_director_engine_capacity.py"
       - "tests/test_director_engine_capacity_postgres.py"
@@ -82,6 +83,13 @@ on:
       - "tests/test_phase23_verified_outcome_unknown.py"
       - "tests/test_director_authority_api.py"
       - "migrations/204_director_task_dependency_atomic.sql"
+      - "migrations/240_director_ooda_durable_learning.sql"
+      - "services/director/ooda_learning.py"
+      - "services/director/ooda_store.py"
+      - "tests/architecture/test_wp11_ooda_learning.py"
+      - "tests/architecture/test_wp11_ooda_store_migration.py"
+      - "tests/test_director_ooda_store.py"
+      - "tests/test_director_ooda_store_postgres.py"
       - "tests/test_director_task_dependency_atomic.py"
       - "tests/test_director_task_dependency_atomic_postgres.py"
       - "tests/test_director_worker_wave_concurrency_postgres.py"
@@ -94,6 +102,7 @@ on:
       - feature/director-dynamic-swarm-foundation
     paths:
       - "services/director/orchestration/**"
+      - "tests/test_director_colony_blackboard_integration.py"
       - "services/director/core.py"
       - "services/director/cognition/engine.py"
       - "services/director/cognition/world_model.py"
@@ -211,6 +220,7 @@ jobs:
       - name: Run swarm planning and lifecycle tests
         run: |
           python -m pytest -q tests/director/test_worker_wave_task_binding_contract.py
+          python -m pytest -q tests/test_blackboard_coordination.py tests/test_director_colony.py tests/test_director_colony_api.py tests/test_director_colony_dispatch_integration.py tests/test_director_colony_blackboard_integration.py
           python -m pytest -q tests/director/test_mission_task_restart_hydration_contract.py
           python -m pytest -q tests/test_director_mission_graph.py
           python -m pytest -q tests/test_phase23_verified_outcome_unknown.py
@@ -319,6 +329,11 @@ jobs:
           DIRECTOR_WAVE_TEST_DSN: postgresql://postgres:test-password@localhost:5432/wave-tests
           DIRECTOR_WAVE_ALLOW_SCHEMA_RESET: "1"
         run: python -m pytest -q tests/test_director_worker_wave_concurrency_postgres.py
+      - name: Run colony claim, lease and expiry migration tests
+        env:
+          DIRECTOR_COLONY_TEST_DSN: postgresql://postgres:test-password@localhost:5432/wave-tests
+          DIRECTOR_COLONY_ALLOW_SCHEMA_RESET: "1"
+        run: python -m pytest -q tests/test_director_colony_claims_postgres.py
 
   director-strategic-plan-revision-postgres:
     runs-on: ubuntu-22.04
@@ -444,3 +459,42 @@ jobs:
         env:
           DIRECTOR_TASK_DEPENDENCY_TEST_DSN: postgresql://postgres:test-password@localhost:5432/director-dependency-tests
         run: python -m pytest -q tests/test_director_task_dependency_atomic_postgres.py
+
+
+  director-ooda-durable-postgres:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: director-ooda-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d director-ooda-tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install application and PostgreSQL test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "psycopg[binary]" pytest
+      - name: Test OODA persistence, restart hydration and SQL authority boundary
+        env:
+          DIRECTOR_OODA_TEST_DSN: postgresql://postgres:test-password@localhost:5432/director-ooda-tests
+        run: |
+          python -m pytest -q \
+            tests/architecture/test_wp11_ooda_learning.py \
+            tests/test_director_ooda_store.py \
+            tests/architecture/test_wp11_ooda_store_migration.py \
+            tests/test_director_ooda_store_postgres.py

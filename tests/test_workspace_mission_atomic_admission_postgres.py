@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = [
     ROOT / "migrations" / "215_director_workspace_mission_admission_contract.sql",
     ROOT / "migrations" / "216_director_atomic_workspace_mission_admission.sql",
+    ROOT / "migrations" / "228_director_manual_content_admission_policy.sql",
+    ROOT / "migrations" / "235_director_admission_task_inputs_preview.sql",
 ]
 
 
@@ -114,6 +116,8 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             CREATE TABLE public.brands (
                 id TEXT PRIMARY KEY,
                 workspace_id TEXT NOT NULL,
+                slug TEXT,
+                name TEXT,
                 status TEXT NOT NULL
             );
         """)
@@ -178,7 +182,7 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             }],
         }
         fingerprint = "b" * 64
-        conn.execute("INSERT INTO public.brands VALUES ('brand-a','ws-a','active')")
+        conn.execute("INSERT INTO public.brands (id,workspace_id,slug,name,status) VALUES ('brand-a','ws-a','brand-a-slug','Brand A','active')")
         conn.execute("INSERT INTO public.director_scheduled_mission_requests (request_id,workspace_id,brand_id,request_fingerprint,status) VALUES ('request-a','ws-a','brand-a',%s,'proposal_ready')", (fingerprint,))
         conn.execute("""
             INSERT INTO public.director_scheduled_mission_proposals
@@ -243,6 +247,13 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
         assert task[0] == "planned"
         assert task[1]["mission_id"] == "mission-a"
         assert task[1]["execution_authority_granted"] is False
+        # Brand identity persists into the canonical payload from the active
+        # tenant brand row, never from plan/model-authored preview values.
+        assert task[1]["inputs_preview"] == {
+            "brand_id": "brand-a",
+            "brand_slug": "brand-a-slug",
+            "brand_name": "Brand A",
+        }
 
         mission = conn.execute("""
             SELECT scope_type,workspace_id,plan_id,workspace_plan_id,

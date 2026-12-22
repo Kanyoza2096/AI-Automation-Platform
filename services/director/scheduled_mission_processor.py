@@ -129,7 +129,7 @@ def _safe_brand_profile(row: Mapping[str, Any]) -> dict[str, Any]:
     allowed = {
         "id": 128,
         "name": 200,
-        "slug": 100,
+        "slug": 120,
         "tone": 120,
         "language": 10,
         "audience_description": 1200,
@@ -272,6 +272,7 @@ def _validate_plan(
                 if capability == "calculate_brand_health"
                 else ({
                     "brand_id": brand_id,
+                    "brand_slug": str(brand.get("slug") or "")[:120],
                     "topic": objective[:300],
                     "brief": objective[:3000],
                     "brand_name": str(brand.get("name") or "")[:200],
@@ -368,7 +369,7 @@ class ScheduledMissionProposalProcessor:
     """Claims durable scheduled requests and persists review-only proposals."""
 
     BRAND_FIELDS = (
-        "id,workspace_id,name,tone,language,audience_description,style_category,"
+        "id,workspace_id,name,slug,tone,language,audience_description,style_category,"
         "custom_style_guide,hashtags,topic_categories,custom_topics,posting_schedule,status"
     )
 

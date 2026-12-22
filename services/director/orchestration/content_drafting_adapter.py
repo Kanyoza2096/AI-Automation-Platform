@@ -6,6 +6,7 @@ media, mutates content history, writes scheduled posts, or publishes.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -21,6 +22,38 @@ _DRAFT_SCHEMA = {
         "rationale": {"type": "string", "minLength": 1, "maxLength": 500},
     },
 }
+
+_SHIPS_MIN_WORDS = 80
+_SHIPS_MAX_WORDS = 180
+_SHIPS_MIN_PARAGRAPHS = 3
+_SHIPS_MAX_PARAGRAPHS = 5
+
+
+def _ships_editorial_guide(brand_name: str, brand_slug: str) -> str | None:
+    """Load the trusted Ships & Shrugs guide only for its exact brand identity."""
+    from types import SimpleNamespace
+    from services.prompt_builder import StyleRegistry, is_ships_and_shrugs_brand
+    if not is_ships_and_shrugs_brand(SimpleNamespace(name=brand_name, slug=brand_slug)):
+        return None
+    registry = StyleRegistry()
+    if not registry.healthy:
+        raise RuntimeError("ships_and_shrugs_style_registry_unavailable")
+    guide = registry.guide_for("ships_and_shrugs")
+    if not guide:
+        raise RuntimeError("ships_and_shrugs_editorial_guide_missing")
+    return guide
+
+
+def _validate_ships_caption_shape(caption: str) -> tuple[int, int]:
+    word_count = len(caption.split())
+    paragraph_count = len([p for p in re.split(r"\n\s*\n", caption.strip()) if p.strip()])
+    if word_count < _SHIPS_MIN_WORDS:
+        raise ValueError("content_draft_ships_and_shrugs_word_count_below_minimum")
+    if word_count > _SHIPS_MAX_WORDS:
+        raise ValueError("content_draft_ships_and_shrugs_word_count_above_maximum")
+    if not _SHIPS_MIN_PARAGRAPHS <= paragraph_count <= _SHIPS_MAX_PARAGRAPHS:
+        raise ValueError("content_draft_ships_and_shrugs_paragraph_count_invalid")
+    return word_count, paragraph_count
 
 
 def _bounded(value: Any, limit: int, field: str) -> str:
@@ -83,6 +116,7 @@ class TextOnlyContentDraftingMissionAdapter:
             context.inputs.get("brief") or context.objective, 3000, "brief"
         )
         brand_name = str(context.inputs.get("brand_name") or "").strip()[:200]
+        brand_slug = str(context.inputs.get("brand_slug") or "").strip().casefold()[:120]
         audience = str(context.inputs.get("audience") or "").strip()[:800]
         voice = str(context.inputs.get("voice") or "").strip()[:500]
         platform = str(context.inputs.get("platform") or "facebook").strip().lower()[:40]
@@ -136,6 +170,22 @@ class TextOnlyContentDraftingMissionAdapter:
                 side_effect_class="read_only",
             )
 
+        try:
+            editorial_guide = _ships_editorial_guide(brand_name, brand_slug)
+        except Exception as exc:
+            return EngineContribution(
+                engine_id=self.engine_id, capability=context.capability,
+                task_id=context.task_id, mission_id=context.mission_id,
+                workspace_id=context.workspace_id, status="unavailable",
+                summary="Drafting held because the required brand editorial contract is unavailable.",
+                limitations=["The Ships & Shrugs editorial guide could not be loaded; no draft was requested."],
+                source_metadata={"draft_only": True, "editorial_contract_unavailable": True,
+                                 "error_type": type(exc).__name__, "publish_invoked": False},
+                correlation_id=context.correlation_id, started_at=started,
+                finished_at=datetime.now(timezone.utc), authority="none",
+                side_effect_class="read_only",
+            )
+
         prompt_data = {
             "topic": topic,
             "brief": brief,
@@ -156,13 +206,19 @@ class TextOnlyContentDraftingMissionAdapter:
             "Keep the internal rationale to one concise factual sentence of at most 240 characters; "
             "it is diagnostic metadata, not part of the caption. "
             "Do not end with a question or a question-shaped engagement hook. "
-            "Return only the requested structured draft. This is text drafting only: "
+            "The selected topic is fixed by the Knowledge Base and is not an output field. "
+            "Do not change, broaden, or substitute the topic. "
+            + (("Apply this trusted brand editorial contract as binding style guidance. "
+                 "For Ships & Shrugs, aim for 150-180 words when the supplied material supports it; "
+                 "80 words is the hard minimum and 180 is the hard maximum, in 3-5 short paragraphs. "
+                 "If evidence cannot support that shape, do not pad or invent; the deterministic "
+                 "quality gate will reject an underdeveloped draft.\n" + editorial_guide + "\n\n")
+               if editorial_guide else "")
+            + "Return only the requested structured draft. This is text drafting only: "
             "do not request or create images, render media, save content history, "
             "create scheduled posts, invoke integrations, or publish.\n\n"
-            "The selected topic is fixed by the Knowledge Base and is not an output field. " +
-            "Do not change, broaden, or substitute the topic. " +
-            "Draft contract: " + json.dumps(_DRAFT_SCHEMA, separators=(",", ":")) +
-            "\nInput: " + json.dumps(prompt_data, ensure_ascii=False, separators=(",", ":"))
+            + "Draft contract: " + json.dumps(_DRAFT_SCHEMA, separators=(",", ":"))
+            + "\nInput: " + json.dumps(prompt_data, ensure_ascii=False, separators=(",", ":"))
         )
 
         result = await self._get_gateway().complete_async_structured(
@@ -199,6 +255,10 @@ class TextOnlyContentDraftingMissionAdapter:
             caption = _bounded(data.get("caption"), 3000, "caption")
             if caption.endswith("?"):
                 raise ValueError("content_draft_must_not_end_with_question")
+            ships_word_count = None
+            ships_paragraph_count = None
+            if editorial_guide:
+                ships_word_count, ships_paragraph_count = _validate_ships_caption_shape(caption)
             (
                 rationale,
                 rationale_truncated,
@@ -257,6 +317,11 @@ class TextOnlyContentDraftingMissionAdapter:
                 "media_rendered": False,
                 "content_history_mutated": False,
                 "publish_invoked": False,
+                **({
+                    "editorial_contract": "ships_and_shrugs_engineering_short_form",
+                    "caption_word_count": ships_word_count,
+                    "caption_paragraph_count": ships_paragraph_count,
+                } if editorial_guide else {}),
             },
             correlation_id=context.correlation_id,
             started_at=started,

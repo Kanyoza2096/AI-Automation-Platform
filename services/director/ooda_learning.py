@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 
 
 OODA_SCHEMA = "kdo.ooda-cycle.v1"
@@ -90,8 +90,12 @@ class LearningSignal:
     capability: str
     value: float
     evidence_refs: tuple[str, ...]
+    verification_id: str = ""
+    verifier_id: str = ""
+    producer_id: str = ""
+    verification_record: Mapping[str, Any] = field(default_factory=dict)
     recorded_at: str = field(default_factory=_now)
-    schema_version: str = "kdo.ooda-learning-signal.v1"
+    schema_version: str = "kdo.director.ooda-learning-signal.v1"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -104,6 +108,10 @@ class LearningSignal:
             "capability": self.capability,
             "value": self.value,
             "evidence_refs": list(self.evidence_refs),
+            "verification_id": self.verification_id,
+            "verifier_id": self.verifier_id,
+            "producer_id": self.producer_id,
+            "verification_record": dict(self.verification_record),
             "recorded_at": self.recorded_at,
             "execution_authority_granted": False,
         }
@@ -118,6 +126,8 @@ class PolicyProposal:
     status: str
     reviewed_by: str | None = None
     review_reason: str | None = None
+    activated_by: str | None = None
+    rolled_back_by: str | None = None
     rollback_to: str | None = None
     schema_version: str = PROPOSAL_SCHEMA
 
@@ -139,19 +149,63 @@ class PolicyProposal:
             "status": self.status,
             "reviewed_by": self.reviewed_by,
             "review_reason": self.review_reason,
+            "activated_by": self.activated_by,
+            "rolled_back_by": self.rolled_back_by,
             "rollback_to": self.rollback_to,
             "execution_authority_granted": False,
         }
 
 
 class OODALearner:
-    def __init__(self, *, verification_authority: Any = None, evidence_registry: Any = None) -> None:
+    def __init__(
+        self,
+        *,
+        verification_authority: Any = None,
+        evidence_registry: Any = None,
+        store: Any = None,
+    ) -> None:
         self.verification_authority = verification_authority
         self.evidence_registry = evidence_registry
+        self.store = store
         self._signals: dict[str, LearningSignal] = {}
         self._by_cycle: dict[str, str] = {}
         self._proposals: dict[str, PolicyProposal] = {}
         self._quarantine: list[dict[str, Any]] = []
+
+    @staticmethod
+    def _signal_from_dict(value: Mapping[str, Any]) -> LearningSignal:
+        return LearningSignal(
+            signal_id=str(value.get("signal_id") or ""),
+            cycle_id=str(value.get("cycle_id") or ""),
+            workspace_id=str(value.get("workspace_id") or ""),
+            mission_id=str(value.get("mission_id") or ""),
+            task_id=str(value.get("task_id") or ""),
+            capability=str(value.get("capability") or ""),
+            value=float(value.get("value")),
+            evidence_refs=tuple(str(item) for item in value.get("evidence_refs") or ()),
+            verification_id=str(value.get("verification_id") or ""),
+            verifier_id=str(value.get("verifier_id") or ""),
+            producer_id=str(value.get("producer_id") or ""),
+            verification_record=dict(value.get("verification_record") or {}),
+            recorded_at=str(value.get("recorded_at") or _now()),
+            schema_version=str(value.get("schema_version") or "kdo.director.ooda-learning-signal.v1"),
+        )
+
+    @staticmethod
+    def _proposal_from_dict(value: Mapping[str, Any]) -> PolicyProposal:
+        return PolicyProposal(
+            proposal_id=str(value.get("proposal_id") or ""),
+            workspace_id=str(value.get("workspace_id") or ""),
+            signal_id=str(value.get("signal_id") or ""),
+            change=str(value.get("change") or ""),
+            status=str(value.get("status") or ""),
+            reviewed_by=str(value.get("reviewed_by")) if value.get("reviewed_by") is not None else None,
+            review_reason=str(value.get("review_reason")) if value.get("review_reason") is not None else None,
+            activated_by=str(value.get("activated_by")) if value.get("activated_by") is not None else None,
+            rolled_back_by=str(value.get("rolled_back_by")) if value.get("rolled_back_by") is not None else None,
+            rollback_to=str(value.get("rollback_to")) if value.get("rollback_to") is not None else None,
+            schema_version=str(value.get("schema_version") or PROPOSAL_SCHEMA),
+        )
 
     def _has_trusted_evidence(self, cycle: OODACycle) -> bool:
         from services.director.evidence_verification import VerificationRecord
@@ -197,6 +251,7 @@ class OODALearner:
         existing = self._by_cycle.get(cycle.cycle_id)
         if existing:
             return self._signals[existing]
+        verification = cycle.verification
         signal = LearningSignal(
             signal_id="signal:" + hashlib.sha256(cycle.cycle_id.encode()).hexdigest()[:32],
             cycle_id=cycle.cycle_id,
@@ -206,12 +261,31 @@ class OODALearner:
             capability=cycle.capability,
             value=OUTCOME_VALUES[cycle.outcome],
             evidence_refs=cycle.evidence_refs,
+            verification_id=str(getattr(verification, "verification_id", "") or ""),
+            verifier_id=str(getattr(verification, "verifier_id", "") or ""),
+            producer_id=str(getattr(verification, "producer_id", "") or ""),
+            verification_record=verification.to_dict(),
         )
+        if self.store is not None:
+            try:
+                signal = self._signal_from_dict(self.store.record_signal(signal.to_dict()))
+            except Exception as exc:
+                raise OODALearningError("ooda_signal_persistence_unavailable") from exc
         self._signals[signal.signal_id] = signal
         self._by_cycle[cycle.cycle_id] = signal.signal_id
         return signal
 
     def signals_for(self, workspace_id: str) -> tuple[LearningSignal, ...]:
+        if self.store is not None:
+            try:
+                persisted = self.store.list_signals(str(workspace_id), limit=100)
+                signals = tuple(self._signal_from_dict(item) for item in persisted)
+            except Exception as exc:
+                raise OODALearningError("ooda_signal_read_unavailable") from exc
+            for signal in signals:
+                self._signals[signal.signal_id] = signal
+                self._by_cycle[signal.cycle_id] = signal.signal_id
+            return signals
         return tuple(
             signal
             for signal in self._signals.values()
@@ -230,6 +304,19 @@ class OODALearner:
         rollback_to: str | None = None,
     ) -> PolicyProposal:
         signal = self._signals.get(str(signal_id))
+        if signal is None and self.store is not None:
+            try:
+                persisted_signal = self.store.get_signal(str(signal_id))
+                signal = (
+                    self._signal_from_dict(persisted_signal)
+                    if isinstance(persisted_signal, Mapping)
+                    else None
+                )
+            except Exception as exc:
+                raise OODALearningError("ooda_signal_read_unavailable") from exc
+            if signal is not None:
+                self._signals[signal.signal_id] = signal
+                self._by_cycle[signal.cycle_id] = signal.signal_id
         if signal is None:
             raise OODALearningError("proposal_signal_not_found")
         proposal = PolicyProposal(
@@ -242,6 +329,13 @@ class OODALearner:
             status="PROPOSED",
             rollback_to=str(rollback_to).strip() if rollback_to else None,
         )
+        if self.store is not None:
+            try:
+                proposal = self._proposal_from_dict(
+                    self.store.record_proposal(proposal.to_dict())
+                )
+            except Exception as exc:
+                raise OODALearningError("ooda_proposal_persistence_unavailable") from exc
         self._proposals[proposal.proposal_id] = proposal
         return proposal
 
@@ -254,23 +348,65 @@ class OODALearner:
         reason: str,
     ) -> PolicyProposal:
         proposal = self._proposal(proposal_id)
+        reviewer_id = _text(reviewer, "proposal_reviewer")
+        review_reason = _text(reason, "proposal_review_reason", limit=1000)
+        new_status = "APPROVED" if approve else "REJECTED"
         if proposal.status != "PROPOSED":
+            if (
+                self.store is not None
+                and proposal.status == new_status
+                and proposal.reviewed_by == reviewer_id
+                and proposal.review_reason == review_reason
+            ):
+                return proposal
             raise OODALearningError("proposal_not_reviewable")
-        updated = replace(
-            proposal,
-            status="APPROVED" if approve else "REJECTED",
-            reviewed_by=_text(reviewer, "proposal_reviewer"),
-            review_reason=_text(reason, "proposal_review_reason", limit=1000),
-        )
+        if self.store is not None:
+            try:
+                updated = self._proposal_from_dict(
+                    self.store.transition_proposal(
+                        workspace_id=proposal.workspace_id,
+                        proposal_id=proposal.proposal_id,
+                        expected_status="PROPOSED",
+                        new_status=new_status,
+                        actor_id=reviewer_id,
+                        reason=review_reason,
+                    )
+                )
+            except Exception as exc:
+                raise OODALearningError("ooda_proposal_transition_unavailable") from exc
+        else:
+            updated = replace(
+                proposal,
+                status=new_status,
+                reviewed_by=reviewer_id,
+                review_reason=review_reason,
+            )
         self._proposals[proposal_id] = updated
         return updated
 
     def activate(self, *, proposal_id: str, activated_by: str) -> PolicyProposal:
         proposal = self._proposal(proposal_id)
+        actor_id = _text(activated_by, "proposal_activated_by")
         if proposal.status != "APPROVED":
+            if self.store is not None and proposal.status == "ACTIVE" and proposal.activated_by == actor_id:
+                return proposal
             raise OODALearningError("proposal_not_approved")
-        _text(activated_by, "proposal_activated_by")
-        updated = replace(proposal, status="ACTIVE")
+        if self.store is not None:
+            try:
+                updated = self._proposal_from_dict(
+                    self.store.transition_proposal(
+                        workspace_id=proposal.workspace_id,
+                        proposal_id=proposal.proposal_id,
+                        expected_status="APPROVED",
+                        new_status="ACTIVE",
+                        actor_id=actor_id,
+                        reason="approved proposal activated",
+                    )
+                )
+            except Exception as exc:
+                raise OODALearningError("ooda_proposal_transition_unavailable") from exc
+        else:
+            updated = replace(proposal, status="ACTIVE")
         self._proposals[proposal_id] = updated
         return updated
 
@@ -278,22 +414,58 @@ class OODALearner:
         self, *, proposal_id: str, rolled_back_by: str, reason: str
     ) -> PolicyProposal:
         proposal = self._proposal(proposal_id)
+        actor_id = _text(rolled_back_by, "proposal_rolled_back_by")
+        rollback_reason = _text(reason, "proposal_rollback_reason", limit=1000)
         if proposal.status != "ACTIVE":
+            if (
+                self.store is not None
+                and proposal.status == "ROLLED_BACK"
+                and proposal.rolled_back_by == actor_id
+                and proposal.review_reason == rollback_reason
+            ):
+                return proposal
             raise OODALearningError("proposal_not_active")
-        _text(rolled_back_by, "proposal_rolled_back_by")
-        updated = replace(
-            proposal,
-            status="ROLLED_BACK",
-            review_reason=_text(reason, "proposal_rollback_reason", limit=1000),
-        )
+        if self.store is not None:
+            try:
+                updated = self._proposal_from_dict(
+                    self.store.transition_proposal(
+                        workspace_id=proposal.workspace_id,
+                        proposal_id=proposal.proposal_id,
+                        expected_status="ACTIVE",
+                        new_status="ROLLED_BACK",
+                        actor_id=actor_id,
+                        reason=rollback_reason,
+                    )
+                )
+            except Exception as exc:
+                raise OODALearningError("ooda_proposal_transition_unavailable") from exc
+        else:
+            updated = replace(
+                proposal,
+                status="ROLLED_BACK",
+                review_reason=rollback_reason,
+            )
         self._proposals[proposal_id] = updated
         return updated
 
     def proposal(self, proposal_id: str) -> PolicyProposal | None:
-        return self._proposals.get(str(proposal_id))
+        proposal = self._proposals.get(str(proposal_id))
+        if proposal is not None:
+            return proposal
+        if self.store is None:
+            return None
+        try:
+            persisted = self.store.get_proposal(str(proposal_id))
+        except Exception as exc:
+            raise OODALearningError("ooda_proposal_read_unavailable") from exc
+        if not isinstance(persisted, Mapping):
+            return None
+        proposal = self._proposal_from_dict(persisted)
+        self._proposals[proposal.proposal_id] = proposal
+        return proposal
 
     def _proposal(self, proposal_id: str) -> PolicyProposal:
-        proposal = self._proposals.get(str(proposal_id))
+        proposal = self.proposal(proposal_id)
         if proposal is None:
             raise OODALearningError("proposal_not_found")
         return proposal

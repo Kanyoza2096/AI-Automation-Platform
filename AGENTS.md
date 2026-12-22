@@ -290,47 +290,51 @@ single decision path, blackboard wiring into the worker runtime.
 - Running pytest in this repo mutates tracked `*.pyc` files; restore with
   `git checkout -- '*.pyc'` before committing.
 
-## PR #859 correctness pass (2026-12-21)
+## Phase 2: bounded adaptive swarm colony (2026-12-20)
 
-Branch `fix/phase4-content-routing-correctness` from PR #859 head `94520d79`
-(base `staging` @ `4446635`). Four verified operational defects fixed, additive
-only; workspace isolation, fail-closed legacy publishing, Director authority and
-reversibility preserved.
+Branch `feat/director-bounded-swarm-colony` (from `staging`). Contract:
+`docs/DIRECTOR_BOUNDED_SWARM_COLONY.md`.
 
-1. Manual intake idempotency regression. Both manual entry points minted a fresh
-   `uuid4()` request nonce per call and ignored `Idempotency-Key`, so a client
-   retry became a second mission. Added `derive_manual_request_nonce()` (uuid5
-   over `workspace|key`) in `scheduled_mission_requests.py`; `bot_control.force_post`
-   and `workflows.workflow_trigger` now read the `Idempotency-Key` header (or body
-   `idempotency_key`) and pass it through. Same key -> same `request_id`/
-   `request_fingerprint` -> inbox `ON CONFLICT` dedupes. Same key + different
-   payload surfaces as a 503 conflict (fail closed).
-2. Eligibility lookup failure acknowledged a job. `_dispatch_admitted_mission`
-   caught a brand-lookup exception, logged, then fell through to
-   `brand_not_found` -> returned `True` (ack), stranding the already-admitted
-   mission. Now a lookup exception returns `False` (retryable, lease
-   re-delivers). Genuine missing/inactive brand stays a safe hold (`True`).
-3. Fence after RUNNING. `_trigger_workflow` claims the automation job `RUNNING`
-   then hits the unconditional legacy-publish fence and returned `False` without
-   a terminal transition -> job stuck RUNNING/leased. The fence now parks a
-   claimed RUNNING job via `hold_for_reconciliation` (`LEGACY_PUBLISH_FENCED`,
-   STALE), a non-FAILED hold that the FAILED sweeper will not requeue.
-4. Kill-switch malformed values. `director_content_routing_enabled()` treated
-   unknown values as enabled. Now `invalid` fails closed (content held) and is
-   surfaced via `director_content_routing_flag_status()` + an error log.
+- `migrations/234_director_bounded_swarm_colony.sql` - additive durable
+  blackboard (`director_colony_blackboard`), signals
+  (`director_colony_signals`) and atomic expiring claims
+  (`director_colony_claims`), with service-role-only RPCs and mission/workspace
+  scope checks. No existing object altered. Rollback statements in the file.
+- `services/director/orchestration/colony.py` - allocation (dependency blockers,
+  capability/engine matching, duplicate work, concurrency cap), claim lifecycle,
+  bounded peer context, result publication, cancellation-safe release.
+- `MissionRuntimeStore` gained colony read/publish/claim/release/expiry methods.
+- The live `POST /missions/{id}/orchestration/worker-wave` route now calls
+  `run_coordinated_wave`, which still delegates execution to `run_spawned_wave`.
+  Replay returns the persisted receipt; a reused key with a different agent set
+  is rejected.
+- New read/resolve routes are gated by
+  `KDO_DIRECTOR_COLONY_OBSERVABILITY_ENABLED`.
+- Deliberately did not touch `worker_loop.py` / `dispatch_gate.py` (PR #856) or
+  the `api.py` regions used by #853/#855/#857.
+- Verified locally: 28 colony unit tests, 3 colony API tests, 7 real PostgreSQL
+  migration/concurrency tests (PostgreSQL 17), 146 focused director tests, and a
+  broad director subset (1945 passed) with no new failures versus `staging`.
+- Open: revision path per task, full artifact bodies (currently bounded summary
+  plus `content_ref`), automatic blocker resolution (operator-only today).
 
-CI: added `.github/workflows/director-content-routing-tests.yml` (runs the 12
-central routing test files + 4 new regression files). Repaired
-`post-scheduler-director-hold-tests.yml`, which referenced two nonexistent test
-files and always skipped; it now runs the real safe-hold files and still picks
-up the dependent-PR files if present. New tests: `test_manual_content_intake_idempotency.py`,
-`test_processor_eligibility_lookup_retry.py`, `test_scheduler_fence_job_state.py`,
-`test_content_routing_kill_switch.py` (32 tests). 171 affected tests pass; the 20
-failures in a wider sweep are identical on unmodified #859 head (stale
-`trend_publish_bridge` / source-string assertions), i.e. pre-existing.
+## Bounded swarm colony Phase 2 (2026-12-20, branch `feat/director-bounded-swarm-colony`, PR #862)
 
-Known remaining blocker (not in scope): if the Director event bus publish fails
-*after* a durable manual receipt, the request stays durable but no event is
-produced and no sweeper re-dispatches it; the caller gets a safe 503. Needs a
-re-dispatch sweeper or transactional outbox.
-
+- Durable colony substrate: migration 234 (`director_colony_blackboard`,
+  `director_colony_signals`, `director_colony_claims` + atomic RPCs),
+  `orchestration/colony.py` (`run_coordinated_wave`), and store wrappers.
+- The live `POST /missions/{id}/orchestration/worker-wave` route now calls
+  `_require_worker_wave_dispatch_context` after task-derived objectives/inputs
+  and before any colony claim. It requires Phase 4 PR #859's
+  `MissionOrchestrationRuntime.mission_context` and fails closed:
+  503 `worker_wave_context_unavailable:*` for missing builder/exception/None,
+  409 `worker_wave_context_blocked:<codes>` for blockers.
+- Do not merge #862 before #859. Both edit the same `run_mission_worker_wave`
+  block; resolve by keeping the guard call and `run_coordinated_wave`, dropping
+  #859's inline `wave_context` block.
+- Tests: `tests/test_director_colony.py` (31), `tests/test_director_colony_api.py` (3),
+  `tests/test_director_colony_dispatch_integration.py` (6),
+  `tests/test_director_colony_claims_postgres.py` (8, opt-in),
+  `tests/director/test_worker_wave_task_binding_contract.py` (13 incl. 2 guard contracts).
+- CI: colony tests added to `director-swarm-focused-tests.yml` (`swarm-focused` and
+  `worker-wave-postgres-concurrency`).
