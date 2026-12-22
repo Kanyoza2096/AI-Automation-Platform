@@ -8380,6 +8380,16 @@ def create_app(director: Director, *, redis_client=None):
     from .workload_identity_api import install_director_workload_identity
     install_director_workload_identity(app, redis_client=redis_client)
 
+    from .skills.api import register_skill_routes
+    register_skill_routes(
+        app,
+        director=director,
+        require_auth=_require_auth,
+        require_workspace_mission=_require_workspace_mission,
+        require_human_operator=_require_human_workspace_operator,
+        get_runtime=_get_mission_runtime,
+    )
+
     return app
 
 
