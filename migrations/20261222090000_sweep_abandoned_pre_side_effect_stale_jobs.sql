@@ -23,7 +23,9 @@
 --   2. It is a scheduled content_publish slot with no provider post id and no
 --      publish evidence in its result.
 --   3. Exactly one workflow_checkpoint exists and it is in_progress with
---      current_step_state='running' (the vanished-worker cursor).
+--      current_step_state='running' (the vanished-worker cursor). Two or more
+--      checkpoints matching the full job identity are ambiguous: the row is
+--      protected, never reduced to one with LIMIT 1.
 --   4. external_action_state is empty: before_step() records 'starting' for an
 --      external-action step in the same compare-and-set as 'running', so an
 --      empty map proves no external step was ever started.
@@ -58,6 +60,7 @@ DECLARE
     v_reasons JSONB := '{}'::JSONB;
     v_has_evidence_surfaces BOOLEAN;
     v_inserted INTEGER := 0;
+    v_checkpoint_count INTEGER;
     v_has_more BOOLEAN := FALSE;
     v_step_order TEXT[];
     v_completed TEXT[];
@@ -134,6 +137,10 @@ BEGIN
                             COALESCE(step->>'step_name', ''))
                       ~ '(publish|publishing|action_kernel|social_api)'
            )
+           -- Select the job when at least one full-identity checkpoint exists.
+           -- Duplicates are deliberately not filtered out here: they must reach
+           -- the locked revalidation so they are reported as protected instead
+           -- of being silently archived.
            AND EXISTS (
                SELECT 1
                  FROM public.workflow_checkpoints c
@@ -176,6 +183,37 @@ BEGIN
         v_cursor_updated := v_job.updated_at;
         v_cursor_id := v_job.id;
 
+        -- Lock every checkpoint that matches the job identity so a duplicate
+        -- cannot be hidden by a single-row lookup, then require exactly one.
+        PERFORM 1
+          FROM public.workflow_checkpoints c
+         WHERE c.automation_job_id = v_job.job_id
+           AND c.workspace_id = v_job.workspace_id
+           AND c.brand_id = v_job.brand_id
+           AND c.idempotency_key = v_job.idempotency_key
+           AND (c.automation_job_pk IS NULL OR c.automation_job_pk = ''
+                OR c.automation_job_pk = v_job.id)
+         FOR UPDATE;
+
+        SELECT count(*)
+          INTO v_checkpoint_count
+          FROM public.workflow_checkpoints c
+         WHERE c.automation_job_id = v_job.job_id
+           AND c.workspace_id = v_job.workspace_id
+           AND c.brand_id = v_job.brand_id
+           AND c.idempotency_key = v_job.idempotency_key
+           AND (c.automation_job_pk IS NULL OR c.automation_job_pk = ''
+                OR c.automation_job_pk = v_job.id);
+
+        IF v_checkpoint_count <> 1 THEN
+            v_protected := array_append(v_protected, v_job.job_id);
+            v_reasons := jsonb_set(
+                v_reasons, ARRAY['protected:checkpoint_ambiguous'],
+                to_jsonb(COALESCE((v_reasons->>'protected:checkpoint_ambiguous')::INTEGER, 0) + 1), true
+            );
+            CONTINUE;
+        END IF;
+
         SELECT c.*
           INTO v_checkpoint
           FROM public.workflow_checkpoints c
@@ -185,8 +223,6 @@ BEGIN
            AND c.idempotency_key = v_job.idempotency_key
            AND (c.automation_job_pk IS NULL OR c.automation_job_pk = ''
                 OR c.automation_job_pk = v_job.id)
-         ORDER BY c.updated_at DESC, c.checkpoint_id ASC
-         LIMIT 1
          FOR UPDATE;
 
         IF NOT FOUND THEN

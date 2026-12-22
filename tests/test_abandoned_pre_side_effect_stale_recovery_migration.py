@@ -137,3 +137,17 @@ def test_rpc_is_bounded_and_paginated():
     assert "(j.updated_at, j.id) > (p_after_updated_at, COALESCE(p_after_id, ''))" in body
     assert "'next_cursor'" in body
     assert "LIMIT v_limit" in body
+
+
+def test_exactly_one_checkpoint_identity_is_enforced_under_lock():
+    body = _body(_sql(), "sweep_abandoned_pre_side_effect_stale_jobs")
+    # Ambiguity is resolved under lock: every identity-matching checkpoint is
+    # locked, then counted, and anything other than exactly one is protected.
+    assert "PERFORM 1" in body
+    assert "SELECT count(*)" in body
+    assert "INTO v_checkpoint_count" in body
+    assert "IF v_checkpoint_count <> 1 THEN" in body
+    assert "protected:checkpoint_ambiguous" in body
+    # A single-row lookup must not mask duplicate matching checkpoints.
+    assert "LIMIT 1" not in body
+    assert "ORDER BY c.updated_at DESC" not in body

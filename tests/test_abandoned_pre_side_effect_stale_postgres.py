@@ -533,6 +533,40 @@ def test_cursor_mismatch_is_protected(conn):
     assert status_of(conn, "pub_cursor") == "STALE"
 
 
+def test_two_matching_checkpoints_are_protected_not_masked(conn):
+    # Two checkpoints share the full job identity (only workflow_name differs,
+    # which the unique key permits). Selecting one with LIMIT 1 would hide the
+    # other and archive a job with ambiguous checkpoint history.
+    insert_job(conn, job_id="pub_dup")
+    insert_checkpoint(
+        conn,
+        job_id="pub_dup",
+        checkpoint_id="chk_pub_dup_a",
+        workflow_name="PostPublishWorkflow",
+    )
+    insert_checkpoint(
+        conn,
+        job_id="pub_dup",
+        checkpoint_id="chk_pub_dup_b",
+        workflow_name="PostPublishRecoveryWorkflow",
+    )
+
+    result = sweep(conn)
+
+    assert result["archived_count"] == 0
+    assert result["protected_count"] == 1
+    assert result["archived"] == []
+    assert result["protected"] == ["pub_dup"]
+    assert result["reason_counts"]["protected:checkpoint_ambiguous"] == 1
+    assert status_of(conn, "pub_dup") == "STALE"
+    assert archived_row(conn, "pub_dup") is None
+    remaining = conn.execute(
+        "SELECT status, count(*) FROM public.workflow_checkpoints "
+        "WHERE automation_job_id = 'pub_dup' GROUP BY status"
+    ).fetchall()
+    assert remaining == [("in_progress", 2)]
+
+
 # ── Tenant isolation ──────────────────────────────────────────────────────
 
 
