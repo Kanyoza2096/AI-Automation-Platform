@@ -297,6 +297,13 @@ class MissionWorkerWaveBatchReconciliationBody(MissionWorkerWaveReconciliationBo
     max_waves: int = Field(5, ge=1, le=25)
 
 
+class MissionPublicationReconciliationBody(BaseModel):
+    # Both fields are optional. The mission's own recorded receipts are the
+    # scope; ``outbox_id`` only narrows to one already-linked outbox.
+    outbox_id: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    correlation_id: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+
 class MissionTaskRecoveryReviewBody(BaseModel):
     decision: str = Field(..., pattern="^(hold|request_reconciliation)$")
     reason: str = Field(..., min_length=1, max_length=1000)
@@ -722,6 +729,83 @@ async def _require_worker_wave_dispatch_context(
             "worker_wave_context_blocked:" + ",".join(blockers),
         )
     return context
+
+def _publication_outbox_record(item: Any) -> Dict[str, Any]:
+    """Project a durable outbox item into the bounded reconciliation input."""
+    handoff = None
+    payload = getattr(item, "payload", None)
+    if isinstance(payload, Mapping):
+        raw = payload.get("director_handoff")
+        if isinstance(raw, Mapping):
+            handoff = {
+                "mission_id": raw.get("mission_id"),
+                "workspace_plan_id": raw.get("workspace_plan_id"),
+                "draft_task_id": raw.get("draft_task_id"),
+                "knowledge_task_id": raw.get("knowledge_task_id"),
+                "plan_fingerprint": raw.get("plan_fingerprint"),
+                "trigger_source": raw.get("trigger_source"),
+            }
+
+    def _iso(value: Any) -> Any:
+        if value is None:
+            return None
+        isoformat = getattr(value, "isoformat", None)
+        return isoformat() if callable(isoformat) else value
+
+    return {
+        "outbox_id": getattr(item, "id", None),
+        "workspace_id": getattr(item, "workspace_id", None),
+        "status": getattr(item, "status", None),
+        "platform": getattr(item, "platform", None),
+        "automation_job_id": getattr(item, "automation_job_id", None),
+        "correlation_id": getattr(item, "correlation_id", None),
+        "platform_post_reference_present": bool(getattr(item, "platform_post_id", None)),
+        "updated_at": _iso(getattr(item, "updated_at", None)),
+        "published_at": _iso(getattr(item, "published_at", None)),
+        "handoff": handoff,
+    }
+
+
+class PublicationOutboxLookupUnavailable(RuntimeError):
+    """The durable outbox could not be read, so absence is not established."""
+
+
+def _load_publication_outbox_records(
+    receipts: Any, *, workspace_id: str
+) -> Dict[str, Dict[str, Any]]:
+    """Read the durable outbox rows referenced by a mission's receipts.
+
+    Tenant-scoped: ``publish_outbox.get`` returns ``None`` for a row owned by a
+    different workspace, so a cross-workspace id can never be reconciled into
+    this mission. A confirmed ``None`` is a missing row; an import or read
+    exception raises ``PublicationOutboxLookupUnavailable`` so callers can
+    return an unavailable response without recording false missing evidence.
+    """
+    records: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(receipts, list) or not workspace_id:
+        return records
+    try:
+        from core.publish_outbox import publish_outbox
+    except Exception as exc:
+        raise PublicationOutboxLookupUnavailable("outbox_lookup_unavailable") from exc
+    seen = set()
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
+            continue
+        outbox_id = str(receipt.get("outbox_id") or "").strip()
+        if not outbox_id or outbox_id in seen:
+            continue
+        seen.add(outbox_id)
+        try:
+            item = publish_outbox.get(outbox_id, workspace_id)
+        except Exception as exc:
+            raise PublicationOutboxLookupUnavailable(
+                "outbox_lookup_unavailable"
+            ) from exc
+        if item is None:
+            continue
+        records[outbox_id] = _publication_outbox_record(item)
+    return records
 
 
 def create_app(director: Director, *, redis_client=None):
@@ -2181,6 +2265,111 @@ def create_app(director: Director, *, redis_client=None):
             "canonical_task_state_changed": False,
             "human_approval_required": False, "mission_execution_authority_changed": False,
             "provider_publication_confirmed": False,
+        }
+
+    @app.post("/missions/{mission_id}/orchestration/publication/reconcile")
+    async def reconcile_mission_publication_receipts(
+        mission_id: str,
+        request: Request,
+        body: Optional[MissionPublicationReconciliationBody] = None,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Append terminal publication receipts observed from the durable outbox.
+
+        The durable outbox is authoritative for the publication outcome. This
+        route only records a terminal outbox status already linked to the
+        mission; it never publishes, executes a task, grants authority, or
+        marks verification. A missing or conflicting outbox row fails closed.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
+
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except Exception as exc:
+            log.warning(
+                "Director publication reconciliation mission read failed: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(503, "Mission review data is temporarily unavailable") from exc
+
+        state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+        try:
+            outbox_records = _load_publication_outbox_records(
+                state.get("publication_receipts"), workspace_id=workspace_id
+            )
+        except PublicationOutboxLookupUnavailable as exc:
+            log.warning(
+                "Director publication outbox lookup unavailable mission_id=%s",
+                mission_id,
+            )
+            raise HTTPException(
+                503, "Publication outbox is temporarily unavailable"
+            ) from exc
+        correlation_id = (
+            (body.correlation_id if body and body.correlation_id else None) or mission_id
+        )
+        requested_outbox_id = (body.outbox_id if body and body.outbox_id else None)
+        try:
+            result = await runtime.reconcile_publication_receipts(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                outbox_records=outbox_records,
+                correlation_id=correlation_id,
+                outbox_id=requested_outbox_id,
+            )
+        except (MissionRuntimeConflict, MissionRuntimeNotFound, MissionTransitionRejected, ValueError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning(
+                "Director publication reconciliation failed: %s", type(exc).__name__
+            )
+            raise HTTPException(503, "Publication reconciliation could not be confirmed") from exc
+
+        if result.get("has_blocked") or result.get("concurrency_conflict"):
+            log.warning(
+                "Director publication reconciliation blocked mission_id=%s "
+                "outcomes=%s",
+                mission_id,
+                [item.get("outcome") for item in (result.get("blocked") or [])][:10],
+            )
+
+        projection_state = dict(state)
+        projection_state["publication_receipts"] = result.get("publication_receipts") or []
+        projection = _publication_projection(
+            projection_state,
+            workspace_id=workspace_id,
+            task_statuses=state.get("task_status"),
+        )
+        return {
+            "accepted": not result.get("has_blocked") and not result.get("concurrency_conflict"),
+            "mission_id": mission_id,
+            "workspace_id": workspace_id,
+            "appended_count": len(result.get("appended_outbox_ids") or []),
+            "appended_outbox_ids": result.get("appended_outbox_ids") or [],
+            "outcomes": result.get("outcomes") or [],
+            "blocked": result.get("blocked") or [],
+            "concurrency_conflict": bool(result.get("concurrency_conflict")),
+            "mission_version": result.get("mission_version"),
+            "mission_status": result.get("status"),
+            "mission_phase": result.get("phase"),
+            "publication": projection,
+            "canonical_task_state_changed": False,
+            "mission_execution_authority_changed": False,
+            "provider_publication_confirmed": projection.get("classification") == "published",
+            "authority": "none",
+            "advisory_only": True,
+            "execution_authority_granted": False,
+            "publish_authority_changed": False,
+            "verification_status": "not_verified",
         }
 
     @app.get("/platform/incidents")
