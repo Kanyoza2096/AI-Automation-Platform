@@ -551,7 +551,7 @@ class KdoSystemTestingMcpAdapter:
             "identity_trust_model": "server_actor_registry_or_trusted_gateway_workspace_binding",
             "client_asserted_role_is_authoritative": False,
             "actor_registry_configured": bool(self.actor_roles) and not self.actor_registry_error,
-            "actor_registry_error": self.actor_registry_error,
+            "actor_registry_error": (None if self.gateway_workspaces and self.actor_registry_error == "mcp_actor_registry_not_configured" else self.actor_registry_error),
             "gateway_workspace_bindings_configured": bool(self.gateway_workspaces) and not self.gateway_workspace_error,
             "gateway_workspace_binding_count": len(self.gateway_workspaces),
             "gateway_workspace_binding_error": self.gateway_workspace_error,
