@@ -1,0 +1,72 @@
+name: Director Wave-Gate Contract
+
+# Runs the worker-wave dispatch-gate contract (503 unavailable / 409 blocked)
+# and the content-routing regression selection on the *combined* integration
+# lineage. The existing Director Content-Routing Regression workflow is
+# pull_request-only, so it is evaluated from the base branch and never runs on
+# a branch whose base lacks it (e.g. the #884 OODA lineage). This workflow is
+# triggered by push so it executes on the integration branch itself.
+on:
+  push:
+    branches:
+      - "integration/director-acceptance-consolidated"
+  pull_request:
+    paths:
+      - "services/director/api.py"
+      - "services/director/orchestration/worker_loop.py"
+      - "services/director/orchestration/dispatch_gate.py"
+      - "tests/test_phase4_lifecycle_api.py"
+      - ".github/workflows/director-wave-gate-contract.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: director-wave-gate-contract-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wave-gate-contract:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libcairo2-dev pkg-config python3-dev
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest beautifulsoup4
+      - name: Worker-wave dispatch-gate contract (503 unavailable / 409 blocked)
+        run: python -m pytest -q tests/test_phase4_lifecycle_api.py
+      - name: Content-routing and intake regressions
+        run: |
+          python -m pytest -q \
+            tests/test_universal_brand_content_routing.py \
+            tests/test_scheduler_manual_publishing_fence.py \
+            tests/test_manual_content_intake_idempotency.py \
+            tests/test_processor_eligibility_lookup_retry.py \
+            tests/test_scheduler_fence_job_state.py \
+            tests/test_content_routing_kill_switch.py
+      - name: Phase 4 lifecycle and routing-adjacent regressions
+        run: |
+          python -m pytest -q \
+            tests/test_phase4_organism_lifecycle_integration.py \
+            tests/test_mission_context_assembly.py \
+            tests/test_manual_publish_queue_dispatch.py \
+            tests/test_workflow_trigger_async.py \
+            tests/test_manual_brand_scoped_director_dispatch.py \
+            tests/test_brand_scheduler_queued_jobs.py \
+            tests/test_scheduler_dependency_binding.py \
+            tests/test_director_mission_reconciliation_handoff.py \
+            tests/test_scheduler_director_brand_allowlist.py
