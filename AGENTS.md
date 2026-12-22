@@ -386,13 +386,13 @@ Fix (additive, no schema change, no requeue, no publish):
   `KDO_ABANDONED_STALE_TEST_POSTGRES_DSN`, DB name must contain `test`), plus 3
   unit tests in `tests/test_failed_job_sweep.py`.
 
-DELEGATED reconciliation defect (investigated, NOT changed): the scheduler hands
-`automation_job_id = automation_jobs.id` (PK) to the Director, which forwards it
-to the outbox. `core/publish_outbox.process_item` resolves the job with
-`JobService.find_by_id()`, which filters on the `job_id` column, so a PK never
-matches; and `mark_published` refuses `DELEGATED -> PUBLISHED`. Result: all 18
-DELEGATED rows are stranded even when the publish succeeded (8 have published
-outbox rows with provider post IDs). Do not "fix" by mutating rows; a future
+DELEGATED reconciliation defect (investigated here, implemented in #899): the
+scheduler hands `automation_job_id = automation_jobs.id` (PK) to the Director,
+which forwards it to the outbox. `core/publish_outbox.process_item` resolved the
+job with `JobService.find_by_id()`, which filters on the `job_id` column, so a PK
+never matched; and `mark_published` refused `DELEGATED -> PUBLISHED`. Result: all
+18 DELEGATED rows were stranded even when the publish succeeded (8 have
+published outbox rows with provider post IDs). Do not "fix" by mutating rows; the
 change must resolve by both `id` and `job_id` and add an explicit
 `DELEGATED -> PUBLISHED` reconciliation, separately reviewed.
 
@@ -422,6 +422,56 @@ runs `run_failed_job_sweep_drain()` immediately. Regression guard:
 `dlq-recovery-regression.yml`). Remediation is operational: resume/upgrade the
 Render service so it deploys `c4f2b96`, or run the drain on an always-on
 process. Do not invoke the RPC or mutate job rows by hand.
+
+## DELEGATED job reconciliation defect (2026-12-22, branch `fix/delegated-job-publish-reconciliation`)
+
+Confirmed defect found while tracing PR #898: a scheduled slot handed to
+Director could publish successfully and still never close.
+
+- Identity split: the scheduler's durable handoff records
+  `automation_job_id = automation_jobs.id` (the primary key, required by
+  `evaluate_source_job_delegation` and `get_source_automation_job`), while
+  workflow publishers (`workflows/post_workflow.py`) record
+  `automation_jobs.job_id`. `JobService.find_by_id()` filters the `job_id`
+  column, so the outbox could never resolve the Director handoff and the job
+  stayed DELEGATED after a real publish.
+- `mark_published()` had no DELEGATED branch at all, so even a resolved
+  DELEGATED job raised instead of reconciling.
+- Fix: `JobService.resolve_job_identity()` resolves either identity, scoped to
+  one workspace (and optionally brand); two rows answering to one identifier
+  report `ambiguous_identity` and nothing is touched.
+  `mark_published(..., outbox_receipt=...)` closes DELEGATED -> PUBLISHED only
+  after `validate_publish_receipt` binds workspace/brand/idempotency/job
+  identity and `_attest_durable_publish_receipt` re-reads the durable
+  `publish_outbox` row (published + non-null post id). Nothing in that path
+  publishes; it only records an external fact.
+- `process_item` now leaves a DELEGATED job in DELEGATED while its publish runs
+  (there is no DELEGATED -> PUBLISHING edge) and leaves it DELEGATED on failure
+  paths too. Publish rejection for a delegated slot is deliberately an operator
+  reconciliation, not an automatic terminal state.
+- Also hardened `recover_safe_pre_publish_stale_job`: the outbox evidence guard
+  now checks both job identities, not only `job_id`.
+- No migration, no prod writes, no backfill. Existing orphaned DELEGATED rows
+  are not repaired automatically; the Director projection already reports them
+  as `mission_tasks_completed_job_still_delegated`.
+- Tests: `tests/test_delegated_job_publish_reconciliation.py` (48) plus a PK
+  case in `tests/test_job_service_safe_stale_recovery.py`.
+- Ordering guarantee (verified + regression-tested): publish -> receipt ->
+  `complete_publish_outbox` (lease-checked RPC) -> `_finalize_scheduled_post` ->
+  `_save` -> reconcile. The reconciler re-reads the row, so it can only close
+  the job after this worker durably owned `published`. A lost lease returns
+  before any job write and without `_save`, so a worker that lost the lease
+  cannot upsert its way to `published`.
+- Crash window: durable `published` outbox row + job still DELEGATED is
+  recoverable by re-running reconciliation from the durable row; nothing
+  republishes (the row is no longer claimable). No automatic sweep exists yet.
+- Not tightened on purpose: `published_at` is not required on the durable row.
+  Legacy stranded rows may predate that column being populated, and this path
+  exists to close them.
+- Known related gap (not fixed, needs a migration): the SQL sweep/recovery RPCs
+  in `20261215170000_autonomous_job_lifecycle_health_recovery.sql` compare
+  `publish_outbox.automation_job_id = automation_jobs.job_id`, so they also miss
+  PK-bound handoff rows. DELEGATED rows are excluded from those sweeps today.
 
 ## Dynamic skill ecosystem phase 2: live worker-wave integration (2026-12-22)
 
@@ -483,3 +533,32 @@ Branch `feat/director-dynamic-skill-ecosystem` (PR #900, base `staging` @
   plus the 5 related Director regression modules.
 - Residual risks are listed in `docs/DIRECTOR_DYNAMIC_SKILL_ECOSYSTEM.md`
   section 10.1.
+
+### Execution-time enforcement + migration 242 integrity (2026-12-22)
+
+Follow-up on PR #900 after auditing the Phase 2 claim. The plan previously only
+changed dependency grouping; `run_spawned_wave` still called
+`runtime.execute_agent` directly, so `SkillExecutor`'s typed validation,
+journal and lineage were not on the live path.
+
+- `services/director/skills/runtime_binding.py` adds
+  `WaveSkillExecutionGuard`, called from inside `execute_agent` after
+  workspace authorization, execution authority, task binding and the durable
+  agent claim, and before `AdapterRegistry.invoke`. It re-reads the live
+  ACTIVE/trusted manifest, validates typed inputs/outputs, journals the step by
+  durable attempt key, and appends `skill-step` + `skill-manifest:<fingerprint>`
+  evidence. Replays return the recorded contribution without a second invoke.
+- `worker_loop` passes the guard into every claimed-agent execution and fails
+  closed with `worker_wave_skill_guard_required` if a plan has none. Invalid
+  typed output marks the step failed with `skill_output_schema_invalid` and is
+  never retried.
+- Migration 242 now adds `NOT VALID` FKs for execution->plan and
+  outcome->execution and rejects invented plan/execution ids, plan/mission
+  mismatches, cross-plan outcome bindings and authority claims on advisory
+  outcomes. Reused outcome ids with a different lineage raise
+  `skill_outcome_immutable_conflict`.
+- Tests: 9 execution tests (adapter invoked exactly once, same-process and
+  fresh-runtime durable replay do not invoke again), 2 PostgreSQL 17.12
+  migration tests, 106 skill tests and 280 focused Director tests pass.
+- `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` remains off; migration 242 is
+  not applied to production.

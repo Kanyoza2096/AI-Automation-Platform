@@ -22,6 +22,7 @@ on:
       - "tests/test_scheduler_director_intake.py"
       - "tests/test_director_swarm_assessment.py"
       - "services/job_service.py"
+      - "core/publish_outbox.py"
       - "repositories/knowledge_repository.py"
       - "services/knowledge_base.py"
       - "workflows/post_workflow.py"
@@ -30,16 +31,19 @@ on:
       - "tests/test_dead_letter_queue_reliability.py"
       - "tests/test_job_service_recovery_archive_lookup.py"
       - "tests/test_job_service_safe_stale_recovery.py"
+      - "tests/test_delegated_job_publish_reconciliation.py"
       - "tests/test_abandoned_job_archive_postgrest.py"
       - "tests/test_queued_drain_archives_without_execution.py"
       - "tests/test_scheduler_retry_classification.py"
       - "services/failed_job_sweep.py"
       - "services/failed_job_sweep_scheduler.py"
       - "migrations/20261222090000_sweep_abandoned_pre_side_effect_stale_jobs.sql"
+      - "migrations/20261222120000_pk_aware_lifecycle_recovery_evidence.sql"
       - "tests/test_failed_job_sweep.py"
       - "tests/test_failed_job_sweep_scheduler.py"
       - "tests/test_failed_job_sweep_startup_wiring.py"
       - "tests/test_abandoned_pre_side_effect_stale_recovery_migration.py"
+      - "tests/test_pk_aware_lifecycle_recovery_evidence_migration.py"
       - "tests/test_abandoned_pre_side_effect_stale_postgres.py"
       - "tests/test_knowledge_repository_workspace_scope.py"
       - "tests/test_knowledge_repository_fail_closed.py"
@@ -86,6 +90,7 @@ jobs:
           python -m py_compile services/director/orchestration/director_swarm.py
           python -m py_compile services/director/orchestration/contracts.py
           python -m py_compile services/job_service.py
+          python -m py_compile core/publish_outbox.py
           python -m py_compile repositories/knowledge_repository.py
           python -m py_compile services/knowledge_base.py
           python -m py_compile workflows/post_workflow.py
@@ -97,6 +102,7 @@ jobs:
           tests/test_dead_letter_queue_reliability.py
           tests/test_job_service_recovery_archive_lookup.py
           tests/test_job_service_safe_stale_recovery.py
+          tests/test_delegated_job_publish_reconciliation.py
           tests/test_abandoned_job_archive_postgrest.py
           tests/test_queued_drain_archives_without_execution.py
           tests/test_scheduler_retry_classification.py
@@ -104,6 +110,7 @@ jobs:
           tests/test_failed_job_sweep_scheduler.py
           tests/test_failed_job_sweep_startup_wiring.py
           tests/test_abandoned_pre_side_effect_stale_recovery_migration.py
+          tests/test_pk_aware_lifecycle_recovery_evidence_migration.py
           tests/test_knowledge_repository_workspace_scope.py
           tests/test_knowledge_repository_fail_closed.py
           tests/test_new_nature_bible_teaching_style.py
