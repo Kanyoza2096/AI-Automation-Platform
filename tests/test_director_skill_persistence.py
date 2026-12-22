@@ -172,3 +172,175 @@ def test_service_persists_plan_and_reads_durable_status_and_evidence():
     evidence = fresh.evidence("ws-a", plan.plan_id)
     assert evidence["steps"]
     assert evidence["steps"][0]["evidence_refs"]
+
+
+# ---------------------------------------------------------------------------
+# Truthful persistence observability (attachment is not durability)
+# ---------------------------------------------------------------------------
+
+
+class _FailingSkillStore:
+    """A durable store whose configured writes fail with a secret-bearing error."""
+
+    _SECRET = "supabase_service_role_key=do-not-leak"
+
+    def __init__(self, *, fail: set[str] | None = None, fail_versions: bool = False) -> None:
+        self.fail = set(fail or ())
+        self.fail_versions = fail_versions
+        self.versions: list[dict[str, Any]] = []
+        self.plans: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _maybe_fail(self, method: str) -> None:
+        if method in self.fail:
+            raise RuntimeError(self._SECRET)
+
+    def record_version(self, payload, *, actor_id):
+        if self.fail_versions:
+            raise RuntimeError(self._SECRET)
+        self.versions.append({"payload": dict(payload), "actor_id": actor_id})
+
+    def transition_version(self, **kwargs):
+        self._maybe_fail("transition_version")
+
+    def append_audit(self, payload, *, actor_id):
+        self._maybe_fail("append_audit")
+
+    def record_plan(self, payload, *, actor_id):
+        self._maybe_fail("record_plan")
+        self.plans[(payload["workspace_id"], payload["plan_id"])] = dict(payload)
+
+    def get_plan(self, plan_id, workspace_id):
+        return self.plans.get((workspace_id, plan_id))
+
+    def list_versions(self, workspace_id):
+        return [item["payload"] for item in self.versions]
+
+    def record_execution(self, payload, *, actor_id):
+        self._maybe_fail("record_execution")
+
+    def record_outcomes(self, payload, *, actor_id):
+        self._maybe_fail("record_outcomes")
+
+
+class _ReadOnlyStore:
+    """A store with no write surface at all: nothing is ever verified."""
+
+    def list_versions(self, workspace_id):
+        return []
+
+
+def _service_with(store: Any, adapter: FakeAdapter | None = None) -> SkillService:
+    adapter = adapter or FakeAdapter("knowledge_base", "knowledge.retrieve_brand_material")
+    return SkillService(store=store, adapter_registry=FakeAdapterRegistry([adapter]))
+
+
+def test_attached_store_without_writes_is_unverified_not_durable():
+    service = _service_with(_ReadOnlyStore())
+    health = service.persistence_health()
+    assert service.durable is True
+    assert service.durable_verified is False
+    assert health["status"] == "unknown"
+    assert health["durable"] is True
+    assert health["durable_verified"] is False
+    assert "persistence_write_not_yet_verified" in health["reason_codes"]
+
+
+def test_successful_writes_report_verified():
+    service = _service_with(_FakeSkillStore())
+    health = service.persistence_health()
+    assert health["status"] == "verified"
+    assert health["durable_verified"] is True
+    assert health["writes_verified"] >= 1
+    assert health["writes_failed"] == 0
+
+
+def test_failed_plan_write_is_degraded_and_never_leaks_secret():
+    store = _FailingSkillStore(fail={"record_plan"})
+    service = _service_with(store)
+    assert service.durable_verified is True  # built-in registration succeeded
+    service.plan(
+        mission_id="mission-1",
+        workspace_id="ws-a",
+        requirements=(
+            SkillRequirement(
+                capability="knowledge.retrieve_brand_material",
+                task_id="task-1",
+                inputs={"brand_id": "brand-1"},
+            ),
+        ),
+    )
+    health = service.persistence_health()
+    assert health["status"] == "degraded"
+    assert health["durable_verified"] is False
+    assert health["writes_failed"] >= 1
+    assert any(code.startswith("persistence_last_write_failed:") for code in health["reason_codes"])
+    # The failure is observable, but the credential-bearing message is not.
+    assert "do-not-leak" not in str(health)
+    assert "supabase_service_role_key" not in str(health)
+
+
+def test_failed_version_write_at_construction_is_observable():
+    service = _service_with(_FailingSkillStore(fail_versions=True))
+    health = service.persistence_health()
+    assert service.durable is True
+    assert service.durable_verified is False
+    assert health["status"] == "degraded"
+    assert health["writes_failed"] >= 1
+    assert "do-not-leak" not in str(health)
+
+
+def test_probe_proves_reachability_without_marking_verified():
+    store = _FailingSkillStore(fail={"record_plan"})
+    service = _service_with(store)
+    service.plan(
+        mission_id="mission-1",
+        workspace_id="ws-a",
+        requirements=(
+            SkillRequirement(
+                capability="knowledge.retrieve_brand_material",
+                task_id="task-1",
+                inputs={"brand_id": "brand-1"},
+            ),
+        ),
+    )
+    assert service.durable_verified is False
+    health = service.persistence_health(probe_workspace_id="ws-a")
+    assert health["probe"]["reachable"] is True
+    # A reachable read is not durability evidence.
+    assert health["durable_verified"] is False
+    assert health["status"] == "degraded"
+
+
+def test_probe_failure_is_sanitized():
+    class _BrokenReads(_FailingSkillStore):
+        def list_versions(self, workspace_id):
+            raise RuntimeError(self._SECRET)
+
+    service = _service_with(_BrokenReads())
+    health = service.persistence_health(probe_workspace_id="ws-a")
+    assert health["probe"]["reachable"] is False
+    assert "do-not-leak" not in str(health)
+    assert any(code.startswith("persistence_probe_failed:") for code in health["reason_codes"])
+
+
+def test_status_and_evidence_carry_persistence_block():
+    store = _FailingSkillStore(fail={"record_plan"})
+    service = _service_with(store)
+    plan = service.plan(
+        mission_id="mission-1",
+        workspace_id="ws-a",
+        requirements=(
+            SkillRequirement(
+                capability="knowledge.retrieve_brand_material",
+                task_id="task-1",
+                inputs={"brand_id": "brand-1"},
+            ),
+        ),
+    )
+    status = service.status("ws-a", plan.plan_id)
+    assert status["durable"] is True
+    assert status["durable_verified"] is False
+    assert status["persistence"]["status"] == "degraded"
+    evidence = service.evidence("ws-a", plan.plan_id)
+    assert evidence["durable_verified"] is False
+    assert evidence["persistence"]["durable_verified"] is False

@@ -100,12 +100,23 @@ def register_skill_routes(
         except (KeyError, ValueError) as exc:
             raise HTTPException(404, "Mission not found in this workspace") from exc
 
-    def _envelope(mission_id: str, workspace_id: str, service: Any, **extra: Any) -> dict[str, Any]:
+    def _envelope(
+        mission_id: str,
+        workspace_id: str,
+        service: Any,
+        *,
+        probe_persistence: bool = False,
+        **extra: Any,
+    ) -> dict[str, Any]:
         payload = {
             "accepted": True,
             "mission_id": mission_id,
             "workspace_id": workspace_id,
             "durable": service.durable,
+            "durable_verified": service.durable_verified,
+            "persistence": service.persistence_health(
+                probe_workspace_id=workspace_id if probe_persistence else None
+            ),
             "authority": "advisory_only",
             "execution_authority_granted": False,
             "publish_permitted": False,
@@ -119,6 +130,7 @@ def register_skill_routes(
         request: Request,
         lifecycle: str | None = None,
         capability: str | None = None,
+        probe_persistence: bool = False,
     ):
         await require_auth(request, None)
         workspace_id = await require_workspace_mission(request)
@@ -128,6 +140,7 @@ def register_skill_routes(
             mission_id,
             workspace_id,
             service,
+            probe_persistence=probe_persistence,
             catalogue_fingerprint=service.catalogue_fingerprint(workspace_id),
             skills=[item.to_operator_view(include_schemas=False) for item in skills],
         )
