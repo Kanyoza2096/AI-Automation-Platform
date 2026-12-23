@@ -16,9 +16,62 @@ from urllib.parse import urlparse
 
 SCRIPTURE_PASSAGE_SOURCE_TYPE = "bible_passage_text"
 _ALLOWED_RIGHTS_STATUS = {"public_domain", "licensed", "permission_granted"}
+
+# Scripture extraction is anchored to the canonical 66-book names instead of
+# "any word followed by HH:MM". The previous permissive shape treated ordinary
+# service times such as "Join us at 7:00" as citations and then rejected the
+# caption because that "verse" was outside the retrieved passage.
+_CANONICAL_BOOK_NAMES = (
+    "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua",
+    "Judges", "Ruth", "1 Samuel", "2 Samuel", "1 Kings", "2 Kings",
+    "1 Chronicles", "2 Chronicles", "Ezra", "Nehemiah", "Esther", "Job",
+    "Psalms", "Proverbs", "Ecclesiastes", "Song of Solomon", "Isaiah",
+    "Jeremiah", "Lamentations", "Ezekiel", "Daniel", "Hosea", "Joel",
+    "Amos", "Obadiah", "Jonah", "Micah", "Nahum", "Habakkuk",
+    "Zephaniah", "Haggai", "Zechariah", "Malachi", "Matthew", "Mark",
+    "Luke", "John", "Acts", "Romans", "1 Corinthians", "2 Corinthians",
+    "Galatians", "Ephesians", "Philippians", "Colossians",
+    "1 Thessalonians", "2 Thessalonians", "1 Timothy", "2 Timothy",
+    "Titus", "Philemon", "Hebrews", "James", "1 Peter", "2 Peter",
+    "1 John", "2 John", "3 John", "Jude", "Revelation",
+)
+# Accepted spellings that unambiguously identify one canonical book. They are
+# mapped back to the canonical name so verse keys still compare correctly.
+_BOOK_NAME_ALIASES = {
+    "psalm": "Psalms",
+    "song of songs": "Song of Solomon",
+    "canticles": "Song of Solomon",
+    "revelation of john": "Revelation",
+}
+
+
+def _normalized_book_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
+
+
+_BOOK_CANONICAL_BY_KEY = {
+    _normalized_book_key(name): name for name in _CANONICAL_BOOK_NAMES
+}
+_BOOK_CANONICAL_BY_KEY.update(
+    {_normalized_book_key(alias): canonical for alias, canonical in _BOOK_NAME_ALIASES.items()}
+)
+
+
+def _book_alternation() -> str:
+    """Match the longest known book name first, tolerating any whitespace."""
+    names = sorted(
+        set(_CANONICAL_BOOK_NAMES) | set(_BOOK_NAME_ALIASES),
+        key=lambda name: (-len(name), name),
+    )
+    return "|".join(
+        r"\s+".join(re.escape(part) for part in name.split()) for name in names
+    )
+
+
+_BOOK_PATTERN = _book_alternation()
 _REFERENCE_RE = re.compile(
-    r"(?i)\b(?:(?:1|2|3)\s+)?[A-Z][A-Za-z]+(?:\s+[A-Za-z]+){0,3}"
-    r"\s+\d{1,3}:\d{1,3}(?:\s*[-–]\s*\d{1,3}(?::\d{1,3})?)?"
+    rf"(?i)\b(?:{_BOOK_PATTERN})\s+\d{{1,3}}:\d{{1,3}}"
+    rf"(?:\s*[-–]\s*\d{{1,3}}(?::\d{{1,3}})?)?"
 )
 
 
@@ -34,7 +87,7 @@ def scripture_reference_from_topic(topic: str) -> str | None:
 
 
 _REFERENCE_COMPONENTS_RE = re.compile(
-    r"(?i)^(?P<book>(?:(?:1|2|3)\s+)?[A-Za-z]+(?:\s+[A-Za-z]+){0,3})\s+"
+    rf"(?i)^(?P<book>{_BOOK_PATTERN})\s+"
     r"(?P<chapter>\d{1,3}):(?P<start>\d{1,3})"
     r"(?:\s*[-–]\s*(?:(?P<end_chapter>\d{1,3}):)?(?P<end>\d{1,3}))?$"
 )
@@ -46,7 +99,10 @@ def _scripture_reference_components(value: Any) -> tuple[str, int, int, int, str
     match = _REFERENCE_COMPONENTS_RE.fullmatch(str(value or "").strip())
     if not match or match.group("end_chapter") is not None:
         return None
-    book = match.group("book").strip()
+    raw_book = " ".join(match.group("book").split())
+    book = _BOOK_CANONICAL_BY_KEY.get(_normalized_book_key(raw_book))
+    if book is None:
+        return None
     chapter = int(match.group("chapter"))
     start = int(match.group("start"))
     end = int(match.group("end") or start)
