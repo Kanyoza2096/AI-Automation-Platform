@@ -12,6 +12,7 @@ on:
       - "api/routers/bot_control.py"
       - "api/routers/workflows.py"
       - "tests/test_universal_brand_content_routing.py"
+      - "tests/test_scheduled_content_activation_gates.py"
       - "tests/test_scheduler_manual_publishing_fence.py"
       - "tests/test_phase4_organism_lifecycle_integration.py"
       - "tests/test_phase4_lifecycle_api.py"
@@ -57,6 +58,7 @@ jobs:
         run: |
           python -m pytest -q \
             tests/test_universal_brand_content_routing.py \
+            tests/test_scheduled_content_activation_gates.py \
             tests/test_scheduler_manual_publishing_fence.py \
             tests/test_manual_content_intake_idempotency.py \
             tests/test_processor_eligibility_lookup_retry.py \
