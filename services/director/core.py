@@ -3696,6 +3696,7 @@ class Director:
 
         outcome = "unknown" if unknown else ("ineffective" if failed else "verified")
         if task.status in (Status.COMPLETED, Status.VERIFIED, Status.INEFFECTIVE):
+            previous_status = task.status
             if outcome == "verified":
                 task.status = Status.VERIFIED
             elif outcome == "ineffective":
@@ -3713,6 +3714,8 @@ class Director:
                         await self._record_verified_learning(task)
                     except Exception as exc:
                         log.exception("Failed to persist verified learning for %s: %s", task.id, sanitize_error_message(exc))
+                if task.status != previous_status:
+                    self._record_cognition_verification_outcome(task, outcome)
         return {"task_id": task_id, "outcome": outcome, "criteria": results, "task_status": task.status.value, "state_updated": task.status in (Status.VERIFIED, Status.INEFFECTIVE)}
 
     def mission_graph(self, mission_id: Optional[str] = None) -> dict:
@@ -6473,6 +6476,49 @@ class Director:
             log.debug("Director decision retained in memory; no running loop for persistence")
         else:
             loop.create_task(self.store.save_decision(d))
+
+    def _record_cognition_verification_outcome(self, task: Task, outcome: str) -> None:
+        """Feed a reconciled VERIFIED/INEFFECTIVE outcome into cognition memory.
+
+        Only a task the cognition engine already decided is eligible: the
+        pending decision record it wrote at admission is the origin trace. A
+        task with no such record (for example a mission-graph task) was never a
+        cognition decision, so it is not manufactured into calibration evidence.
+        """
+        if outcome not in {"verified", "ineffective"}:
+            return
+        workspace_id = str(getattr(task, "workspace_id", "") or "").strip() or None
+        record_id = f"task:{workspace_id}:{task.id}" if workspace_id else f"task:{task.id}"
+        if workspace_id:
+            try:
+                engine = self.workspace_cognition.get(workspace_id)
+            except ValueError:
+                return
+            if engine is None:
+                return
+        else:
+            engine = self.cognition
+        prior = engine.memory.get_record(record_id)
+        if prior is None:
+            return
+        if str(getattr(prior, "outcome", "")) in {"verified", "ineffective"}:
+            # The first measured outcome is this task's calibration sample; a
+            # later re-evaluation must not double-count or overwrite it.
+            return
+        try:
+            record = engine.record_task_outcome(
+                task,
+                outcome=outcome,
+                evidence_state="present",
+                target=self._extract_target(task),
+            )
+        except Exception as exc:
+            log.warning(
+                "Director cognition verification outcome record failed: %s",
+                sanitize_error_message(exc),
+            )
+            return
+        self._persist_memory_record(record)
 
     async def _learn(self, task: Task, signal: Optional[LearningSignal] = None) -> bool:
         # Learning is deliberately narrower than execution telemetry. Only
