@@ -56,7 +56,8 @@ from .runtime_binding import (
     SkillStepOutcome,
     WaveSkillExecutionGuard,
 )
-from .service import SkillService, SkillServiceError, build_skill_service
+from .service import SkillService, SkillServiceError, SkillServiceValidationError, build_skill_service
+from .validation import SkillCheck, SkillValidationResult, validate_skill_manifest
 from .wave_integration import (
     SkillWaveHold,
     WaveSkillPlan,
@@ -77,6 +78,7 @@ __all__ = [
     "PreparedSkillStep",
     "SkillAuditEvent",
     "SkillBinding",
+    "SkillCheck",
     "SkillCompatibility",
     "SkillConstraints",
     "SkillContractError",
@@ -106,8 +108,10 @@ __all__ = [
     "SkillResolution",
     "SkillService",
     "SkillServiceError",
+    "SkillServiceValidationError",
     "SkillStepIdentity",
     "SkillStepOutcome",
+    "SkillValidationResult",
     "SkillWaveHold",
     "SkillStoreError",
     "SupabaseSkillStore",
@@ -123,5 +127,6 @@ __all__ = [
     "build_skill_service",
     "build_skill_store",
     "run_output_eval",
+    "validate_skill_manifest",
     "skill_wave_integration_enabled",
 ]

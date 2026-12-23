@@ -24,9 +24,27 @@ def register_skill_routes(
     from starlette.requests import Request
 
     from .composition import SkillPlanningError
-    from .contracts import SkillConstraints, SkillContractError, SkillRequirement
+    from .contracts import (
+        LIFECYCLE_TRANSITIONS,
+        TRUST_BUILTIN,
+        TRUST_THIRD_PARTY,
+        SkillBinding,
+        SkillCompatibility,
+        SkillConstraints,
+        SkillContractError,
+        SkillField,
+        SkillIOSchema,
+        SkillManifest,
+        SkillProvenance,
+        SkillRequirement,
+    )
     from .execution import SkillExecutionBlocked, SkillExecutionError
-    from .service import SkillServiceError, build_skill_service
+    from .registry import SkillRegistryError
+    from .service import (
+        SkillServiceError,
+        SkillServiceValidationError,
+        build_skill_service,
+    )
 
     class SkillRequirementBody(BaseModel):
         capability: str
@@ -56,6 +74,187 @@ def register_skill_routes(
         correlation_id: str = ""
         objective: str = ""
         timeout_seconds: float | None = None
+
+    class SkillFieldBody(BaseModel):
+        name: str
+        type: str = "string"
+        required: bool = True
+        description: str = ""
+        enum: list[Any] = Field(default_factory=list)
+        min_length: int | None = None
+        max_length: int | None = None
+        minimum: float | None = None
+        maximum: float | None = None
+        max_items: int | None = None
+        item_type: str | None = None
+
+    class SkillIOSchemaBody(BaseModel):
+        fields: list[SkillFieldBody] = Field(default_factory=list)
+        additional_properties: bool = True
+
+    class SkillBindingBody(BaseModel):
+        adapter_kind: str
+        engine_id: str
+        capability: str
+        input_contract: str
+        output_contract: str
+        tool_ids: list[str] = Field(default_factory=list)
+        handoff_path: str = ""
+
+    class SkillProvenanceBody(BaseModel):
+        owner: str
+        source: str = "tenant"
+        # Required so an identical registration is byte-identical and therefore
+        # idempotent; the timestamp is part of the immutable version fingerprint.
+        created_at: str
+        reference: str = ""
+        notes: str = ""
+
+    class SkillCompatibilityBody(BaseModel):
+        min_runtime: str = "1.0.0"
+        max_runtime: str = "1.99.99"
+
+    class SkillRegisterBody(BaseModel):
+        skill_id: str
+        name: str
+        description: str
+        version: str
+        capability: str
+        capability_tags: list[str] = Field(default_factory=list)
+        task_applicability: list[str] = Field(default_factory=list)
+        inputs: SkillIOSchemaBody = Field(default_factory=SkillIOSchemaBody)
+        outputs: SkillIOSchemaBody = Field(default_factory=SkillIOSchemaBody)
+        binding: SkillBindingBody
+        expected_evidence: list[str] = Field(default_factory=list)
+        provenance: SkillProvenanceBody
+        trust_level: str = "tenant_verified"
+        side_effect_class: str = "advisory_only"
+        risk_class: str = "LOW"
+        requires_skills: list[str] = Field(default_factory=list)
+        fallback_skill_ids: list[str] = Field(default_factory=list)
+        consumes_artifacts: list[str] = Field(default_factory=list)
+        produces_artifacts: list[str] = Field(default_factory=list)
+        timeout_seconds: float = 60.0
+        max_concurrency: int = 1
+        max_tokens: int = 4096
+        compatibility: SkillCompatibilityBody = Field(default_factory=SkillCompatibilityBody)
+        lifecycle: str = "DRAFT"
+        advisory_only: bool = True
+
+    class SkillTransitionBody(BaseModel):
+        version: str
+        target: str
+        reason: str = ""
+
+    def _registry_http_error(exc: SkillRegistryError):
+        reason = str(getattr(exc, "reason", "") or "skill_registry_error")
+        if reason in {
+            "tenant_cannot_register_global_builtin",
+            "builtin_lifecycle_platform_operator_required",
+            "third_party_skill_execution_disabled",
+            "unverified_skill_cannot_activate",
+        }:
+            return HTTPException(403, reason)
+        if reason == "skill_version_not_found":
+            return HTTPException(404, reason)
+        if reason in {
+            "tenant_registration_workspace_required",
+            "tenant_registration_workspace_mismatch",
+            "skill_registration_actor_required",
+            "skill_transition_actor_required",
+            "skill_transition_reason_required",
+            "tenant_registration_must_start_draft_or_validated",
+            "builtin_registration_cannot_be_workspace_scoped",
+            "builtin_registration_requires_global_builtin_manifest",
+            "builtin_registration_lifecycle_invalid",
+            "skill_runtime_incompatible",
+        }:
+            return HTTPException(422, reason)
+        return HTTPException(409, reason)
+
+    def _io_schema(body: SkillIOSchemaBody) -> SkillIOSchema:
+        return SkillIOSchema(
+            fields=tuple(
+                SkillField(
+                    name=item.name,
+                    type=item.type,
+                    required=item.required,
+                    description=item.description,
+                    enum=tuple(item.enum) if item.enum else (),
+                    min_length=item.min_length,
+                    max_length=item.max_length,
+                    minimum=item.minimum,
+                    maximum=item.maximum,
+                    max_items=item.max_items,
+                    item_type=item.item_type,
+                )
+                for item in body.fields
+            ),
+            additional_properties=body.additional_properties,
+        )
+
+    def _manifest_from_body(body: SkillRegisterBody, workspace_id: str) -> SkillManifest:
+        """Build a tenant manifest bound to the authenticated workspace.
+
+        The body can never choose the workspace, the trust source, or a builtin
+        provenance: those are derived here so a tenant registration cannot claim
+        global scope or platform trust.
+        """
+        trust = str(body.trust_level or "").strip()
+        source = "third_party" if trust == TRUST_THIRD_PARTY else "tenant"
+        created_at = str(body.provenance.created_at or "").strip()
+        return SkillManifest(
+            skill_id=body.skill_id,
+            name=body.name,
+            description=body.description,
+            version=body.version,
+            capability=body.capability,
+            capability_tags=tuple(body.capability_tags),
+            task_applicability=tuple(body.task_applicability),
+            inputs=_io_schema(body.inputs),
+            outputs=_io_schema(body.outputs),
+            binding=SkillBinding(
+                adapter_kind=body.binding.adapter_kind,
+                engine_id=body.binding.engine_id,
+                capability=body.binding.capability,
+                input_contract=body.binding.input_contract,
+                output_contract=body.binding.output_contract,
+                tool_ids=tuple(body.binding.tool_ids),
+                handoff_path=body.binding.handoff_path,
+            ),
+            expected_evidence=tuple(body.expected_evidence),
+            provenance=SkillProvenance(
+                owner=body.provenance.owner,
+                source=source,
+                created_at=created_at,
+                reference=body.provenance.reference,
+                notes=body.provenance.notes,
+            ),
+            trust_level=trust,
+            side_effect_class=body.side_effect_class,
+            risk_class=body.risk_class,
+            workspace_id=workspace_id,
+            requires_skills=tuple(body.requires_skills),
+            fallback_skill_ids=tuple(body.fallback_skill_ids),
+            consumes_artifacts=tuple(body.consumes_artifacts),
+            produces_artifacts=tuple(body.produces_artifacts),
+            timeout_seconds=body.timeout_seconds,
+            max_concurrency=body.max_concurrency,
+            max_tokens=body.max_tokens,
+            compatibility=SkillCompatibility(
+                min_runtime=body.compatibility.min_runtime,
+                max_runtime=body.compatibility.max_runtime,
+            ),
+            lifecycle="DRAFT",
+            advisory_only=body.advisory_only,
+        )
+
+    def _attach_live_adapters(service: Any) -> None:
+        try:
+            runtime = get_runtime()
+        except HTTPException:
+            return
+        service.attach_adapter_registry(getattr(runtime, "adapters", None))
 
     def _constraints(body: SkillConstraintsBody | None) -> SkillConstraints:
         if body is None:
@@ -314,6 +513,172 @@ def register_skill_routes(
             signals=[item.to_dict() for item in signals],
             advisory_only=True,
             verified=False,
+        )
+
+    # ------------------------------------------------------------------
+    # Workspace-scoped skill lifecycle management.
+    #
+    # These routes register a tenant skill as DRAFT, inspect it, run
+    # deterministic validation, and transition lifecycle through the existing
+    # registry graph. They are workspace-scoped (the mission id is not part of
+    # the route) because a skill catalog belongs to a workspace, not a mission.
+    # None of them admit a mission, execute a skill, or publish anything.
+    # ------------------------------------------------------------------
+    def _lifecycle_envelope(
+        workspace_id: str,
+        service: Any,
+        *,
+        probe_persistence: bool = False,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        payload = {
+            "accepted": True,
+            "workspace_id": workspace_id,
+            "durable": service.durable,
+            "durable_verified": service.durable_verified,
+            "persistence": service.persistence_health(
+                probe_workspace_id=workspace_id if probe_persistence else None
+            ),
+            "authority": "advisory_only",
+            "execution_authority_granted": False,
+            "publish_permitted": False,
+        }
+        payload.update(extra)
+        return payload
+
+    def _allowed_transitions(lifecycle: str) -> list[str]:
+        return sorted(LIFECYCLE_TRANSITIONS.get(str(lifecycle or ""), frozenset()))
+
+    @app.post("/workspace/skills/register")
+    async def register_workspace_skill(body: SkillRegisterBody, request: Request):
+        await require_auth(request, None, write=True)
+        workspace_id = await require_workspace_mission(request)
+        actor_id = require_human_operator(request, workspace_id)
+        service = _service()
+
+        if str(body.lifecycle or "").strip().upper() != "DRAFT":
+            raise HTTPException(422, "skill_registration_must_start_draft")
+        if str(body.trust_level or "").strip() == TRUST_BUILTIN:
+            raise HTTPException(403, "tenant_cannot_register_global_builtin")
+
+        try:
+            manifest = _manifest_from_body(body, workspace_id)
+        except SkillContractError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+
+        try:
+            registered = service.register_draft_skill(
+                manifest, workspace_id=workspace_id, actor_id=actor_id
+            )
+        except SkillRegistryError as exc:
+            raise _registry_http_error(exc) from exc
+        except SkillContractError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except SkillServiceError as exc:
+            raise HTTPException(409, exc.reason) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - bounded API error
+            logger.warning("director_skill_registration_failed", exc_info=True)
+            raise HTTPException(503, "Skill registration could not be confirmed") from exc
+
+        return _lifecycle_envelope(
+            workspace_id,
+            service,
+            skill=registered.to_operator_view(include_schemas=True),
+            lifecycle=registered.lifecycle,
+            next_allowed_transitions=_allowed_transitions(registered.lifecycle),
+            fingerprint=registered.fingerprint,
+        )
+
+    @app.get("/workspace/skills/{skill_id}")
+    async def inspect_workspace_skill(skill_id: str, request: Request, version: str | None = None):
+        await require_auth(request, None)
+        workspace_id = await require_workspace_mission(request)
+        service = _service()
+        manifest = service.describe(workspace_id, skill_id, version=version)
+        if manifest is None:
+            raise HTTPException(404, "Skill not found in this workspace")
+        return _lifecycle_envelope(
+            workspace_id,
+            service,
+            skill=manifest.to_operator_view(include_schemas=True),
+            lifecycle=manifest.lifecycle,
+            next_allowed_transitions=_allowed_transitions(manifest.lifecycle),
+        )
+
+    @app.post("/workspace/skills/{skill_id}/validate")
+    async def validate_workspace_skill(skill_id: str, request: Request, version: str | None = None):
+        await require_auth(request, None)
+        workspace_id = await require_workspace_mission(request)
+        service = _service()
+        _attach_live_adapters(service)
+        try:
+            result = service.validate_skill(workspace_id, skill_id, version=version)
+        except SkillServiceError as exc:
+            raise HTTPException(409, exc.reason) from exc
+        if result is None:
+            raise HTTPException(404, "Skill not found in this workspace")
+        return _lifecycle_envelope(
+            workspace_id,
+            service,
+            validation=result.to_operator_view(),
+            lifecycle=result.lifecycle,
+            next_allowed_transitions=_allowed_transitions(result.lifecycle),
+        )
+
+    @app.post("/workspace/skills/{skill_id}/transition")
+    async def transition_workspace_skill(
+        skill_id: str, body: SkillTransitionBody, request: Request
+    ):
+        await require_auth(request, None, write=True)
+        workspace_id = await require_workspace_mission(request)
+        actor_id = require_human_operator(request, workspace_id)
+        service = _service()
+        _attach_live_adapters(service)
+
+        reason = str(body.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, "skill_transition_reason_required")
+        target = str(body.target or "").strip().upper()
+
+        try:
+            manifest = service.transition_tenant_skill(
+                skill_id,
+                body.version,
+                target,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                reason=reason,
+            )
+        except SkillServiceValidationError as exc:
+            raise HTTPException(
+                409,
+                {
+                    "reason": "skill_validation_blocked",
+                    "validation": exc.result.to_operator_view(),
+                },
+            ) from exc
+        except SkillRegistryError as exc:
+            raise _registry_http_error(exc) from exc
+        except SkillServiceError as exc:
+            status_code = 404 if exc.reason == "skill_version_not_found" else 409
+            raise HTTPException(status_code, exc.reason) from exc
+        except SkillContractError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - bounded API error
+            logger.warning("director_skill_transition_failed", exc_info=True)
+            raise HTTPException(503, "Skill transition could not be confirmed") from exc
+
+        return _lifecycle_envelope(
+            workspace_id,
+            service,
+            skill=manifest.to_operator_view(include_schemas=True),
+            lifecycle=manifest.lifecycle,
+            next_allowed_transitions=_allowed_transitions(manifest.lifecycle),
+            transition={"target": target, "actor_id": actor_id, "reason": reason[:500]},
         )
 
 

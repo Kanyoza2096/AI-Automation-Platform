@@ -60,6 +60,8 @@ jobs:
             tests/test_director_skill_outcomes_ooda.py \
             tests/test_director_skill_persistence.py \
             tests/test_director_skill_native_bindings.py \
+            tests/test_director_skill_validation.py \
+            tests/test_director_skill_lifecycle_api.py \
             tests/test_director_skill_api.py \
             tests/test_director_skill_wave_integration.py \
             tests/test_director_skill_wave_budget.py \
