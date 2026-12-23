@@ -16,11 +16,13 @@ from services.director.skills.contracts import (
     TRUST_UNVERIFIED,
     SkillCompatibility,
 )
+from services.director.orchestration.contracts import AdapterRegistry
 from services.director.skills.service import (
     SkillService,
     SkillServiceValidationError,
 )
 from services.director.skills.validation import (
+    CHECK_BINDING_AVAILABLE,
     REASON_ADAPTER_REGISTRY_UNAVAILABLE,
     REASON_CAPABILITY_UNREGISTERED,
     REASON_ENGINE_UNREGISTERED,
@@ -87,6 +89,108 @@ def test_engine_without_declared_capability_blocks():
     )
     assert not result.valid
     assert REASON_CAPABILITY_UNREGISTERED in result.blocked_reasons
+
+
+class _DescribeOnlyRegistry:
+    """Duck-typed registry exposing only the ``describe`` contract."""
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    def describe(self):
+        return self._rows
+
+
+def _binding_check(result):
+    return next(check for check in result.checks if check.check == CHECK_BINDING_AVAILABLE)
+
+
+def test_engine_with_empty_capabilities_blocks():
+    # An empty set proves nothing: the runtime cannot execute a capability the
+    # adapter never declared, so this must not be treated as a pass.
+    registry = _DescribeOnlyRegistry([{"engine_id": "fake_engine", "capabilities": []}])
+    result = validate_skill_manifest(
+        tenant_manifest(lifecycle="DRAFT"),
+        adapter_registry=registry,
+        in_process={},
+        runtime_version="1.0.0",
+    )
+    assert not result.valid
+    assert REASON_CAPABILITY_UNREGISTERED in result.blocked_reasons
+    check = _binding_check(result)
+    assert check.ok is False
+    assert check.detail["engine_declares_no_capabilities"] is True
+    assert check.detail["declared_capabilities"] == []
+
+
+def test_engine_row_without_capabilities_key_blocks():
+    # Legitimately omitted capabilities are unavailable evidence, not permission.
+    registry = _DescribeOnlyRegistry([{"engine_id": "fake_engine"}])
+    result = validate_skill_manifest(
+        tenant_manifest(lifecycle="DRAFT"),
+        adapter_registry=registry,
+        in_process={},
+        runtime_version="1.0.0",
+    )
+    assert not result.valid
+    assert REASON_CAPABILITY_UNREGISTERED in result.blocked_reasons
+    assert _binding_check(result).detail["engine_declares_no_capabilities"] is True
+
+
+def test_engine_with_null_capabilities_blocks():
+    registry = _DescribeOnlyRegistry([{"engine_id": "fake_engine", "capabilities": None}])
+    result = validate_skill_manifest(
+        tenant_manifest(lifecycle="DRAFT"),
+        adapter_registry=registry,
+        in_process={},
+        runtime_version="1.0.0",
+    )
+    assert not result.valid
+    assert REASON_CAPABILITY_UNREGISTERED in result.blocked_reasons
+
+
+def test_engine_with_matching_capability_still_passes():
+    registry = _DescribeOnlyRegistry(
+        [{"engine_id": "fake_engine", "capabilities": ["other.capability", "test.run"]}]
+    )
+    result = validate_skill_manifest(
+        tenant_manifest(lifecycle="DRAFT"),
+        adapter_registry=registry,
+        in_process={},
+        runtime_version="1.0.0",
+    )
+    assert result.valid
+    check = _binding_check(result)
+    assert check.ok is True
+    assert "engine_declares_no_capabilities" not in check.detail
+
+
+def test_production_adapter_registry_describe_shape_is_enforced():
+    # The real AdapterRegistry.describe() emits ``capabilities`` as a sorted
+    # list of the adapter's own set. A registered adapter therefore always has a
+    # non-empty list, and a binding on a different capability is rejected.
+    registry = AdapterRegistry()
+    registry.register(FakeAdapter("real_engine", "test.run"))
+
+    row = next(item for item in registry.describe() if item["engine_id"] == "real_engine")
+    assert row["capabilities"] == ["test.run"]
+
+    passing = validate_skill_manifest(
+        tenant_manifest(lifecycle="DRAFT", engine_id="real_engine"),
+        adapter_registry=registry,
+        in_process={},
+        runtime_version="1.0.0",
+    )
+    assert passing.valid
+
+    mismatched = validate_skill_manifest(
+        tenant_manifest(lifecycle="DRAFT", engine_id="real_engine", capability="other.run"),
+        adapter_registry=registry,
+        in_process={},
+        runtime_version="1.0.0",
+    )
+    assert not mismatched.valid
+    assert REASON_CAPABILITY_UNREGISTERED in mismatched.blocked_reasons
 
 
 def test_in_process_binding_present_and_missing():

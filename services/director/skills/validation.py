@@ -210,12 +210,21 @@ def _binding_available_check(
                 detail={"engine_id": binding.engine_id},
             )
         declared = engines[binding.engine_id]
-        if declared and binding.capability not in declared:
+        # An empty declared set proves nothing: AdapterRegistry.invoke rejects any
+        # capability outside the adapter's own set, so an engine that declares no
+        # capabilities can never execute this binding. Treat it as unregistered
+        # rather than skipping the check.
+        if binding.capability not in declared:
             return SkillCheck(
                 CHECK_BINDING_AVAILABLE,
                 False,
                 REASON_CAPABILITY_UNREGISTERED,
-                detail={"engine_id": binding.engine_id, "capability": binding.capability},
+                detail={
+                    "engine_id": binding.engine_id,
+                    "capability": binding.capability,
+                    "declared_capabilities": sorted(declared),
+                    "engine_declares_no_capabilities": not declared,
+                },
             )
         return SkillCheck(
             CHECK_BINDING_AVAILABLE,
