@@ -140,6 +140,9 @@ All routes are authenticated and workspace-scoped, mounted on the Director app:
 - `GET  /missions/{mission_id}/orchestration/skills/signals` (always
   `verified: false`, `advisory_only: true`)
 
+Workspace skill lifecycle management (register draft, inspect, validate,
+transition) lives on separate workspace-scoped routes — see section 4.4.
+
 Errors are structured reason codes. The response always reports
 `authority: "advisory_only"`, `execution_authority_granted: false` and
 `publish_permitted: false`.
@@ -305,6 +308,79 @@ part of the autonomous publish path.
    native skill; a missing one is a hold, not a fallback.
 4. Enable `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` last, per environment.
    Watch for `skill_gap_hold` and `director_skill_wave_planning_failed`.
+
+## 4.4 Workspace skill lifecycle management API
+
+Four workspace-scoped, authenticated routes let an operator register a tenant
+skill as a draft, inspect it, validate it and move it through the existing
+lifecycle graph. They are deliberately **workspace**-scoped (no mission segment)
+because a skill catalogue belongs to a workspace, not a mission. None of them
+admits a mission, executes a skill, or publishes:
+
+- `POST /workspace/skills/register` (human operator) — register a tenant skill
+  that must start in `DRAFT`.
+- `GET  /workspace/skills/{skill_id}[?version=…]` — inspect one visible version.
+- `POST /workspace/skills/{skill_id}/validate[?version=…]` — run deterministic
+  validation and report the result; it never changes lifecycle.
+- `POST /workspace/skills/{skill_id}/transition` (human operator) — transition
+  `{version, target, reason}` through the registry.
+
+### Draft registration, validation, activation and execution are four steps
+
+| Step | What it means | What it does **not** mean |
+| --- | --- | --- |
+| Draft registration | An immutable tenant version is recorded in `DRAFT`, bound to the authenticated workspace, by an identified human operator. Fingerprint covers every field. | Not activation, not execution, not a trust claim, not proof a binding exists. |
+| Validation | A deterministic, read-only check that the manifest contract holds and every declared binding resolves to a real native adapter / in-process callable that the skill runtime could execute. | Does not transition, does not grant execution or publish authority, does not verify output. |
+| Activation (`VALIDATED -> ACTIVE`) | The version becomes selectable for planning inside its workspace. | Not permission to publish or to act externally; execution still passes the worker-wave guard and the Action Kernel. |
+| Execution | A bounded adapter/in-process call inside the existing mission execution boundary. | Never a publish; governed-handoff steps are refused by the skill runtime. |
+
+Registration rules (enforced in `_manifest_from_body` + the registry):
+
+- the workspace is taken from the authenticated request context, never from the
+  body; an injected `workspace_id` is ignored;
+- `trust_level == builtin` is rejected (`403 tenant_cannot_register_global_builtin`);
+  provenance `source` is derived (`tenant` / `third_party`), never caller-chosen;
+- the lifecycle must be `DRAFT`; a tenant cannot register as `VALIDATED`/`ACTIVE`;
+- the version fingerprint must be stable, so `provenance.created_at` is required
+  (part of the fingerprint) — an identical retry is idempotent, a changed body
+  under the same version is `409 skill_version_immutable_conflict`;
+- invalid manifests (`SkillContractError`) are `422`; missing human operator is
+  `403`; cross-workspace versions are `404`.
+
+Validation rules (`services/director/skills/validation.py`): six deterministic
+checks — `manifest_contract`, `runtime_compatibility`, `trust_activatable`,
+`binding_kind`, `binding_available`, `execution_contract`. Native bindings must
+appear in the live `AdapterRegistry` with the declared capability; in-process
+bindings must exist in the registered callable map; governed-handoff bindings are
+reported as not skill-executable. Validation is **non-destructive**: it returns
+`blocked_reasons` and `automatically_validated: false`, and the lifecycle is
+unchanged. If no live binding can be proven (no adapter registry, engine absent,
+capability absent, callable missing) the version stays in `DRAFT`.
+
+Transition rules: the route only accepts targets the registry graph already
+allows (`LIFECYCLE_TRANSITIONS`). `DRAFT -> ACTIVE` is rejected. The one added
+gate is that `… -> VALIDATED` runs validation first and fails closed with
+`409 skill_validation_blocked` plus the validation view when any check fails. An
+empty reason is `422 skill_transition_reason_required`. Actor and reason are
+written to the audit trail; `actor_id` is the authenticated principal.
+
+Every response carries `authority: "advisory_only"`,
+`execution_authority_granted: false` and `publish_permitted: false`, including
+after a version reaches `ACTIVE`.
+
+### Safety / rollback of this layer
+
+- No migration was added: the routes reuse the migration 242 RPCs
+  (`record_director_skill_version`, `transition_director_skill_version`,
+  `append_director_skill_audit_event`) and the in-memory registry.
+- No Render env var, scheduler, admission, Action Kernel, publishing or
+  worker-wave behaviour changed; `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED`
+  stays off.
+- To roll back: remove the four routes and the `transition_tenant_skill` /
+  `register_draft_skill` service methods. In-memory registrations are
+  process-local; durable rows can be left in place (they are already
+  workspace-scoped and audit-logged) or purged with the migration 242 rollback
+  in a controlled environment. Do not edit a published version in place.
 
 ## 5. Persistence and migration
 

@@ -35,6 +35,7 @@ from .persistence import (
     probe_store,
 )
 from .registry import SkillRegistry, SkillResolution
+from .validation import SkillValidationResult, validate_skill_manifest
 
 logger = logging.getLogger("kdo.director.skills")
 
@@ -44,6 +45,17 @@ class SkillServiceError(RuntimeError):
         super().__init__(reason)
         self.reason = reason
         self.detail = detail
+
+
+class SkillServiceValidationError(SkillServiceError):
+    """A requested VALIDATED transition was refused by deterministic validation."""
+
+    def __init__(self, result: SkillValidationResult) -> None:
+        super().__init__(
+            "skill_validation_blocked",
+            detail=",".join(result.blocked_reasons),
+        )
+        self.result = result
 
 
 def _env_enabled(name: str) -> bool:
@@ -180,6 +192,46 @@ class SkillService:
             builtin=False,
         )
 
+    def register_draft_skill(
+        self,
+        manifest: SkillManifest,
+        *,
+        workspace_id: str,
+        actor_id: str,
+    ) -> SkillManifest:
+        """Register a tenant skill that must start in ``DRAFT``.
+
+        Draft registration is not activation: it records an immutable version so
+        an operator can inspect and validate it. Only an explicit,
+        validation-backed transition can move it to ``VALIDATED``.
+        """
+        if not isinstance(manifest, SkillManifest):
+            raise SkillServiceError("skill_manifest_type_invalid")
+        if manifest.lifecycle != "DRAFT":
+            raise SkillServiceError("skill_registration_must_start_draft")
+        return self.register_tenant_skill(manifest, workspace_id=workspace_id, actor_id=actor_id)
+
+    def validate_manifest(self, manifest: SkillManifest) -> SkillValidationResult:
+        return validate_skill_manifest(
+            manifest,
+            adapter_registry=self.adapter_registry,
+            in_process=self.in_process,
+            runtime_version=self.runtime_version,
+            allow_third_party_execution=self.allow_third_party_execution,
+        )
+
+    def validate_skill(
+        self,
+        workspace_id: str,
+        skill_id: str,
+        *,
+        version: str | None = None,
+    ) -> SkillValidationResult | None:
+        manifest = self.registry.describe(skill_id, self._workspace(workspace_id), version=version)
+        if manifest is None:
+            return None
+        return self.validate_manifest(manifest)
+
     def transition_skill(
         self,
         skill_id: str,
@@ -197,6 +249,40 @@ class SkillService:
             actor_id=actor_id,
             reason=reason,
             workspace_id=self._workspace(workspace_id),
+        )
+
+    def transition_tenant_skill(
+        self,
+        skill_id: str,
+        version: str,
+        target: str,
+        *,
+        workspace_id: str,
+        actor_id: str,
+        reason: str,
+    ) -> SkillManifest:
+        """Transition a tenant skill, gating ``VALIDATED`` on real validation.
+
+        The transition still runs through the registry's audited transition graph;
+        this only refuses a ``VALIDATED`` target whose live binding cannot be
+        proven. ``DRAFT -> ACTIVE`` remains rejected by the registry graph, so a
+        skill can never bypass validation on the way to activation.
+        """
+        workspace = self._workspace(workspace_id)
+        if str(target or "").strip() == "VALIDATED":
+            manifest = self.registry.describe(skill_id, workspace, version=version)
+            if manifest is None:
+                raise SkillServiceError("skill_version_not_found")
+            result = self.validate_manifest(manifest)
+            if not result.valid:
+                raise SkillServiceValidationError(result)
+        return self.transition_skill(
+            skill_id,
+            version,
+            target,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            reason=reason,
         )
 
     # ------------------------------------------------------------------- plans
@@ -508,4 +594,4 @@ def build_skill_service(
     return SkillService(adapter_registry=adapter_registry, store=store, runtime_version=runtime_version)
 
 
-__all__ = ["SkillService", "SkillServiceError", "build_skill_service"]
+__all__ = ["SkillService", "SkillServiceError", "SkillServiceValidationError", "build_skill_service"]

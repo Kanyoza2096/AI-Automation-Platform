@@ -15,6 +15,7 @@ from services.director.skills.contracts import (
     ADAPTER_NATIVE,
     SIDE_EFFECT_READ_ONLY,
     SkillBinding,
+    SkillCompatibility,
     SkillField,
     SkillIOSchema,
     SkillManifest,
@@ -52,6 +53,7 @@ def tenant_manifest(
     timeout_seconds: float = 10.0,
     inputs: SkillIOSchema | None = None,
     outputs: SkillIOSchema | None = None,
+    compatibility: SkillCompatibility | None = None,
 ) -> SkillManifest:
     source = "third_party" if trust_level == TRUST_THIRD_PARTY else "tenant"
     return SkillManifest(
@@ -84,6 +86,7 @@ def tenant_manifest(
         timeout_seconds=timeout_seconds,
         lifecycle=lifecycle,
         advisory_only=advisory_only,
+        compatibility=compatibility or SkillCompatibility(),
     )
 
 
