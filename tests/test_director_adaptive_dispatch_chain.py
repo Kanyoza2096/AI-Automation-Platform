@@ -14,8 +14,12 @@ This module closes those gaps in two lanes:
 * deterministic route tests that run everywhere (no database), using the real
   proposal -> admission-plan -> canonical-payload contract;
 * one real-PostgreSQL test, skipped unless ``DIRECTOR_ADAPTIVE_CHAIN_TEST_DSN``
-  points at a disposable database whose name contains ``test``. It runs the
-  actual ``persist_director_workspace_mission_admission`` RPC and then feeds the
+  points at a *strictly local* disposable database: loopback host only
+  (``127.0.0.1``/``::1``/``localhost``), the standard port, and a database name
+  ending in ``_test``. That lane is destructive - it runs ``DROP SCHEMA IF
+  EXISTS public CASCADE`` and rebuilds ``public`` - so the guard fails closed
+  and is unit-tested below. It runs the actual
+  ``persist_director_workspace_mission_admission`` RPC and then feeds the
   persisted payload back through the live assessment route.
 
 Nothing here enables the feature flag by default: the flag is set per-test via
@@ -29,7 +33,7 @@ import hashlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
@@ -541,17 +545,154 @@ async def test_worker_wave_accepts_exact_canonical_specialist_pair():
 
 
 # ── Real-PostgreSQL admission persistence lane ──────────────────────────────
+#
+# DESTRUCTIVE: this lane runs ``DROP SCHEMA IF EXISTS public CASCADE`` and
+# rebuilds ``public``. It must only ever touch a throwaway database on this
+# machine. ``_disposable_dsn_parts`` is the single gate deciding whether the lane
+# may run; it fails closed (returns ``None``) for anything it cannot prove safe.
+# The unit tests below pin every acceptance and rejection rule.
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_DISPOSABLE_DB_SUFFIX = "_test"
+_STANDARD_POSTGRES_PORT = 5432
+
+
+def _disposable_dsn_parts(dsn: str | None) -> dict[str, object] | None:
+    """Return psycopg connect kwargs for a strictly local disposable database.
+
+    Returns ``None`` unless every check passes, so the destructive lane is
+    skipped rather than run against an uncertain target:
+
+    * scheme is ``postgres``/``postgresql`` (keyword/value and other forms are
+      rejected);
+    * no query string, parameters or fragment, because libpq URI parameters can
+      override host/port/dbname and smuggle in a remote target;
+    * hostname is exactly ``127.0.0.1``, ``::1`` or ``localhost``; empty,
+      ``0.0.0.0``, remote and Unix-socket forms are rejected;
+    * the port, if given, is the standard ``5432`` (a nonstandard port can be an
+      SSH tunnel to a remote server);
+    * the database name is a single path segment ending in ``_test`` with a
+      non-empty stem.
+
+    Connection kwargs are returned instead of the raw DSN so the caller never
+    hands an unparsed string (and its potential query overrides) to libpq.
+    """
+    if not dsn:
+        return None
+    try:
+        parsed = urlparse(dsn)
+    except ValueError:
+        return None
+    if parsed.scheme not in {"postgres", "postgresql"}:
+        return None
+    if parsed.params or parsed.query or parsed.fragment:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is not None and port != _STANDARD_POSTGRES_PORT:
+        return None
+    dbname = parsed.path.lstrip("/")
+    if not dbname or "/" in dbname:
+        return None
+    lowered = dbname.lower()
+    if not lowered.endswith(_DISPOSABLE_DB_SUFFIX) or lowered == _DISPOSABLE_DB_SUFFIX:
+        return None
+    parts: dict[str, object] = {"host": host, "dbname": dbname, "connect_timeout": 10}
+    if port is not None:
+        parts["port"] = port
+    if parsed.username:
+        parts["user"] = unquote(parsed.username)
+    if parsed.password is not None:
+        parts["password"] = unquote(parsed.password)
+    return parts
 
 
 def _dsn_is_disposable() -> bool:
-    if not DSN:
-        return False
-    return "test" in urlparse(DSN).path.lower()
+    return _disposable_dsn_parts(DSN) is not None
+
+
+@pytest.mark.parametrize(
+    "dsn, host, dbname",
+    [
+        ("postgresql://postgres:s3cret@127.0.0.1:5432/kdo_chain_test", "127.0.0.1", "kdo_chain_test"),
+        ("postgres://user@localhost:5432/wave_test", "localhost", "wave_test"),
+        ("postgresql://user@[::1]:5432/chain_test", "::1", "chain_test"),
+        # No port is allowed and defaults to the standard port.
+        ("postgresql://user@127.0.0.1/chain_test", "127.0.0.1", "chain_test"),
+    ],
+)
+def test_disposable_dsn_guard_accepts_local_loopback_test_db(dsn, host, dbname):
+    parts = _disposable_dsn_parts(dsn)
+    assert parts is not None
+    assert parts["host"] == host
+    assert parts["dbname"] == dbname
+    assert parts.get("port", _STANDARD_POSTGRES_PORT) == _STANDARD_POSTGRES_PORT
+
+
+def test_disposable_dsn_guard_unquotes_credentials():
+    parts = _disposable_dsn_parts("postgresql://u:p%40ss@127.0.0.1:5432/chain_test")
+    assert parts is not None
+    assert parts["user"] == "u"
+    assert parts["password"] == "p@ss"
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        # Missing / invalid input.
+        None,
+        "",
+        "not a dsn",
+        "postgresql://",
+        "host=127.0.0.1 dbname=kdo_chain_test",
+        # Remote host even though the database name contains "test".
+        "postgresql://user:pw@db.remote.example:5432/kdo_chain_test",
+        "postgresql://user:pw@10.0.0.5:5432/kdo_chain_test",
+        "postgresql://user:pw@0.0.0.0:5432/kdo_chain_test",
+        # Empty host / Unix socket forms.
+        "postgresql:///kdo_chain_test",
+        "postgresql:///kdo_chain_test?host=/var/run/postgresql",
+        # Local host but the database name is not a disposable *_test name.
+        "postgresql://user:pw@127.0.0.1:5432/kdo_chain",
+        "postgresql://user:pw@127.0.0.1:5432/_test",
+        "postgresql://user:pw@127.0.0.1:5432/test",
+        "postgresql://user:pw@127.0.0.1:5432/contest",
+        "postgresql://user:pw@127.0.0.1:5432/",
+        "postgresql://user:pw@127.0.0.1:5432/kdo_chain_test/extra",
+        # Query parameters can override host/dbname, so any query is rejected.
+        "postgresql://user:pw@127.0.0.1:5432/kdo_chain_test?host=evil.example",
+        "postgresql://user:pw@127.0.0.1:5432/kdo_chain_test?dbname=production",
+        # Nonstandard or invalid ports.
+        "postgresql://user:pw@127.0.0.1:5433/kdo_chain_test",
+        "postgresql://user:pw@127.0.0.1:abc/kdo_chain_test",
+        # Wrong scheme.
+        "sqlite:///kdo_chain_test",
+    ],
+)
+def test_disposable_dsn_guard_rejects_unsafe_dsn(dsn):
+    assert _disposable_dsn_parts(dsn) is None
+
+
+def test_dsn_is_disposable_reads_module_dsn_and_fails_closed(monkeypatch):
+    import sys
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "DSN", None)
+    assert module._dsn_is_disposable() is False
+    monkeypatch.setattr(module, "DSN", "postgresql://u:p@db.remote.example/kdo_test")
+    assert module._dsn_is_disposable() is False
+    monkeypatch.setattr(module, "DSN", "postgresql://u:p@127.0.0.1:5432/kdo_test")
+    assert module._dsn_is_disposable() is True
 
 
 @pytest.mark.skipif(
     not _dsn_is_disposable(),
-    reason="DIRECTOR_ADAPTIVE_CHAIN_TEST_DSN must point at a disposable *_test database",
+    reason="DIRECTOR_ADAPTIVE_CHAIN_TEST_DSN must point at a loopback *_test database",
 )
 def test_admission_rpc_persists_allowed_specialists_and_assessment_reloads_them(
     monkeypatch,
@@ -563,7 +704,11 @@ def test_admission_rpc_persists_allowed_specialists_and_assessment_reloads_them(
     plan = _admission_plan(_proposal(), policy)
     proposal = _proposal()
 
-    with psycopg.connect(DSN, autocommit=True) as conn:
+    parts = _disposable_dsn_parts(DSN)
+    if parts is None:  # pragma: no cover - the skipif above already guarantees this
+        pytest.skip("DIRECTOR_ADAPTIVE_CHAIN_TEST_DSN is not a safe disposable database")
+
+    with psycopg.connect(autocommit=True, **parts) as conn:
         conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
         conn.execute("CREATE SCHEMA public")
         conn.execute("""
