@@ -17,6 +17,7 @@ from .runtime import MissionOrchestrationRuntime, MissionTaskNotReady
 from .dispatch_gate import WaveAgent, evaluate_dispatch_gate
 from .state_machine import MissionTransitionRejected
 from .workspace_authorization import WorkspaceAuthorizationDenied
+from ..skills.contracts import MAX_SKILL_WAVE_SECONDS
 
 
 MAX_AGENTS_PER_RUN = 4
@@ -91,7 +92,19 @@ async def run_spawned_wave(
     if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
             or not math.isfinite(float(timeout_seconds)) or timeout_seconds <= 0):
         raise MissionTransitionRejected("worker_run_timeout_invalid")
-    timeout = min(float(timeout_seconds), MAX_RUN_SECONDS)
+    # A skill-bound wave may use the bounded skill-wave ceiling so a multi-step
+    # chain fits without truncating any step. When a plan is supplied, its
+    # effective budget (derived from the declared critical path) is the floor, so
+    # a direct caller cannot accidentally shrink it below what the chain needs.
+    # The legacy path stays at 120s.
+    if skill_wave_plan is not None:
+        wave_ceiling = MAX_SKILL_WAVE_SECONDS
+        requested = float(timeout_seconds)
+        planned = float(getattr(skill_wave_plan, "effective_budget_seconds", 0.0) or 0.0)
+        requested = max(requested, planned) if planned > 0 else requested
+        timeout = min(requested, wave_ceiling)
+    else:
+        timeout = min(float(timeout_seconds), MAX_RUN_SECONDS)
     selected = [str(value).strip() for value in agent_ids if str(value).strip()]
     if len(selected) != len(set(selected)):
         raise MissionTransitionRejected("worker_run_duplicate_agent_ids")
@@ -241,9 +254,16 @@ async def _run_skill_groups(
     *,
     step_by_agent: Mapping[str, Any],
     timeout: float,
+    required_by_agent: Mapping[str, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Run dependency groups in order inside one durable wave budget."""
+    """Run dependency groups in order inside one durable wave budget.
+
+    A step is only started when the remaining budget covers its declared
+    requirement. Otherwise it is skipped with an explicit reason; it is never
+    truncated below its declaration, which is what produces ``outcome_unknown``.
+    """
     deadline = time.monotonic() + float(timeout)
+    requirements = required_by_agent or {}
     results_by_agent: dict[str, dict[str, Any]] = {}
     ordered: list[dict[str, Any]] = []
     for group in groups:
@@ -258,7 +278,8 @@ async def _run_skill_groups(
                 ordered.append(result)
                 continue
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            required = requirements.get(agent_id)
+            if remaining <= 0 or (required is not None and remaining + 1e-9 < required):
                 result = await execute(agent_id, skip_reason="wave_deadline_exhausted")
                 results_by_agent[agent_id] = result
                 ordered.append(result)
@@ -370,6 +391,10 @@ async def _run_wave_locked(
                 raise MissionTransitionRejected(
                     f"worker_wave_dependency_not_ready:{exc}"
                 ) from exc
+    # A skill-bound wave runs under the bounded skill-wave ceiling; the legacy
+    # path keeps the 120s cap. The gate must judge against the same ceiling the
+    # wave was admitted under, or a valid long chain looks like a policy breach.
+    max_run_seconds = MAX_SKILL_WAVE_SECONDS if skill_groups is not None else MAX_RUN_SECONDS
     gate = evaluate_dispatch_gate(
         agents=tuple(
             WaveAgent(
@@ -381,7 +406,7 @@ async def _run_wave_locked(
             for reservation in reservations
         ),
         timeout_seconds=timeout,
-        max_run_seconds=MAX_RUN_SECONDS,
+        max_run_seconds=max_run_seconds,
     )
     if existing_wave is None and not gate.permitted:
         # Enforced at the boundary, before any durable claim exists: a refused
@@ -583,11 +608,27 @@ async def _run_wave_locked(
     if skill_groups is None:
         results = await asyncio.gather(*(execute(agent_id) for agent_id in selected))
     else:
+        # The declared floor for each step is the larger of its adapter route
+        # requirement and its skill manifest timeout. A step is skipped rather
+        # than truncated when the remaining wave budget cannot cover it.
+        required_by_agent: dict[str, float] = {}
+        for agent_id in selected:
+            floor = 0.0
+            route = route_budgets.get(agent_id)
+            if route is not None:
+                floor = max(floor, float(route[0]))
+            step = skill_step_by_agent.get(agent_id)
+            step_timeout = getattr(step, "timeout_seconds", None)
+            if step_timeout is not None:
+                floor = max(floor, float(step_timeout))
+            if floor > 0:
+                required_by_agent[agent_id] = floor
         results = await _run_skill_groups(
             skill_groups,
             execute,
             step_by_agent=skill_step_by_agent,
             timeout=timeout,
+            required_by_agent=required_by_agent,
         )
     final_snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
     route_budget_view = [
@@ -601,6 +642,8 @@ async def _run_wave_locked(
     wave_summary = {
         "results": results,
         "mission_version": final_snapshot.version,
+        "wave_budget_seconds": timeout,
+        "wave_budget_ceiling_seconds": max_run_seconds,
         "authority": "advisory_only",
         "external_actions_permitted": False,
         "advisory_agent_ids": list(gate.advisory_agent_ids),
@@ -624,6 +667,8 @@ async def _run_wave_locked(
         "results": results,
         "mission_version": final_snapshot.version,
         "replayed": False,
+        "wave_budget_seconds": timeout,
+        "wave_budget_ceiling_seconds": max_run_seconds,
         "authority": "advisory_only",
         "external_actions_permitted": False,
         "task_approval_or_verification_performed": False,

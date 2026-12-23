@@ -18,6 +18,7 @@ the existing Action Kernel / outbox path.
 """
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -30,8 +31,10 @@ from .contracts import (
     GAP_SKILL_DISABLED,
     GAP_SKILL_UNTRUSTED,
     GAP_VERSION_INCOMPATIBLE,
+    MAX_SKILL_WAVE_SECONDS,
     PLAN_PARTIAL,
     PLAN_READY,
+    SKILL_WAVE_BUDGET_MARGIN_SECONDS,
     SkillConstraints,
     SkillGap,
     SkillPlan,
@@ -113,6 +116,9 @@ class WaveSkillPlan:
     execution_guard: WaveSkillExecutionGuard | None = field(
         default=None, compare=False, repr=False
     )
+    requested_budget_seconds: float = 0.0
+    effective_budget_seconds: float = 0.0
+    budget_source: str = "requested"
 
     @property
     def publish_permitted(self) -> bool:
@@ -133,6 +139,9 @@ class WaveSkillPlan:
             "catalogue_fingerprint": self.plan.catalogue_fingerprint,
             "critical_path_seconds": self.plan.critical_path_seconds,
             "deadline_within_budget": self.plan.deadline_within_budget,
+            "requested_budget_seconds": self.requested_budget_seconds,
+            "effective_budget_seconds": self.effective_budget_seconds,
+            "budget_source": self.budget_source,
             "steps": [
                 {
                     **step.to_operator_view(),
@@ -191,6 +200,7 @@ def build_wave_skill_plan(
     inputs_by_agent: Mapping[str, Mapping[str, Any]],
     tasks: Sequence[Any] = (),
     budget_seconds: float = 120.0,
+    max_budget_seconds: float = MAX_SKILL_WAVE_SECONDS,
     allow_external_research: bool = False,
 ) -> WaveSkillPlan:
     """Plan the exact skills this wave can execute, or raise ``SkillWaveHold``.
@@ -199,6 +209,13 @@ def build_wave_skill_plan(
     ``capability``). A capability with no ACTIVE, native, workspace-visible
     skill is a hold, never a new agent. External research is excluded unless
     the caller explicitly opts in; the live KB-only path never does.
+
+    ``budget_seconds`` is what the caller asked for. ``max_budget_seconds`` is
+    the bounded ceiling a multi-step chain may use. The plan is composed against
+    the ceiling so a chain whose declared per-step timeouts exceed the requested
+    budget is not falsely rejected; ``effective_budget_seconds`` then records
+    what the wave will actually run with. A chain that cannot fit the ceiling is
+    an explicit hold, never a truncated step.
     """
     mission = str(mission_id or "").strip()
     workspace = str(workspace_id or "").strip()
@@ -246,13 +263,22 @@ def build_wave_skill_plan(
             )
         )
 
+    requested_budget = float(budget_seconds)
+    ceiling_budget = float(max_budget_seconds)
+    if not math.isfinite(requested_budget) or requested_budget <= 0:
+        raise SkillWaveHold("skill_wave_budget_invalid")
+    if not math.isfinite(ceiling_budget) or ceiling_budget <= 0:
+        raise SkillWaveHold("skill_wave_budget_invalid")
+    # Compose against the ceiling: the effective budget is decided after the
+    # chain is known, so a valid chain is never rejected at the requested budget.
+    planning_budget = max(requested_budget, ceiling_budget)
     constraints = _constraints(len(requirements), allow_external_research=allow_external_research)
     plan = service.plan(
         mission_id=mission,
         workspace_id=workspace,
         requirements=tuple(requirements),
         constraints=constraints,
-        budget_seconds=budget_seconds,
+        budget_seconds=planning_budget,
         objective=str(next(iter(objectives.values()), ""))[:2000],
         task_dependencies=_task_dependencies(tasks, selected_task_ids),
         expand_skill_dependencies=False,
@@ -270,6 +296,25 @@ def build_wave_skill_plan(
             reason,
             gaps=blocking or plan.gaps,
             detail=",".join(plan.reason_codes),
+            plan=plan,
+        )
+
+    critical = float(plan.critical_path_seconds)
+    if critical <= requested_budget + 1e-9:
+        effective_budget = requested_budget
+        budget_source = "requested"
+    elif critical <= ceiling_budget + 1e-9:
+        # A bounded extension: enough for every declared step timeout plus a
+        # small scheduling margin, never above the ceiling.
+        effective_budget = min(ceiling_budget, critical + SKILL_WAVE_BUDGET_MARGIN_SECONDS)
+        budget_source = "plan_critical_path"
+    else:
+        # Defensive: the planner blocks at the ceiling, so this should be
+        # unreachable. Hold explicitly rather than truncate a step.
+        raise SkillWaveHold(
+            "skill_wave_budget_exceeds_max",
+            gaps=tuple(gap for gap in plan.gaps if gap.blocking),
+            detail=f"critical_path_{critical:g}s_exceeds_ceiling_{ceiling_budget:g}s",
             plan=plan,
         )
 
@@ -370,6 +415,9 @@ def build_wave_skill_plan(
         step_by_agent=step_by_agent,
         agent_by_step=agent_by_step,
         groups=tuple(groups),
+        requested_budget_seconds=requested_budget,
+        effective_budget_seconds=effective_budget,
+        budget_source=budget_source,
     )
     # The guard is the execution-time join: the live runtime calls it inside the
     # claimed-agent path before the adapter is invoked.

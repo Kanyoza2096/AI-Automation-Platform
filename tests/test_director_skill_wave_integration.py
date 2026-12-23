@@ -13,7 +13,11 @@ from services.director.orchestration.colony import run_coordinated_wave
 from services.director.orchestration.contracts import MissionTaskContext
 from services.director.orchestration.state_machine import MissionTransitionRejected
 from services.director.orchestration.worker_loop import run_spawned_wave
-from services.director.skills.contracts import SkillField, SkillIOSchema
+from services.director.skills.contracts import (
+    MAX_SKILL_WAVE_SECONDS,
+    SkillField,
+    SkillIOSchema,
+)
 from services.director.skills.service import SkillService
 from services.director.skills.wave_integration import (
     SkillWaveHold,
@@ -338,8 +342,36 @@ def test_wave_plan_holds_governed_handoff_step():
     assert raised.value.to_operator_view()["gaps"]
 
 
-def test_wave_plan_reports_deadline_gap_instead_of_truncating_builtin_pair():
-    service = SkillService(
+def _kb_draft_plan_kwargs() -> dict:
+    return dict(
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        agents={
+            "agent-kb": {
+                "task_id": "task-kb",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
+            },
+            "agent-draft": {
+                "task_id": "task-draft",
+                "engine_id": "content_drafting",
+                "capability": "content.draft_text",
+            },
+        },
+        objectives={"agent-kb": "kb", "agent-draft": "draft"},
+        inputs_by_agent={
+            "agent-kb": {"brand_id": "brand-a"},
+            "agent-draft": {"brand_id": "brand-a", "topic": "grace"},
+        },
+        tasks=[
+            {"task_id": "task-kb", "depends_on": []},
+            {"task_id": "task-draft", "depends_on": ["task-kb"]},
+        ],
+    )
+
+
+def _kb_draft_service() -> SkillService:
+    return SkillService(
         adapter_registry=FakeAdapterRegistry(
             [
                 FakeAdapter("knowledge_base", "knowledge.retrieve_brand_material"),
@@ -347,33 +379,32 @@ def test_wave_plan_reports_deadline_gap_instead_of_truncating_builtin_pair():
             ]
         )
     )
+
+
+def test_wave_plan_extends_budget_for_the_kb_draft_pair():
+    kwargs = _kb_draft_plan_kwargs()
+    plan = build_wave_skill_plan(
+        _kb_draft_service(),
+        budget_seconds=120,
+        max_budget_seconds=MAX_SKILL_WAVE_SECONDS,
+        **kwargs,
+    )
+    # The declared chain (45s KB + 120s draft) exceeds the legacy 120s budget, so
+    # the wave extends to a bounded effective budget instead of truncating a step.
+    assert plan.requested_budget_seconds == 120
+    assert plan.budget_source == "plan_critical_path"
+    assert 120 < plan.effective_budget_seconds <= MAX_SKILL_WAVE_SECONDS
+    assert plan.plan.critical_path_seconds <= plan.effective_budget_seconds
+
+
+def test_wave_plan_holds_when_chain_exceeds_the_ceiling():
+    kwargs = _kb_draft_plan_kwargs()
     with pytest.raises(SkillWaveHold) as raised:
         build_wave_skill_plan(
-            service,
-            mission_id="mission-a",
-            workspace_id="workspace-a",
-            agents={
-                "agent-kb": {
-                    "task_id": "task-kb",
-                    "engine_id": "knowledge_base",
-                    "capability": "knowledge.retrieve_brand_material",
-                },
-                "agent-draft": {
-                    "task_id": "task-draft",
-                    "engine_id": "content_drafting",
-                    "capability": "content.draft_text",
-                },
-            },
-            objectives={"agent-kb": "kb", "agent-draft": "draft"},
-            inputs_by_agent={
-                "agent-kb": {"brand_id": "brand-a"},
-                "agent-draft": {"brand_id": "brand-a", "topic": "grace"},
-            },
-            tasks=[
-                {"task_id": "task-kb", "depends_on": []},
-                {"task_id": "task-draft", "depends_on": ["task-kb"]},
-            ],
+            _kb_draft_service(),
             budget_seconds=120,
+            max_budget_seconds=100,
+            **kwargs,
         )
     view = raised.value.to_operator_view()
     assert view["status"] == "skill_gap_hold"

@@ -18,6 +18,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 SKILL_MANIFEST_SCHEMA = "kdo.skill-manifest.v1"
+# Bounded ceiling for a skill-bound worker wave. A multi-step chain whose
+# declared per-step timeouts exceed the legacy 120s wave budget may run up to
+# this ceiling. It never truncates a step timeout below its declaration; a chain
+# that cannot fit is an explicit hold, never a silent fallback.
+MAX_SKILL_WAVE_SECONDS = 300.0
+SKILL_WAVE_BUDGET_MARGIN_SECONDS = 5.0
 SKILL_PLAN_SCHEMA = "kdo.skill-plan.v1"
 SKILL_EXECUTION_SCHEMA = "kdo.skill-execution.v1"
 SKILL_OUTCOME_SCHEMA = "kdo.skill-outcome.v1"

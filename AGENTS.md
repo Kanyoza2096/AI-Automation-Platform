@@ -562,3 +562,50 @@ journal and lineage were not on the live path.
   migration tests, 106 skill tests and 280 focused Director tests pass.
 - `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` remains off; migration 242 is
   not applied to production.
+
+## Dynamic Skill Ecosystem: three verified blockers closed (2026-12-22)
+
+Branch `fix/director-skill-ecosystem-blockers` (base `staging` @ `bd87f37`,
+which already contains PR #900 and migration 242). Additive; no migration, no
+Render/env change, `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` stays OFF.
+
+1. **Truthful persistence observability** (`dc2b85d`).
+   `services/director/skills/persistence.py` adds `MonitoredSkillStore`, which
+   records each write outcome without changing read/write semantics.
+   `SkillService` now separates attachment (`durable`) from verified durability
+   (`durable_verified`) and exposes a `persistence` block (status, counters,
+   sanitized failure reason, reason codes). The exception message is never
+   leaked; `?probe_persistence=true` proves reachability without marking the
+   store verified.
+2. **Real native engine bindings** (`cdd7a7c`).
+   `services/director/skills/library.py` adds `NATIVE_ENGINE_TRACE` mapping all
+   five default-registry engines plus the optional System Testing engine to the
+   real adapter class, capability, scope and wave-executability. Binds
+   `kdo.skill.condition.brand_health` to `condition_engine` /
+   `calculate_brand_health` (read-only, workspace observations only). Registers
+   `meta_engine` (platform scope) and `kdo_system_testing` (optional
+   internal_write) as DISABLED with explicit reasons. No fabricated capability.
+3. **Bounded skill-wave budget** (`771fdfd`).
+   The KB-only retrieve -> draft chain declares 45s + 120s = 165s, above the
+   legacy 120s `MAX_RUN_SECONDS`. `MAX_SKILL_WAVE_SECONDS = 300` is the ceiling
+   for skill-bound waves. `build_wave_skill_plan` composes against the ceiling
+   and derives `effective_budget_seconds` (`budget_source` = `requested` or
+   `plan_critical_path` = critical + 5s margin), or holds explicitly when the
+   chain cannot fit. `run_spawned_wave` uses that as a floor; the legacy no-plan
+   path stays at 120s. `_run_skill_groups` skips (`wave_deadline_exhausted`)
+   rather than truncates a step when the remaining budget is below its declared
+   floor. Colony sizes the claim lease to the effective budget. Receipts record
+   `wave_budget_seconds` / `wave_budget_ceiling_seconds`.
+
+Tests: `tests/test_director_skill_native_bindings.py` (9),
+`tests/test_director_skill_wave_budget.py` (3), updated
+`tests/test_director_skill_wave_integration.py`. Both new files added to
+`.github/workflows/director-skill-ecosystem-tests.yml`. The skill suite is
+129 passed locally (Python 3.13); the PostgreSQL migration test is opt-in via
+`DIRECTOR_SKILL_TEST_DSN` and `psycopg`.
+
+Activation note: a PR is not production proof. Before enabling the wave flag,
+the effective budget (~170s for KB->draft) must be observed against the real
+adapter latency and the Render request/timeout budget; the persistence block
+must show `status: verified`; and `test_director_skill_wave_execution.py` plus
+the colony dispatch integration must be green in CI.

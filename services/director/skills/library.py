@@ -46,6 +46,56 @@ BUILTIN_ACTOR = "builtin:skill-library"
 _BUILTIN_CREATED_AT = "2026-12-22T00:00:00+00:00"
 _IN_PROCESS_OUTPUT_EVAL = "in_process.output_eval"
 
+# Trace of every native engine the production AdapterRegistry can register
+# (``build_default_adapter_registry``). A skill is bound only when its adapter is
+# real, workspace-scoped and advisory-safe. The platform-scoped Meta Engine and
+# the optional internal-write System Testing engine are recorded here so their
+# absence from the executable library is explicit, not an oversight.
+NATIVE_ENGINE_TRACE = {
+    "knowledge_base": {
+        "capability": "knowledge.retrieve_brand_material",
+        "adapter": "BrandKnowledgeBaseMissionAdapter",
+        "scope_type": "workspace",
+        "wave_executable": True,
+        "reason": "brand Knowledge Base retrieval (offline, KB-only)",
+    },
+    "content_drafting": {
+        "capability": "content.draft_text",
+        "adapter": "TextOnlyContentDraftingMissionAdapter",
+        "scope_type": "workspace",
+        "wave_executable": True,
+        "reason": "text-only draft after KB retrieval",
+    },
+    "content_intelligence": {
+        "capability": "research.analyze",
+        "adapter": "ContentIntelligenceMissionAdapter",
+        "scope_type": "workspace",
+        "wave_executable": True,
+        "reason": "external research; excluded by KB-only constraints",
+    },
+    "condition_engine": {
+        "capability": "calculate_brand_health",
+        "adapter": "ConditionEngineMissionAdapter",
+        "scope_type": "workspace",
+        "wave_executable": True,
+        "reason": "read-only brand-health gate over existing workspace observations",
+    },
+    "meta_engine": {
+        "capability": "platform.health.snapshot",
+        "adapter": "MetaEngineMissionAdapter",
+        "scope_type": "platform",
+        "wave_executable": False,
+        "reason": "platform-scoped; cannot execute inside a workspace mission wave",
+    },
+    "kdo_system_testing": {
+        "capability": "system.verify.read_only",
+        "adapter": "KdoSystemTestingMissionAdapter",
+        "scope_type": "workspace",
+        "wave_executable": False,
+        "reason": "optional internal_write engine; not registered by default",
+    },
+}
+
 _CONTRIBUTION_OUTPUTS = SkillIOSchema(
     fields=(
         SkillField("summary", "string", required=True, max_length=5000),
@@ -280,6 +330,39 @@ def build_builtin_manifests() -> tuple[SkillManifest, ...]:
         lifecycle="ACTIVE",
     )
 
+    condition = _manifest(
+        skill_id="kdo.skill.condition.brand_health",
+        name="Brand Health Condition Gate",
+        description=(
+            "Read-only brand-health snapshot from the existing Condition Engine over "
+            "already-ingested, workspace-owned observations. It never invokes the "
+            "Condition Engine action executor and never mutates content or publishing."
+        ),
+        version="1.0.0",
+        capability="calculate_brand_health",
+        capability_tags=("condition", "brand_health", "read_only"),
+        task_applicability=("content.draft", "social.post", "brand_health"),
+        inputs=SkillIOSchema(fields=(
+            SkillField("brand_id", "string", required=True, max_length=128),
+        )),
+        outputs=_CONTRIBUTION_OUTPUTS,
+        binding=SkillBinding(
+            adapter_kind=ADAPTER_NATIVE,
+            engine_id="condition_engine",
+            capability="calculate_brand_health",
+            input_contract="kdo.skill.condition.brand-health.input.v1",
+            output_contract="kdo.director.engine-contribution.v1",
+        ),
+        expected_evidence=("condition_observation_ref",),
+        produces_artifacts=("brand_health",),
+        side_effect_class=SIDE_EFFECT_READ_ONLY,
+        risk_class="LOW",
+        timeout_seconds=20.0,
+        max_concurrency=1,
+        max_tokens=0,
+        lifecycle="ACTIVE",
+    )
+
     quality = _manifest(
         skill_id="kdo.skill.quality.output_eval",
         name="Deterministic Output Evaluation",
@@ -439,8 +522,60 @@ def build_builtin_manifests() -> tuple[SkillManifest, ...]:
             risk_class="HIGH",
             lifecycle="DISABLED",
         ),
+        _manifest(
+            skill_id="kdo.skill.platform.health_snapshot",
+            name="Platform Health Snapshot (Meta Engine)",
+            description=(
+                "Meta Engine health is platform-scoped. A workspace mission wave cannot execute a "
+                "platform contribution without breaking workspace isolation, so this skill is "
+                "registered DISABLED rather than fabricated as a workspace capability."
+            ),
+            version="1.0.0",
+            capability="platform.health.snapshot",
+            capability_tags=("platform", "health", "meta_engine"),
+            task_applicability=("platform_health",),
+            inputs=SkillIOSchema(fields=()),
+            outputs=_CONTRIBUTION_OUTPUTS,
+            binding=SkillBinding(
+                adapter_kind=ADAPTER_NATIVE,
+                engine_id="meta_engine",
+                capability="platform.health.snapshot",
+                input_contract="kdo.skill.platform.health-snapshot.input.v1",
+                output_contract="kdo.director.engine-contribution.v1",
+            ),
+            expected_evidence=("platform_health_snapshot",),
+            side_effect_class=SIDE_EFFECT_READ_ONLY,
+            risk_class="MEDIUM",
+            lifecycle="DISABLED",
+        ),
+        _manifest(
+            skill_id="kdo.skill.testing.system_verify",
+            name="System Verification (System Testing Engine)",
+            description=(
+                "The System Testing engine is optional and classified internal_write; it is not "
+                "registered by the default adapter registry and is never a wave capability. "
+                "Registered DISABLED so it cannot be selected or fabricated."
+            ),
+            version="1.0.0",
+            capability="system.verify.read_only",
+            capability_tags=("testing", "verification"),
+            task_applicability=("system_testing",),
+            inputs=SkillIOSchema(fields=()),
+            outputs=_CONTRIBUTION_OUTPUTS,
+            binding=SkillBinding(
+                adapter_kind=ADAPTER_NATIVE,
+                engine_id="kdo_system_testing",
+                capability="system.verify.read_only",
+                input_contract="kdo.skill.testing.system-verify.input.v1",
+                output_contract="kdo.director.engine-contribution.v1",
+            ),
+            expected_evidence=("system_verification_record",),
+            side_effect_class=SIDE_EFFECT_READ_ONLY,
+            risk_class="MEDIUM",
+            lifecycle="DISABLED",
+        ),
     )
-    return (knowledge, drafting, research, quality, publish, *disabled)
+    return (knowledge, drafting, research, condition, quality, publish, *disabled)
 
 
 def build_default_skill_registry(

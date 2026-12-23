@@ -29,6 +29,11 @@ from .execution import (
 )
 from .library import IN_PROCESS_SKILLS, build_default_skill_registry, in_process_engine_ids
 from .outcomes import SkillOutcomeLedger, SkillOutcomeSignal
+from .persistence import (
+    MonitoredSkillStore,
+    SkillPersistenceState,
+    probe_store,
+)
 from .registry import SkillRegistry, SkillResolution
 
 logger = logging.getLogger("kdo.director.skills")
@@ -59,17 +64,21 @@ class SkillService:
         runtime_version: str = "1.0.0",
         allow_third_party_execution: bool = False,
     ) -> None:
-        self.store = store
+        self.persistence = SkillPersistenceState(attached=store is not None)
+        # Wrap before constructing anything that writes: the registry mirror,
+        # outcome ledger and executor all persist through this store, so a
+        # failure anywhere is observable instead of a swallowed warning.
+        self.store = MonitoredSkillStore(store, self.persistence) if store is not None else None
         self.runtime_version = runtime_version
         self.allow_third_party_execution = allow_third_party_execution
         self.registry = registry or build_default_skill_registry(
-            store=store,
+            store=self.store,
             runtime_version=runtime_version,
             allow_third_party_execution=allow_third_party_execution,
         )
         self.planner = planner or SkillPlanner(self.registry, runtime_version=runtime_version)
         self.in_process = dict(in_process or IN_PROCESS_SKILLS)
-        self.ledger = ledger or SkillOutcomeLedger(store=store)
+        self.ledger = ledger or SkillOutcomeLedger(store=self.store)
         self.adapter_registry = adapter_registry
         self.executor = executor
         if self.executor is None and adapter_registry is not None:
@@ -78,14 +87,34 @@ class SkillService:
                 adapter_registry,
                 in_process=self.in_process,
                 journal=SkillExecutionJournal(),
-                store=store,
+                store=self.store,
             )
         self._plans: dict[tuple[str, str], SkillPlan] = {}
         self._executions: dict[tuple[str, str], list[SkillExecutionRecord]] = {}
 
     @property
     def durable(self) -> bool:
+        """True only when a durable store is attached, not when it is healthy."""
         return self.store is not None
+
+    @property
+    def durable_verified(self) -> bool:
+        """True only after a durable write was acknowledged most recently."""
+        return self.persistence.verified
+
+    def persistence_health(self, *, probe_workspace_id: str | None = None) -> dict[str, Any]:
+        """Truthful attachment + verified-write status, never a durability claim.
+
+        ``probe_workspace_id`` additionally performs a bounded read to prove the
+        RPC surface is reachable. A probe is reachability evidence only; it never
+        writes and never marks the store verified.
+        """
+        view = self.persistence.to_operator_view()
+        if probe_workspace_id and self.store is not None:
+            workspace = self._workspace(probe_workspace_id)
+            view["probe"] = probe_store(self.store, self.persistence, workspace)
+            view["reason_codes"] = list(self.persistence.reason_codes())
+        return view
 
     # ------------------------------------------------------------------ catalog
     def catalog(
@@ -382,6 +411,8 @@ class SkillService:
             "execution_count": len(executions),
             "latest_execution": latest,
             "durable": self.durable,
+            "durable_verified": self.durable_verified,
+            "persistence": self.persistence.to_operator_view(),
             "authority": "advisory_only",
             "execution_authority_granted": False,
             "publish_permitted": False,
@@ -414,6 +445,8 @@ class SkillService:
             "steps": steps,
             "outcome_count": len(outcomes),
             "durable": self.durable,
+            "durable_verified": self.durable_verified,
+            "persistence": self.persistence.to_operator_view(),
             "authority": "advisory_only",
             "publish_permitted": False,
         }

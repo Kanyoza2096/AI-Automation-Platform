@@ -101,6 +101,10 @@ def test_catalog_and_detail_are_workspace_scoped(monkeypatch):
     payload = catalog.json()
     assert payload["workspace_id"] == store.workspace_id
     assert payload["durable"] is False
+    assert payload["durable_verified"] is False
+    assert payload["persistence"]["status"] == "unattached"
+    assert payload["persistence"]["durable"] is False
+    assert "persistence_store_unattached" in payload["persistence"]["reason_codes"]
     assert payload["publish_permitted"] is False
     assert any(item["skill_id"] == "kdo.skill.content.text_draft" for item in payload["skills"])
 
