@@ -655,29 +655,41 @@ class ScheduledMissionProposalProcessor:
                 mapped_dependencies.append(mapped)
             task_dependencies[runtime_task_id] = mapped_dependencies
 
+        from .workforce import adaptive_dispatch_enabled
+
+        # Adaptive dispatch lets the Director compose the advisory roster from
+        # the live admitted mission and authorised capability catalogue. The
+        # composition is still constrained to canonical per-task
+        # allowed_specialists, workspace policy and the live adapter registry.
+        # Default off; the persisted proposal roster remains the default.
+        adaptive_dispatch = adaptive_dispatch_enabled()
         preview = proposal.get("swarm_preview")
-        raw_candidates = preview.get("candidates") if isinstance(preview, Mapping) else None
-        if not isinstance(raw_candidates, list) or not raw_candidates:
-            log.error("Director workload dispatch held: persisted specialist roster missing mission_id=%s", mission)
-            return False
-        candidate_assignments = []
-        for item in raw_candidates:
-            if not isinstance(item, Mapping):
+        candidate_assignments = None
+        if not adaptive_dispatch:
+            raw_candidates = (
+                preview.get("candidates") if isinstance(preview, Mapping) else None
+            )
+            if not isinstance(raw_candidates, list) or not raw_candidates:
+                log.error("Director workload dispatch held: persisted specialist roster missing mission_id=%s", mission)
                 return False
-            candidate_task_id = proposal_to_runtime.get(str(item.get("task_id") or "").strip())
-            required_fields = ("agent_id", "engine_id", "capability", "role", "priority", "estimated_tokens")
-            if not candidate_task_id or any(item.get(field) is None for field in required_fields):
-                log.error("Director workload persisted specialist roster invalid mission_id=%s", mission)
-                return False
-            candidate_assignments.append({
-                "agent_id": str(item["agent_id"]),
-                "task_id": candidate_task_id,
-                "engine_id": str(item["engine_id"]),
-                "capability": str(item["capability"]),
-                "role": str(item["role"]),
-                "priority": int(item["priority"]),
-                "estimated_tokens": int(item["estimated_tokens"]),
-            })
+            candidate_assignments = []
+            for item in raw_candidates:
+                if not isinstance(item, Mapping):
+                    return False
+                candidate_task_id = proposal_to_runtime.get(str(item.get("task_id") or "").strip())
+                required_fields = ("agent_id", "engine_id", "capability", "role", "priority", "estimated_tokens")
+                if not candidate_task_id or any(item.get(field) is None for field in required_fields):
+                    log.error("Director workload persisted specialist roster invalid mission_id=%s", mission)
+                    return False
+                candidate_assignments.append({
+                    "agent_id": str(item["agent_id"]),
+                    "task_id": candidate_task_id,
+                    "engine_id": str(item["engine_id"]),
+                    "capability": str(item["capability"]),
+                    "role": str(item["role"]),
+                    "priority": int(item["priority"]),
+                    "estimated_tokens": int(item["estimated_tokens"]),
+                })
         proposal_tasks = proposal.get("tasks") if isinstance(proposal.get("tasks"), list) else []
         has_kb_content_path = (
             any(isinstance(item, Mapping) and item.get("engine_id") == "knowledge_base"
@@ -711,22 +723,29 @@ class ScheduledMissionProposalProcessor:
             # an already-expired session still recovers through the client's
             # bounded one-time renewal path.
             await asyncio.to_thread(manager.ensure_session)
-            dispatch = await asyncio.to_thread(
-                manager.client.dispatch_mission,
-                mission_id=mission,
-                task_ids=tasks,
-                correlation_id=str(proposal.get("correlation_id") or ""),
-                request_id=str(proposal.get("request_id") or ""),
-                task_dependencies=task_dependencies,
-                candidate_assignments=candidate_assignments,
-                **({"publish_handoff": True} if publish_handoff else {}),
-                complexity_score=(
+            dispatch_kwargs = {
+                "mission_id": mission,
+                "task_ids": tasks,
+                "correlation_id": str(proposal.get("correlation_id") or ""),
+                "request_id": str(proposal.get("request_id") or ""),
+                "task_dependencies": task_dependencies,
+            }
+            if publish_handoff:
+                dispatch_kwargs["publish_handoff"] = True
+            if adaptive_dispatch:
+                dispatch_kwargs["adaptive_roster"] = True
+            else:
+                dispatch_kwargs["candidate_assignments"] = candidate_assignments
+                dispatch_kwargs["complexity_score"] = (
                     float(preview.get("complexity_score"))
                     if isinstance(preview, Mapping)
                     and isinstance(preview.get("complexity_score"), (int, float))
                     and not isinstance(preview.get("complexity_score"), bool)
                     else None
-                ),
+                )
+            dispatch = await asyncio.to_thread(
+                manager.client.dispatch_mission,
+                **dispatch_kwargs,
             )
             worker_waves = dispatch.get("worker_waves") if isinstance(dispatch, Mapping) else None
             dispatch_status = str(dispatch.get("status") or "unknown") if isinstance(dispatch, Mapping) else "unknown"

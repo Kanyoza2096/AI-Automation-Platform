@@ -192,6 +192,7 @@ class WorkforceRuntimeService:
         max_replans: int = 1,
         replans_used: int = 0,
         existing_role_ids: Sequence[str] = (),
+        allowed_pairs_by_task: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     ) -> WorkforceDesignResult:
         snapshot = await self.runtime.load_snapshot(
             mission_id=mission_id, workspace_id=workspace_id
@@ -269,6 +270,16 @@ class WorkforceRuntimeService:
             active_agent_count=len(active_agents),
             existing_estimated_tokens=existing_tokens,
             mission_task_ids=mission_task_ids,
+            allowed_pairs_by_task=(
+                None
+                if allowed_pairs_by_task is None
+                else {
+                    str(task_id): frozenset(
+                        (str(pair[0]), str(pair[1])) for pair in pairs
+                    )
+                    for task_id, pairs in allowed_pairs_by_task.items()
+                }
+            ),
         )
         validation = validate_workforce(design, context=context, catalogue=catalogue)
         return WorkforceDesignResult(

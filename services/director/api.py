@@ -217,6 +217,11 @@ class MissionSwarmAssessBody(BaseModel):
     # assignment against canonical task scope and the live workspace registry.
     candidate_assignments: list[MissionSwarmPersistedCandidateBody] = Field(default_factory=list, max_length=24)
     complexity_score: Optional[float] = Field(default=None, ge=0, le=1)
+    # Ask the Director to compose the advisory roster from the live mission and
+    # authorised capability catalogue instead of replaying a persisted roster.
+    # Gated by KDO_DIRECTOR_WORKFORCE_ADAPTIVE_DISPATCH_ENABLED and constrained
+    # to canonical per-task allowed_specialists.
+    adaptive_roster: bool = False
 
 
 class MissionWorkforceRequirementBody(BaseModel):
@@ -4024,7 +4029,11 @@ def create_app(director: Director, *, redis_client=None):
                 )
                 description = str(task_payload.get("description") or task_payload.get("title") or "").strip()
                 capability = str(task_payload.get("capability") or "").strip()
-                if not description or not capability:
+                # Adaptive composition may derive a capability from bounded
+                # inference when a task omits it, but it must never be
+                # dispatched without canonical task scope. Every other path
+                # still requires persisted capability metadata here.
+                if not description or (not capability and not body.adaptive_roster):
                     raise HTTPException(409, "Persisted mission task metadata is incomplete")
                 sector = task_payload.get("sector") or ""
                 criteria_value = task_payload.get("success_criteria") or []
@@ -4045,6 +4054,122 @@ def create_app(director: Director, *, redis_client=None):
             current = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
+
+            if body.adaptive_roster:
+                if body.candidate_assignments:
+                    raise HTTPException(
+                        422, "adaptive_roster cannot be combined with candidate_assignments"
+                    )
+                from .workforce import (
+                    adaptive_dispatch_enabled,
+                    compose_adaptive_roster,
+                )
+                if not adaptive_dispatch_enabled():
+                    raise HTTPException(
+                        409,
+                        {
+                            "reason": "adaptive_workforce_dispatch_disabled",
+                            "activation_flag": "KDO_DIRECTOR_WORKFORCE_ADAPTIVE_DISPATCH_ENABLED",
+                        },
+                    )
+                state = current.state_snapshot if isinstance(current.state_snapshot, Mapping) else {}
+                objective = str(
+                    state.get("objective") or state.get("mission_objective") or ""
+                ).strip()
+                if not objective:
+                    objective = " ".join(
+                        str(item.get("description") or "") for item in selected_tasks
+                    ).strip()[:2000]
+                composition = await compose_adaptive_roster(
+                    service=_workforce_service(),
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    tasks=selected_tasks,
+                    objective=objective or f"Mission {mission_id}",
+                    actor_id=_trusted_actor(request),
+                )
+                if not composition.accepted:
+                    log.info(
+                        "Director adaptive roster held mission_id=%s reason=%s",
+                        mission_id,
+                        ",".join(composition.reason_codes)[:160],
+                    )
+                    return composition.hold_view()
+                from .orchestration.swarm_planning import partition_existing_candidates
+                existing_agents = current.state_snapshot.get("agents", {})
+                new_candidates, reused_agent_ids = partition_existing_candidates(
+                    list(composition.candidates),
+                    existing_agents if isinstance(existing_agents, Mapping) else {},
+                )
+                plan = None
+                snapshot = current
+                if new_candidates:
+                    plan, snapshot = await runtime.spawn_swarm(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        task_ids=body.task_ids,
+                        candidates=new_candidates,
+                        complexity_score=composition.complexity_score,
+                        idempotency_prefix=body.idempotency_prefix,
+                        correlation_id=body.correlation_id,
+                        director_id=_trusted_actor(request),
+                    )
+                persisted_agents = snapshot.state_snapshot.get("agents", {})
+                persisted_agents = (
+                    persisted_agents if isinstance(persisted_agents, Mapping) else {}
+                )
+                candidate_agent_ids = [item.agent_id for item in composition.candidates]
+                registered_agent_ids = [
+                    agent_id for agent_id in candidate_agent_ids
+                    if agent_id in persisted_agents
+                ]
+                active_agent_ids = [
+                    agent_id for agent_id in registered_agent_ids
+                    if str((persisted_agents.get(agent_id) or {}).get("status") or "")
+                    in {"spawned", "running"}
+                ]
+                deferred_agent_ids = [
+                    agent_id for agent_id in candidate_agent_ids
+                    if agent_id not in persisted_agents
+                ]
+                estimated_tokens = sum(
+                    int((persisted_agents.get(agent_id) or {}).get("estimated_tokens", 0) or 0)
+                    for agent_id in registered_agent_ids
+                )
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "mission_version": snapshot.version,
+                    "roster_source": "adaptive",
+                    "complexity_score": composition.complexity_score,
+                    "rationale": (
+                        "Composed the advisory specialist roster from the live "
+                        "mission tasks, the authorised capability catalogue and "
+                        "canonical per-task specialist scope."
+                    ),
+                    "spawn_recommended": bool(active_agent_ids),
+                    "candidate_count": len(candidate_agent_ids),
+                    "target_agent_count": (
+                        plan.target_agent_count + len(reused_agent_ids)
+                        if plan is not None else len(active_agent_ids)
+                    ),
+                    "spawned_agents": active_agent_ids,
+                    "registered_agents": registered_agent_ids,
+                    "reused_existing_agents": reused_agent_ids,
+                    "deferred_agents": deferred_agent_ids,
+                    "estimated_tokens": estimated_tokens,
+                    "selection_rationale": (
+                        list(plan.rationale) if plan is not None
+                        else ["adaptive_roster_reused"]
+                    ),
+                    "agents": persisted_agents,
+                    "design": dict(composition.design),
+                    "validation": dict(composition.validation),
+                    "diagnostics": dict(composition.diagnostics),
+                    "execution_started": False,
+                    "external_action_authority_granted": False,
+                    "canonical_task_state_changed": False,
+                }
 
             # A persisted Director proposal may carry a previously assessed,
             # bounded advisory roster. Reuse it rather than asking the model to
