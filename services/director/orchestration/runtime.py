@@ -1339,6 +1339,10 @@ class MissionOrchestrationRuntime:
         except Exception:
             self._release_resource_lease(resource_lease)
             raise
+        # Once invoke() is called it owns the capacity lease; before that this
+        # scope owns it. The finally releases it on failure, early exit and
+        # cancellation (never after a hand-off, so it is not double-released).
+        lease_handed_off = False
         try:
             current = await self.update_agent_status(
                 mission_id=mission_id,
@@ -1350,36 +1354,35 @@ class MissionOrchestrationRuntime:
                 director_id=director_id,
                 claim=True,
             )
-        except Exception:
-            await self.adapters.release_capacity(capacity_lease)
-            self._release_resource_lease(resource_lease)
-            raise
-        try:
             skill_started_at = (
                 datetime.now(timezone.utc).isoformat()
                 if skill_prepared is not None
                 else None
             )
             skill_started_monotonic = time.monotonic() if skill_prepared is not None else None
-            contribution = await self.adapters.invoke(
-                engine_id, context, capacity_lease=capacity_lease
-            )
-        except Exception as exc:
-            latest = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
-            current_agent = (latest.state_snapshot.get("agents") or {}).get(agent_id) or {}
-            if current_agent.get("status") == "running":
-                await self.update_agent_status(
-                    mission_id=mission_id,
-                    workspace_id=workspace_id,
-                    agent_id=agent_id,
-                    status="outcome_unknown",
-                    idempotency_key=f"{idempotency_prefix}:outcome-unknown",
-                    correlation_id=correlation_id,
-                    reason=f"Advisory adapter invocation outcome is unknown: {type(exc).__name__}",
-                    director_id=director_id,
+            try:
+                lease_handed_off = True
+                contribution = await self.adapters.invoke(
+                    engine_id, context, capacity_lease=capacity_lease
                 )
-            raise
+            except Exception as exc:
+                latest = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+                current_agent = (latest.state_snapshot.get("agents") or {}).get(agent_id) or {}
+                if current_agent.get("status") == "running":
+                    await self.update_agent_status(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        agent_id=agent_id,
+                        status="outcome_unknown",
+                        idempotency_key=f"{idempotency_prefix}:outcome-unknown",
+                        correlation_id=correlation_id,
+                        reason=f"Advisory adapter invocation outcome is unknown: {type(exc).__name__}",
+                        director_id=director_id,
+                    )
+                raise
         finally:
+            if not lease_handed_off:
+                await self.adapters.release_capacity_safely(capacity_lease)
             self._release_resource_lease(resource_lease)
 
         skill_outcome = None
@@ -2368,6 +2371,10 @@ class MissionOrchestrationRuntime:
         except Exception:
             self._release_resource_lease(resource_lease)
             raise
+        # invoke() takes ownership of the capacity lease once called; before
+        # that this scope owns it. The finally releases it on failure, early
+        # exit and cancellation, and never after a hand-off.
+        lease_handed_off = False
         try:
             current = await self._commit(
                 current,
@@ -2384,25 +2391,20 @@ class MissionOrchestrationRuntime:
                     "requested_by": operator_id,
                 },
             )
-        except Exception:
-            await self.adapters.release_capacity(capacity_lease)
-            self._release_resource_lease(resource_lease)
-            raise
-
-        try:
+            lease_handed_off = True
+            # An adapter exception/timeout does not prove that no external side
+            # effect occurred. Preserve the durable executing claim so recovery
+            # assessment classifies the attempt as outcome_unknown; never turn
+            # transport/process failure into a retryable task.failed.
             contribution = await asyncio.wait_for(
                 self.adapters.invoke(
                     engine_id, context, capacity_lease=capacity_lease
                 ),
                 timeout=context.timeout_seconds,
             )
-        except Exception:
-            # An adapter exception/timeout does not prove that no external
-            # side effect occurred. Preserve the durable executing claim so
-            # recovery assessment classifies the attempt as outcome_unknown.
-            # Never turn transport/process failure into a retryable task.failed.
-            raise
         finally:
+            if not lease_handed_off:
+                await self.adapters.release_capacity_safely(capacity_lease)
             self._release_resource_lease(resource_lease)
 
         if contribution.status != "completed":
@@ -3515,6 +3517,10 @@ class MissionOrchestrationRuntime:
         )
         # Do not persist the at-most-once dispatch claim until a shared slot exists.
         capacity_lease = await self.adapters.reserve_capacity(recipient_id, context)
+        # invoke() takes ownership of the capacity lease once called; before
+        # that this scope owns it. The finally releases it on failure, early
+        # exit (including the replayed-dispatch path) and cancellation.
+        lease_handed_off = False
         try:
             current, replayed = await self._commit_with_replay(
                 current,
@@ -3535,19 +3541,18 @@ class MissionOrchestrationRuntime:
                     "capability": recipient_capability,
                 },
             )
-        except Exception:
-            await self.adapters.release_capacity(capacity_lease)
-            raise
-        if replayed:
-            await self.adapters.release_capacity(capacity_lease)
-            raise MissionTaskNotReady("engine_answer_dispatch_already_committed")
-
-        contribution = await asyncio.wait_for(
-            self.adapters.invoke(
-                recipient_id, context, capacity_lease=capacity_lease
-            ),
-            timeout=context.timeout_seconds,
-        )
+            if replayed:
+                raise MissionTaskNotReady("engine_answer_dispatch_already_committed")
+            lease_handed_off = True
+            contribution = await asyncio.wait_for(
+                self.adapters.invoke(
+                    recipient_id, context, capacity_lease=capacity_lease
+                ),
+                timeout=context.timeout_seconds,
+            )
+        finally:
+            if not lease_handed_off:
+                await self.adapters.release_capacity_safely(capacity_lease)
         refs = self._evidence_refs(contribution)
         if refs:
             current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)

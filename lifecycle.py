@@ -1592,10 +1592,21 @@ async def _boot_director(container: ServiceContainer) -> None:
         logger.warning("Director strategic planner unavailable: %s", _sanitize_error_message(exc))
         strategic_planner = None
 
+    # Reuse the existing Redis coordination backend for the Director leadership
+    # lease. When Redis is not configured this resolves to None and the loops
+    # keep their single-owner behaviour.
+    redis_client = None
+    try:
+        from core.redis_client import UpstashRedisClient
+        redis_client = container.try_resolve(UpstashRedisClient)
+    except Exception:
+        redis_client = None
+
     director = await init_director(
         supabase_client=supabase_client,
         auto_start=False,
         strategic_planner=strategic_planner,
+        redis_client=redis_client,
     )
 
     try:
