@@ -689,3 +689,48 @@ too).
 Still open for P1-6: no production producer calls `record_task_advisory_label`
 yet - the worker wave does not grade contributions. Ranking now consults the
 series once it is fed.
+
+## Local development / simulation stack (2026-12-23, branch feat/local-development-stack)
+
+Opt-in, local-only stack under `deploy/local/`. Nothing in the default app path
+uses it. It never touches remote DB/Supabase/social targets by construction.
+
+Booted inside the OpenHands sandbox (real evidence, not claims):
+- `postgres:17-alpine` + `postgrest/postgrest:v12.2.3` + nginx `/rest/v1` shim.
+  The Supabase python client requests `{SUPABASE_URL}/rest/v1/*`, so the shim
+  rewrites that to PostgREST's root and strips `Authorization`/`apikey` so
+  PostgREST runs as `service_role` (BYPASSRLS, full grants) on the disposable DB.
+- FastAPI `main:app` boots in `development`, `/health/live` = 200, app container
+  healthy. `/health/ready` stays 503: readiness needs external gateways and the
+  core tables only the full migration chain creates.
+- `scripts/local_stack.py rest-smoke` round-trips a row app->shim->PostgREST->db.
+- 54 real-PostgreSQL Director tests pass against the local DB:
+  adaptive admission->assessment chain, colony claims/concurrency, publish
+  handoff migrations, skill migration.
+- `scripts/local_mission_simulation.py` runs scheduler admission (scheduled +
+  manual, authority false) and the real `_connector_execute` boundary with the
+  non-delivering sink (`succeeded`, `local-sink-*`, 0 network calls).
+
+Hard finding: the migration chain is NOT contiguous from zero.
+`local_stack.py bootstrap-db --profile full` reproducibly stops at
+`migrations/022_condition_engine_persistence_contract.sql` after 25 files with
+`column "decision" does not exist` (022 assumes a later/out-of-band
+`autonomous_decisions(decision jsonb)`). Do not "fix" by rewriting migration
+history. The stack applies the compatibility bootstrap only; schema-backed
+Director behaviour is validated by the repo's targeted postgres tests, which
+each apply their own migration subset to a fresh DB.
+
+Key files:
+- `deploy/local/docker-compose.local.yml`, `deploy/local/nginx/rest-v1.shim.conf`,
+  `deploy/local/bootstrap_supabase_compat.sql`, `deploy/local/README.md`.
+- `services/local_environment_guard.py` (fails closed; loopback/compose hosts and
+  disposable DB names only; rejects real Supabase URLs and live social/model
+  creds) and `services/local_publish_sink.py` (in-memory only, synthetic ids).
+- `scripts/local_stack.py`, `scripts/local_mission_simulation.py`.
+- Tests: `tests/test_local_stack_isolation.py`,
+  `tests/test_local_publish_sink.py`, `tests/test_local_stack_simulation.py`.
+
+Ops notes: PostgREST's image is distroless (no shell) so it cannot run a Docker
+healthcheck; reachability is proven via `rest-shim`. Add
+`NOTIFY pgrst, 'reload schema'` after DDL or PostgREST won't see new tables.
+`deploy/local/.env.local` is gitignored; `.env.local.example` is the template.
