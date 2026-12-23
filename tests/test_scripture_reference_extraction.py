@@ -71,3 +71,20 @@ def test_alignment_ignores_times_but_keeps_citation_strictness():
     assert time_only["ok"] is False
     assert time_only["caption_references"] == []
     assert "explicitly identify" in time_only["reason"]
+
+
+def test_real_out_of_range_reference_is_still_rejected():
+    """The reported 1 Kings 16:26 case stays rejected when it is not retrieved."""
+    evidence = [
+        {
+            "source_id": f"web:1-kings-16-{verse}",
+            "metadata": {"scripture_reference": f"1 Kings 16:{verse}"},
+        }
+        for verse in (29, 30, 31)
+    ]
+    result = validate_new_nature_scripture_alignment(
+        "1 Kings 16:26 warns against following worthless idols.",
+        evidence,
+    )
+    assert result["ok"] is False
+    assert result["unsupported_references"] == ["1 Kings 16:26"]
