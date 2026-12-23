@@ -609,3 +609,39 @@ the effective budget (~170s for KB->draft) must be observed against the real
 adapter latency and the Render request/timeout budget; the persistence block
 must show `status: verified`; and `test_director_skill_wave_execution.py` plus
 the colony dispatch integration must be green in CI.
+
+## P1-5 Dispatch SLOs and alerting (2026-12-23, branch `auto/gap-1-20261223`)
+
+Gap closed: Director platform health is sector-shaped, so a stalled or blocked
+mission raised no alarm. Added a bounded, read-only dispatch-SLO read path.
+
+- `services/director/orchestration/dispatch_slo.py` - pure `project_dispatch_slo`
+  over already-fetched mission and worker-wave rows. Reports mission age
+  (max/median over unresolved missions), wave duration (max/median over terminal
+  waves) and active-wave age, `blocked` (mission `needs_reconciliation`),
+  `outcome_unknown` (wave `needs_reconciliation`), `stale` and `slow` counts,
+  plus an explicit `ok` / `degraded` / `blocked` status and reason codes.
+  `blocked` and `outcome_unknown` force BLOCKED; stale/slow/backlog force
+  DEGRADED. Truncated windows and unparseable timestamps are warnings, not
+  alarms. Never mutates state, retries, dispatches or publishes.
+- `MissionRuntimeStore.list_recent_worker_waves(workspace_id, limit)` - bounded
+  workspace-wide wave read on the `director_worker_waves (workspace_id,
+  created_at DESC)` index; selects no payload/fingerprint/identity fields and
+  requests one extra row to report `has_more`.
+- `MissionOrchestrationRuntime.assess_dispatch_slo(...)` joins the existing
+  `list_workspace_missions` read with the new wave read and projects the report.
+- `GET /workspace/dispatch/slo` - workspace-scoped, read-only, bounded by
+  `mission_limit`/`wave_limit` (<=100) and configurable thresholds. Values
+  return `read_only: true` and `execution_authority_granted`,
+  `automatic_retry_permitted`, `publish_authority_granted` all false.
+
+Scope note: blocked is measured from durable mission/wave status columns to keep
+the read bounded. Task-level `blocked` states stay visible per mission through
+`GET /missions/{id}/health`; this endpoint does not fetch per-task snapshots.
+Platform-wide aggregation is deliberately absent: a cross-tenant scan is not a
+safe read. Operators alert per workspace.
+
+Tests: `tests/test_director_dispatch_slo.py` (12),
+`tests/test_director_dispatch_slo_store.py` (4),
+`tests/test_director_dispatch_slo_api.py` (5); wired into
+`.github/workflows/director-swarm-focused-tests.yml` (`swarm-focused`).

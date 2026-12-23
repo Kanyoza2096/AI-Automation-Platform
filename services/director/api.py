@@ -2530,6 +2530,53 @@ def create_app(director: Director, *, redis_client=None):
             log.warning("Director workspace mission index read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission index is temporarily unavailable") from exc
 
+    @app.get("/workspace/dispatch/slo")
+    async def get_workspace_dispatch_slo(
+        request: Request,
+        mission_limit: int = 25,
+        wave_limit: int = 50,
+        stale_after_seconds: float = 900.0,
+        slow_wave_after_seconds: float = 300.0,
+        max_active_missions: int = 50,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a bounded, read-only dispatch SLO view for the authenticated workspace.
+
+        Mission dispatch is not represented in the sector-shaped platform health
+        projection, so a stalled or blocked mission raises no alarm there. This
+        endpoint surfaces mission age, wave duration, blocked and outcome-unknown
+        counts plus an explicit ``ok`` / ``degraded`` / ``blocked`` status an
+        operator can alert on. It never retries, dispatches or publishes.
+        """
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if mission_limit < 1 or mission_limit > 100:
+            raise HTTPException(422, "mission_limit must be between 1 and 100")
+        if wave_limit < 1 or wave_limit > 100:
+            raise HTTPException(422, "wave_limit must be between 1 and 100")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        if slow_wave_after_seconds <= 0 or slow_wave_after_seconds > 86400:
+            raise HTTPException(422, "slow_wave_after_seconds must be between 0 and 86400")
+        if max_active_missions < 0 or max_active_missions > 1000:
+            raise HTTPException(422, "max_active_missions must be between 0 and 1000")
+        runtime = _get_mission_runtime()
+        try:
+            report = await runtime.assess_dispatch_slo(
+                workspace_id=workspace_id,
+                mission_limit=mission_limit,
+                wave_limit=wave_limit,
+                stale_mission_seconds=stale_after_seconds,
+                slow_wave_seconds=slow_wave_after_seconds,
+                max_active_missions=max_active_missions,
+            )
+            return report.to_dict()
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director dispatch SLO read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Dispatch SLO is temporarily unavailable") from exc
+
     @app.get("/missions/{mission_id}/plan")
     async def get_workspace_mission_plan(
         mission_id: str,

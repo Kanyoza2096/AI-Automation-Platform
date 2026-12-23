@@ -54,6 +54,13 @@ from .context_assembly import (
     assemble_mission_context,
 )
 from .deadlines import RouteAttempt
+from .dispatch_slo import (
+    DEFAULT_MAX_ACTIVE_MISSIONS,
+    DEFAULT_SLOW_WAVE_SECONDS,
+    DEFAULT_STALE_MISSION_SECONDS,
+    DispatchSLOReport,
+    project_dispatch_slo,
+)
 from .precedent import PrecedentRecord
 from ..ooda_learning import OODACycle, OODALearner
 from ..workforce.role_plan import RolePlan, RolePlanEntry
@@ -4295,6 +4302,59 @@ class MissionOrchestrationRuntime:
             worker_waves=waves,
             worker_wave_assessments=wave_assessments,
             task_recovery_assessments=recovery_assessments,
+        )
+
+    async def assess_dispatch_slo(
+        self,
+        *,
+        workspace_id: str,
+        mission_limit: int = 25,
+        wave_limit: int = 50,
+        stale_mission_seconds: float = DEFAULT_STALE_MISSION_SECONDS,
+        slow_wave_seconds: float = DEFAULT_SLOW_WAVE_SECONDS,
+        max_active_missions: int = DEFAULT_MAX_ACTIVE_MISSIONS,
+    ) -> DispatchSLOReport:
+        """Project bounded dispatch SLOs for one workspace without changing state."""
+        if not str(workspace_id or "").strip():
+            raise ValueError("workspace_id_required_for_dispatch_slo")
+        if not 1 <= int(mission_limit) <= 100:
+            raise ValueError("dispatch_slo_mission_limit_out_of_range")
+        if not 1 <= int(wave_limit) <= 100:
+            raise ValueError("dispatch_slo_wave_limit_out_of_range")
+        for name, value in (
+            ("stale_mission_seconds", stale_mission_seconds),
+            ("slow_wave_seconds", slow_wave_seconds),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) <= 0
+            ):
+                raise ValueError(f"dispatch_slo_{name}_invalid")
+        if (
+            isinstance(max_active_missions, bool)
+            or not isinstance(max_active_missions, int)
+            or max_active_missions < 0
+        ):
+            raise ValueError("dispatch_slo_max_active_missions_invalid")
+
+        mission_result = await self.store.list_workspace_missions(
+            workspace_id=workspace_id, limit=int(mission_limit), offset=0
+        )
+        waves_result = await self.store.list_recent_worker_waves(
+            workspace_id=workspace_id, limit=int(wave_limit)
+        )
+        return project_dispatch_slo(
+            list(mission_result.get("missions") or []),
+            list(waves_result.get("waves") or []),
+            workspace_id=workspace_id,
+            now=datetime.now(timezone.utc),
+            stale_mission_seconds=float(stale_mission_seconds),
+            slow_wave_seconds=float(slow_wave_seconds),
+            max_active_missions=int(max_active_missions),
+            missions_truncated=bool(mission_result.get("has_more")),
+            waves_truncated=bool(waves_result.get("has_more")),
         )
 
     async def _task_recovery_for_health(

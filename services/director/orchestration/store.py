@@ -573,6 +573,38 @@ class MissionRuntimeStore:
         )
         return [dict(row) for row in (getattr(response, "data", None) or [])]
 
+    async def list_recent_worker_waves(
+        self, *, workspace_id: str, limit: int = 50
+    ) -> dict[str, Any]:
+        """List recent wave metadata across one trusted workspace.
+
+        Bounded by ``limit`` and served by the workspace timeline index. Never
+        exposes request payloads, fingerprints or agent identity.
+        """
+        if not str(workspace_id or "").strip():
+            raise ValueError("workspace_id_required_for_worker_wave_list")
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("worker_wave_list_limit_out_of_range")
+        query = (
+            self._store.supabase.table("director_worker_waves")
+            .select("wave_id,mission_id,workspace_id,status,created_at,updated_at,lease_expires_at")
+            .eq("workspace_id", workspace_id)
+            .order("created_at", desc=True)
+            .order("wave_id", desc=True)
+            # PostgREST range end is inclusive; one extra row detects another page.
+            .range(0, int(limit))
+        )
+        response = await self._execute(
+            "list recent Director worker waves", lambda: query.execute()
+        )
+        rows = [dict(row) for row in (getattr(response, "data", None) or [])]
+        has_more = len(rows) > int(limit)
+        return {
+            "waves": rows[:int(limit)],
+            "limit": int(limit),
+            "has_more": has_more,
+        }
+
     async def get_worker_wave(
         self, *, workspace_id: str, mission_id: str, wave_id: str,
     ) -> dict[str, Any] | None:
