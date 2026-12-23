@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import time
@@ -23,7 +24,19 @@ from ..skills.contracts import MAX_SKILL_WAVE_SECONDS
 MAX_AGENTS_PER_RUN = 4
 MAX_RUN_SECONDS = 120.0
 
+# execute_agent forwards the effective timeout to the adapter registry, which
+# already bounds the adapter call itself. This outer guard bounds the whole
+# advisory execution, including steps that have no timeout of their own
+# (capacity-semaphore acquisition, durable writes, a provider call whose await
+# never resolves). The small grace lets the runtime's own timeout path finish
+# its uncertainty writes before the guard cancels it, so the richer
+# outcome_unknown record wins. It stays well inside the colony claim lease,
+# which is sized at timeout + 30s.
+EXECUTION_GUARD_GRACE_SECONDS = 5.0
+
 SKILL_WAVE_INTEGRATION_FLAG = "KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED"
+
+logger = logging.getLogger(__name__)
 
 
 def _skill_wave_integration_required() -> bool:
@@ -299,6 +312,65 @@ async def _run_skill_groups(
     return ordered
 
 
+async def _record_agent_outcome_unknown(
+    runtime: MissionOrchestrationRuntime,
+    *,
+    mission_id: str,
+    workspace_id: str,
+    wave_id: str,
+    agent_id: str,
+    agent_idempotency_prefix: str,
+    correlation_id: str,
+    director_id: str,
+    stop_reason: str,
+    result_summary: Mapping[str, Any],
+) -> None:
+    """Persist an uncertain outcome for one claimed agent.
+
+    The wave-agent receipt is authoritative. The mission-agent lifecycle is
+    advanced only from ``running``, which is the state execute_agent sets
+    immediately before it may invoke an adapter; a ``spawned`` agent proves no
+    adapter was called. Every write is best effort: the durable ``dispatching``
+    claim is already held by the reconciliation RPC, so a failed write can never
+    turn uncertainty into success or trigger a retry.
+    """
+    try:
+        await runtime.store.finish_worker_wave_agent(
+            workspace_id=workspace_id, mission_id=mission_id,
+            wave_id=wave_id, agent_id=agent_id, status="outcome_unknown",
+            result_summary=dict(result_summary), stop_reason=stop_reason,
+        )
+    except Exception:
+        logger.warning(
+            "director_worker_wave_uncertain_finish_failed mission=%s wave=%s agent=%s",
+            mission_id, wave_id, agent_id, exc_info=True,
+        )
+
+    updater = getattr(runtime, "update_agent_status", None)
+    if not callable(updater):
+        return
+    try:
+        snapshot = await runtime.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        agent = (snapshot.state_snapshot.get("agents") or {}).get(agent_id) or {}
+        if agent.get("status") != "running":
+            return
+        await updater(
+            mission_id=mission_id, workspace_id=workspace_id, agent_id=agent_id,
+            status="outcome_unknown",
+            idempotency_key=f"{agent_idempotency_prefix}:outcome-unknown",
+            correlation_id=correlation_id,
+            reason=stop_reason,
+            director_id=director_id,
+        )
+    except Exception:
+        logger.warning(
+            "director_worker_wave_uncertain_agent_status_failed mission=%s agent=%s",
+            mission_id, agent_id, exc_info=True,
+        )
+
+
 async def _run_wave_locked(
     runtime: MissionOrchestrationRuntime, *, mission_id: str, workspace_id: str,
     selected: list[str], objectives: Mapping[str, str],
@@ -509,6 +581,10 @@ async def _run_wave_locked(
                     **skill_meta,
                 }
             effective_timeout = timeout if execution_timeout is None else execution_timeout
+            agent_idempotency_prefix = (
+                f"wave:{wave_id}:{hashlib.sha256(agent_id.encode('utf-8')).hexdigest()[:32]}"
+            )
+            guard_timeout = float(effective_timeout) + EXECUTION_GUARD_GRACE_SECONDS
             try:
                 execute_kwargs: dict[str, Any] = {
                     "mission_id": mission_id,
@@ -516,22 +592,71 @@ async def _run_wave_locked(
                     "agent_id": agent_id,
                     "objective": normalized_objectives[agent_id],
                     "inputs": dispatch_inputs[agent_id],
-                    "idempotency_prefix": f"wave:{wave_id}:{hashlib.sha256(agent_id.encode('utf-8')).hexdigest()[:32]}",
+                    "idempotency_prefix": agent_idempotency_prefix,
                     "correlation_id": correlation_id,
                     "timeout_seconds": effective_timeout,
                     "director_id": director_id,
                 }
                 if skill_guard is not None:
                     execute_kwargs["skill_guard"] = skill_guard
-                contribution = await runtime.execute_agent(**execute_kwargs)
-            except asyncio.TimeoutError:
-                await runtime.store.finish_worker_wave_agent(
-                    workspace_id=workspace_id, mission_id=mission_id,
-                    wave_id=wave_id, agent_id=agent_id, status="outcome_unknown",
-                    result_summary={"status": "timeout"},
-                    stop_reason="adapter_timeout_outcome_requires_reconciliation",
+                contribution = await asyncio.wait_for(
+                    runtime.execute_agent(**execute_kwargs), timeout=guard_timeout
                 )
-                return {"agent_id": agent_id, "status": "timeout", "reason": "worker_run_timeout", **skill_meta}
+            except asyncio.TimeoutError:
+                # The adapter may already have reached a provider. A timeout is
+                # never evidence of success or of no side effect, so the agent
+                # is recorded as outcome_unknown for operator reconciliation and
+                # is never retried automatically.
+                stop_reason = "adapter_timeout_outcome_requires_reconciliation"
+                result_summary = {
+                    "status": "timeout",
+                    "reason": "worker_run_timeout",
+                    "timeout_seconds": effective_timeout,
+                    "reconciliation_required": True,
+                    "automatic_retry_permitted": False,
+                }
+                await _record_agent_outcome_unknown(
+                    runtime, mission_id=mission_id, workspace_id=workspace_id,
+                    wave_id=wave_id, agent_id=agent_id,
+                    agent_idempotency_prefix=agent_idempotency_prefix,
+                    correlation_id=correlation_id, director_id=director_id,
+                    stop_reason=stop_reason, result_summary=result_summary,
+                )
+                return {
+                    "agent_id": agent_id, "status": "timeout",
+                    "reason": "worker_run_timeout",
+                    "reconciliation_required": True,
+                    "automatic_retry_permitted": False,
+                    **skill_meta,
+                }
+            except asyncio.CancelledError:
+                # Client disconnect or process shutdown is not proof that the
+                # adapter did no work. Record the same uncertainty, but never
+                # swallow the cancellation: shield the write, then re-raise.
+                persist_task = asyncio.ensure_future(
+                    _record_agent_outcome_unknown(
+                        runtime, mission_id=mission_id, workspace_id=workspace_id,
+                        wave_id=wave_id, agent_id=agent_id,
+                        agent_idempotency_prefix=agent_idempotency_prefix,
+                        correlation_id=correlation_id, director_id=director_id,
+                        stop_reason=(
+                            "worker_run_cancelled_outcome_requires_reconciliation"
+                        ),
+                        result_summary={
+                            "status": "cancelled",
+                            "reason": "worker_run_cancelled",
+                            "timeout_seconds": effective_timeout,
+                            "reconciliation_required": True,
+                            "automatic_retry_permitted": False,
+                        },
+                    )
+                )
+                try:
+                    await asyncio.shield(persist_task)
+                except asyncio.CancelledError:
+                    await asyncio.wait([persist_task])
+                    raise
+                raise
             except WorkspaceAuthorizationDenied as exc:
                 # The claim exists, but policy denied execution before any
                 # agent event or adapter invocation. This is a known non-success.
