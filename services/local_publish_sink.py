@@ -13,6 +13,7 @@ runs unchanged. Using the sink is therefore safe: it cannot deliver a post.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from plugins.base import Plugin
 
 SINK_PLATFORM = "facebook"
 SINK_PREFIX = "local-sink-"
+SINK_MODE = "local_sink"
 
 
 @dataclass
@@ -53,12 +55,21 @@ class LocalPublishSink(Plugin):
 
     def publish(self, content: str, image_url: Optional[str] = None, **kwargs: Any) -> dict[str, Any]:
         # Deliberately the whole method: build a synthetic receipt, no I/O.
-        post_id = f"{SINK_PREFIX}{uuid.uuid4().hex}"
+        idempotency_key = kwargs.get("idempotency_key")
+        if idempotency_key:
+            # Deterministic per key so a replay is the same object, never a
+            # second "publication". Real providers are idempotent per key too.
+            digest = hashlib.sha256(
+                f"kdo-local-sink:{idempotency_key}".encode("utf-8")
+            ).hexdigest()[:32]
+            post_id = f"{SINK_PREFIX}{digest}"
+        else:
+            post_id = f"{SINK_PREFIX}{uuid.uuid4().hex}"
         self.calls.append(
             SinkCall(
                 platform=self.platform,
                 content=content,
-                idempotency_key=kwargs.get("idempotency_key"),
+                idempotency_key=idempotency_key,
                 image_url=image_url,
                 post_id=post_id,
             )
@@ -70,7 +81,11 @@ class LocalPublishSink(Plugin):
             "outcome": "succeeded",
             "page_id": "local-sink-page",
             "account_id": "local-sink-account",
-            "mode": "local_sink",
+            # Explicit simulation labels: never a live production publication.
+            "mode": SINK_MODE,
+            "provider": SINK_MODE,
+            "simulated": True,
+            "is_real_publication": False,
         }
 
     def health(self) -> dict[str, Any]:

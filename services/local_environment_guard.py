@@ -37,11 +37,60 @@ LOCAL_DB_SUFFIXES = ("_local", "_test")
 
 # Dummy credentials the template ships with. A real token will not match these
 # and is treated as a violation.
-DUMMY_PAGE_TOKENS = frozenset({"local-dummy-page-token", "0"}
-                             )
+DUMMY_PAGE_TOKENS = frozenset({"local-dummy-page-token", "0"})
 DUMMY_KEYS = frozenset({"local-anon-dummy", "local-service-role-dummy"})
 
+# A value is treated as an inert placeholder if it is empty or clearly fake.
+_DUMMY_PREFIXES = ("local", "dummy", "fake", "test", "example", "placeholder", "changeme")
+_DUMMY_VALUES = frozenset({"", "0", "none", "null", "false", "true"})
+
 _PRODUCTION_ENVIRONMENTS = frozenset({"production", "prod", "staging", "stage"})
+
+# Every credential family KDO can consume. A non-empty, non-placeholder value in
+# any of these means the environment is not isolated and must be refused.
+CREDENTIAL_FAMILIES: dict[str, tuple[str, ...]] = {
+    "model_provider": (
+        "OPENAI_API_KEY", "OPENAI_ORG_ID", "ANTHROPIC_API_KEY",
+        "GEMINI_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY",
+        "DEEPSEEK_API_KEY", "MISTRAL_API_KEY", "GROQ_API_KEY", "TOGETHER_API_KEY",
+        "COHERE_API_KEY", "REPLICATE_API_TOKEN", "HUGGINGFACE_API_KEY",
+        "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "AZURE_OPENAI_API_KEY",
+        "AZURE_OPENAI_KEY", "AZURE_OPENAI_ENDPOINT", "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "XAI_API_KEY",
+        "PERPLEXITY_API_KEY", "FIREWORKS_API_KEY", "OPENROUTER_API_KEY",
+        "CEREBRAS_API_KEY", "SAMBANOVA_API_KEY", "VOYAGE_API_KEY", "JINA_API_KEY",
+        "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "NVIDIA_API_KEY",
+        "NIM_API_KEY", "ANYSCALE_API_KEY", "LEPTON_API_TOKEN",
+    ),
+    "social_publishing": (
+        "PAGE_ACCESS_TOKEN", "FACEBOOK_ACCESS_TOKEN", "FB_ACCESS_TOKEN",
+        "INSTAGRAM_ACCESS_TOKEN", "THREADS_ACCESS_TOKEN", "TIKTOK_ACCESS_TOKEN",
+        "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "YOUTUBE_API_KEY",
+        "GOOGLE_OAUTH_CLIENT_SECRET", "PINTEREST_ACCESS_TOKEN",
+        "REDDIT_CLIENT_SECRET", "REDDIT_REFRESH_TOKEN", "TELEGRAM_BOT_TOKEN",
+        "DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_WEBHOOK_URL",
+        "TWITTER_ACCESS_TOKEN", "TWITTER_BEARER_TOKEN", "X_ACCESS_TOKEN",
+        "LINKEDIN_ACCESS_TOKEN", "MASTODON_ACCESS_TOKEN",
+        "APP_SECRET", "VERIFY_TOKEN", "IG_ACCESS_TOKEN",
+    ),
+    "email_messaging": (
+        "SMTP_PASSWORD", "SENDGRID_API_KEY", "MAILGUN_API_KEY", "RESEND_API_KEY",
+        "POSTMARK_SERVER_TOKEN", "TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID",
+    ),
+    "external_research": (
+        "SERPAPI_KEY", "SERPAPI_API_KEY", "TAVILY_API_KEY", "BRAVE_API_KEY",
+        "EXA_API_KEY", "BRIGHTDATA_API_TOKEN", "APIFY_TOKEN", "SCRAPINGBEE_API_KEY",
+    ),
+    "payments": ("STRIPE_SECRET_KEY", "STRIPE_API_KEY", "PAYPAL_CLIENT_SECRET"),
+}
+
+# Explicit endpoint variables plus a dynamic scan for the common suffix forms.
+_ENDPOINT_VARS = (
+    "DATABASE_URL", "SUPABASE_DB_URL", "SUPABASE_POOLER_URL", "POSTGRES_URL",
+    "POSTGRES_DSN", "REDIS_URL", "SUPABASE_URL",
+)
+_ENDPOINT_SUFFIXES = ("_DSN", "_DATABASE_URL", "_DB_URL")
+
 
 
 class EnvironmentViolation(RuntimeError):
@@ -134,12 +183,39 @@ def local_supabase_url(url: Optional[str]) -> Optional[str]:
     return url
 
 
-def _looks_like_real_facebook_token(value: str) -> bool:
+def _is_placeholder(value: str) -> bool:
     token = (value or "").strip()
-    if not token or token in DUMMY_PAGE_TOKENS:
-        return False
-    # Real Graph page tokens are long; anything materially non-dummy is a risk.
-    return len(token) > 24
+    if token.lower() in _DUMMY_VALUES:
+        return True
+    if token in DUMMY_PAGE_TOKENS or token in DUMMY_KEYS:
+        return True
+    return token.lower().startswith(_DUMMY_PREFIXES)
+
+
+def _endpoint_vars(env: Mapping[str, str]) -> set[str]:
+    names = set(_ENDPOINT_VARS)
+    for key in env:
+        if any(key.upper().endswith(suffix) for suffix in _ENDPOINT_SUFFIXES):
+            names.add(key)
+    return {name for name in names if (env.get(name) or "").strip()}
+
+
+def _endpoint_violation(name: str, value: str) -> Optional[str]:
+    if _is_placeholder(value):
+        return None
+    upper = name.upper()
+    if "SUPABASE" in upper and "URL" in upper:
+        if local_supabase_url(value):
+            return None
+        return f"{name} is not a local Supabase emulation"
+    if upper.startswith("REDIS") or upper.endswith("REDIS_URL"):
+        host = _host_from_netloc(urlparse(value).netloc) if "://" in value else ""
+        if host in LOCAL_HOSTS:
+            return None
+        return f"{name} is not a local Redis endpoint"
+    if local_database_target(value):
+        return None
+    return f"{name} does not point at a local disposable database"
 
 
 def collect_violations(env: Mapping[str, str]) -> list[str]:
@@ -150,37 +226,45 @@ def collect_violations(env: Mapping[str, str]) -> list[str]:
     if environment in _PRODUCTION_ENVIRONMENTS:
         violations.append(f"ENVIRONMENT={environment} is not local")
 
-    for var in ("DATABASE_URL", "SUPABASE_DB_URL"):
-        value = env.get(var)
-        if value and local_database_target(value) is None:
-            violations.append(f"{var} does not point at a local disposable database")
-
-    supabase_url = env.get("SUPABASE_URL")
-    if supabase_url and local_supabase_url(supabase_url) is None:
-        violations.append("SUPABASE_URL is not a local Supabase emulation")
+    for name in sorted(_endpoint_vars(env)):
+        reason = _endpoint_violation(name, env.get(name, ""))
+        if reason:
+            violations.append(reason)
 
     for var in ("SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"):
         value = (env.get(var) or "").strip()
-        if value and value not in DUMMY_KEYS:
-            # A copied real Supabase key must never be used against local PG,
-            # and the presence of one suggests the file was not isolated.
+        if value and value not in DUMMY_KEYS and not _is_placeholder(value):
             violations.append(f"{var} is not the local dummy key")
 
-    if _looks_like_real_facebook_token(env.get("PAGE_ACCESS_TOKEN", "")):
-        violations.append("PAGE_ACCESS_TOKEN looks like a real credential")
-
-    for var in ("TWITTER_ACCESS_TOKEN", "LINKEDIN_ACCESS_TOKEN", "GEMINI_KEY",
-                "CLOUDFLARE_API_TOKEN", "HF_TOKEN"):
-        if (env.get(var) or "").strip():
-            violations.append(f"{var} must be empty in the local stack")
+    # Review the whole credential surface, not a single provider family.
+    for family, names in CREDENTIAL_FAMILIES.items():
+        for var in names:
+            value = (env.get(var) or "").strip()
+            if value and not _is_placeholder(value):
+                violations.append(f"{var} ({family}) looks like a real credential")
 
     return violations
 
 
 def enforce(env: Mapping[str, str]) -> IsolationReport:
     """Raise :class:`EnvironmentViolation` unless ``env`` is local-only."""
-    report = IsolationReport(checked=["ENVIRONMENT", "database", "supabase", "publishing"])
+    report = IsolationReport(
+        checked=["ENVIRONMENT", "endpoints", "supabase", "credentials"]
+    )
     report.violations = collect_violations(env)
+    if report.violations:
+        raise EnvironmentViolation(report.violations)
+    return report
+
+
+def require_local_boot(env: Mapping[str, str]) -> IsolationReport:
+    """Fail-closed preflight before starting any local API/worker process."""
+    report = IsolationReport(
+        checked=["ENVIRONMENT", "endpoints", "supabase", "credentials", "local_only"]
+    )
+    report.violations = collect_violations(env)
+    if (env.get("KDO_LOCAL_ONLY") or "").strip() not in {"1", "true", "yes"}:
+        report.violations.append("KDO_LOCAL_ONLY is not enabled")
     if report.violations:
         raise EnvironmentViolation(report.violations)
     return report

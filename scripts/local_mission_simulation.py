@@ -61,6 +61,13 @@ class Report:
     def to_dict(self) -> dict:
         return {
             "environment": self.environment,
+            # This script runs independently validated stages, not one wired
+            # end-to-end mission. The connected admission->wave->sink proof is
+            # tests/test_local_stack_connected_simulation.py.
+            "mode": "staged",
+            "full_end_to_end": False,
+            "stages_independently_validated": True,
+            "connected_proof": "tests/test_local_stack_connected_simulation.py",
             "stages": [asdict(s) for s in self.stages],
             "ok": all(s.status in {"passed", "skipped"} for s in self.stages),
         }
@@ -185,7 +192,7 @@ def stage_admission(trigger_source: str) -> Stage:
         and plan.get("agents_spawned") is False
     )
     return Stage(
-        name=f"scheduler_to_director_admission[{trigger_source}]",
+        name=f"scheduler_to_director_admission[{trigger_source}][staged]",
         status="passed" if ok else "failed",
         detail={
             "decision": decision.get("decision"),
@@ -201,36 +208,48 @@ async def stage_sink_publish() -> Stage:
     from domain.publishing.canonical_pipeline import _connector_execute
 
     container = build_local_sink_container()
-    result = await _connector_execute(
-        container=container,
-        workspace_id=WORKSPACE_ID,
-        # No brand: skip social-account resolution so no DB is required; the
-        # point is the provider boundary, not account lookup.
-        brand_id=None,
-        platform="facebook",
-        caption="A local, non-delivered draft caption.",
-        topic="local simulation",
-        decision_id="decision-local-sim",
-        idempotency_key="sim:local-sink:1",
-        allow_simulate=False,
-        execution_managed=True,
-    )
+
+    async def _publish() -> dict:
+        return await _connector_execute(
+            container=container,
+            workspace_id=WORKSPACE_ID,
+            # No brand: skip social-account resolution so no DB is required; the
+            # point is the provider boundary, not account lookup.
+            brand_id=None,
+            platform="facebook",
+            caption="A local, non-delivered draft caption.",
+            topic="local simulation",
+            decision_id="decision-local-sim",
+            idempotency_key="sim:local-sink:1",
+            allow_simulate=False,
+            execution_managed=True,
+        )
+
+    first = await _publish()
+    second = await _publish()
     sink = container.local_sink
-    post_id = result.get("platform_post_id")
+    post_id = first.get("platform_post_id")
     ok = (
-        result.get("status") == "succeeded"
+        first.get("status") == "succeeded"
         and isinstance(post_id, str)
         and post_id.startswith("local-sink-")
-        and result.get("mode") == "live"
+        # Must be labelled simulation, never a live production publication.
+        and first.get("mode") == "local_sink"
+        and first.get("simulated") is True
+        and second.get("platform_post_id") == post_id  # idempotent per key
         and sink.network_calls == 0
-        and len(sink.calls) == 1
+        and len(sink.calls) == 2
     )
     return Stage(
-        name="director_to_publish_connector_boundary[local_sink]",
+        name="director_to_publish_connector_boundary[local_sink][staged]",
         status="passed" if ok else "failed",
         detail={
-            "connector_status": result.get("status"),
+            "connector_status": first.get("status"),
             "platform_post_id": post_id,
+            "mode": first.get("mode"),
+            "simulated": first.get("simulated"),
+            "is_real_publication": False,
+            "idempotent_replay_same_id": second.get("platform_post_id") == post_id,
             "network_calls": sink.network_calls,
             "sink_calls": len(sink.calls),
         },
@@ -241,20 +260,20 @@ def stage_database() -> Stage:
     dsn = os.environ.get("DATABASE_URL") or os.environ.get("SUPABASE_DB_URL")
     parts = guard.local_database_target(dsn)
     if parts is None:
-        return Stage("local_database", "skipped", {"reason": "no local DATABASE_URL"})
+        return Stage("local_database_profile[staged]", "skipped", {"reason": "no local DATABASE_URL"})
     try:
         import psycopg
     except Exception as exc:  # noqa: BLE001
-        return Stage("local_database", "skipped", {"reason": f"psycopg unavailable: {exc}"})
+        return Stage("local_database_profile[staged]", "skipped", {"reason": f"psycopg unavailable: {exc}"})
     try:
         with psycopg.connect(**{**parts, 'connect_timeout': 5}) as conn:
             present = {
                 name: conn.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{name}",)).fetchone()[0]
                 for name in ("director_missions", "director_tasks", "publish_outbox", "director_colony_claims")
             }
-        return Stage("local_database", "passed", {"tables_present": present, "dbname": parts["dbname"]})
+        return Stage("local_database_profile[staged]", "passed", {"tables_present": present, "dbname": parts["dbname"]})
     except Exception as exc:  # noqa: BLE001
-        return Stage("local_database", "failed", {"reason": str(exc).splitlines()[0][:200]})
+        return Stage("local_database_profile[staged]", "failed", {"reason": str(exc).splitlines()[0][:200]})
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -263,6 +282,19 @@ async def _run(args: argparse.Namespace) -> int:
 
     for trigger in ("scheduled", "manual"):
         report.add(stage_admission(trigger))
+    report.add(
+        Stage(
+            "connected_admission_wave_sink[not_run_here]",
+            "skipped",
+            {
+                "reason": (
+                    "the connected proof runs real run_spawned_wave in "
+                    "tests/test_local_stack_connected_simulation.py"
+                ),
+                "durable_outbox_drain": "not run locally (needs full governed kernel tables)",
+            },
+        )
+    )
     report.add(await stage_sink_publish())
     report.add(stage_database())
 

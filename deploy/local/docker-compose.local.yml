@@ -1,15 +1,19 @@
 # Local-only KDO development/simulation stack.
 #
-# Isolation: this file only ever publishes to 127.0.0.1, uses a throwaway
-# database with a dummy password, and synthesises a dummy Supabase REST plane
-# from local PostgreSQL + PostgREST. It must never be pointed at a remote
-# database or a real Supabase project. See deploy/local/README.md.
+# Isolation:
+#   - The app lives ONLY on `kdo_data`, an internal (no-gateway) network, so it
+#     cannot reach any provider. `local_stack.py egress-check` proves it.
+#   - `db` and `rest-shim` also join `kdo_host` (a normal bridge) so their ports
+#     can be published to the host on 127.0.0.1 only (for tooling and tests).
+#     The app is deliberately NOT on `kdo_host`.
+#   - `rest` is internal-only and PostgREST uses the pinned DB IP (musl libpq
+#     cannot use Docker DNS search domains reliably on an internal network).
 #
 # Usage (from the repository root):
 #   sudo docker compose -f deploy/local/docker-compose.local.yml up -d db rest rest-shim
-#   sudo docker compose -f deploy/local/docker-compose.local.yml run --rm app \
-#       python scripts/local_stack.py bootstrap-db
-#   sudo docker compose -f deploy/local/docker-compose.local.yml up -d app
+#   sudo docker compose -f deploy/local/docker-compose.local.yml run --rm --no-deps app \
+#       python scripts/local_stack.py bootstrap-db --profile director
+#   sudo docker compose -f deploy/local/docker-compose.local.yml up -d --no-build app
 name: kdo-local
 
 services:
@@ -28,28 +32,24 @@ services:
       interval: 3s
       timeout: 5s
       retries: 20
-    networks: [kdo_local]
+    networks:
+      kdo_data:
+        ipv4_address: 172.30.0.2
+      kdo_host: {}
 
-  # PostgREST exposes a Supabase-compatible REST surface over local PostgreSQL.
   rest:
     image: postgrest/postgrest:v12.2.3
     environment:
-      PGRST_DB_URI: postgresql://${KDO_LOCAL_DB_USER:-postgres}:${KDO_LOCAL_DB_PASSWORD:-kdo_local_pw}@db:5432/${KDO_LOCAL_DB_NAME:-kdo_local}
+      PGRST_DB_URI: postgresql://${KDO_LOCAL_DB_USER:-postgres}:${KDO_LOCAL_DB_PASSWORD:-kdo_local_pw}@172.30.0.2:5432/${KDO_LOCAL_DB_NAME:-kdo_local}
       PGRST_DB_SCHEMAS: public
-      # Local single-tenant emulation: the anon role is the trusted backend
-      # role because the whole stack is disposable and loopback-only.
       PGRST_DB_ANON_ROLE: service_role
       PGRST_SERVER_PORT: "3000"
       PGRST_LOG_LEVEL: warn
     depends_on:
       db:
         condition: service_healthy
-    # The official PostgREST image is distroless (no shell/curl), so it cannot
-    # run an in-container healthcheck. Reachability is proven by rest-shim.
-    networks: [kdo_local]
+    networks: [kdo_data]
 
-  # The Supabase python client requests {SUPABASE_URL}/rest/v1/*. PostgREST
-  # serves at the root, so this shim rewrites /rest/v1/<path> -> /<path>.
   rest-shim:
     image: nginx:1.27-alpine
     volumes:
@@ -64,7 +64,7 @@ services:
       interval: 3s
       timeout: 5s
       retries: 20
-    networks: [kdo_local]
+    networks: [kdo_data, kdo_host]
 
   app:
     image: kdo-local:dev
@@ -74,35 +74,35 @@ services:
     env_file:
       - ./.env.local
     environment:
-      # Override the data-plane URL to the in-network shim regardless of what
-      # the template says, so the app can never reach a remote Supabase.
       SUPABASE_URL: http://rest-shim:8000
-      # In-network DSN (compose service name "db"); the loopback DSN in the
-      # template is for running tools from the host.
       DATABASE_URL: postgresql://${KDO_LOCAL_DB_USER:-postgres}:${KDO_LOCAL_DB_PASSWORD:-kdo_local_pw}@db:5432/${KDO_LOCAL_DB_NAME:-kdo_local}
       ENVIRONMENT: development
       SERVICE_MODE: full
       PORT: "10000"
-    command: ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "10000"]
+      KDO_LOCAL_ONLY: "1"
+    command: ["python", "scripts/local_entrypoint.py", "--", "--host", "0.0.0.0", "--port", "10000"]
     volumes:
-      # Live code for development; remove for a frozen image.
       - ../..:/app
-    ports:
-      - "127.0.0.1:10000:10000"
     depends_on:
       rest-shim:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:10000/health/live >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "python -c \"import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:10000/health/live', timeout=3).status == 200 else 1)\""]
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 60s
-    networks: [kdo_local]
+    networks: [kdo_data]
 
 volumes:
   kdo_local_pgdata:
 
 networks:
-  kdo_local:
+  kdo_data:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  kdo_host:
     driver: bridge

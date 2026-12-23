@@ -45,9 +45,20 @@ def test_sink_publish_returns_synthetic_receipt_without_network():
     assert first["ok"] is True
     assert first["post_id"].startswith(SINK_PREFIX)
     assert first["post_id"] != second["post_id"]
+    assert first["mode"] == "local_sink"
+    assert first["simulated"] is True
+    assert first["is_real_publication"] is False
     assert sink.network_calls == 0
     assert len(sink.calls) == 2
     assert sink.health()["mode"] == "local_sink"
+
+
+def test_sink_is_idempotent_per_key():
+    sink = LocalPublishSink()
+    first = sink.publish("hello", idempotency_key="same-key")
+    replay = sink.publish("hello", idempotency_key="same-key")
+    assert first["post_id"] == replay["post_id"]
+    assert sink.network_calls == 0
 
 
 def test_container_exposes_only_the_sink():
@@ -57,13 +68,37 @@ def test_container_exposes_only_the_sink():
     assert container.try_resolve(object) is None
 
 
-def test_connector_boundary_classifies_sink_as_succeeded():
+def test_connector_boundary_classifies_sink_as_succeeded_and_simulated():
     container = build_local_sink_container()
     result = _execute(container)
     assert result["status"] == CONNECTOR_STATUS_SUCCEEDED
     assert result["platform_post_id"].startswith(SINK_PREFIX)
-    assert result["mode"] == "live"
+    # Never claim a live production publication for a local sink receipt.
+    assert result["mode"] == "local_sink"
+    assert result["simulated"] is True
     assert container.local_sink.network_calls == 0
+
+
+def test_real_provider_result_without_mode_stays_live():
+    """A normal connector result (no declared mode) is still classified live."""
+
+    class _RealLike:
+        def publish(self, content, image_url=None, **kwargs):
+            return {"ok": True, "post_id": "111_222", "outcome": "succeeded"}
+
+    class _Container:
+        social_plugins = {"facebook": _RealLike()}
+        industry_plugins = {}
+        supabase_service = None
+
+        def try_resolve(self, _iface):
+            return None
+
+    result = _execute(_Container())
+    assert result["status"] == CONNECTOR_STATUS_SUCCEEDED
+    assert result["platform_post_id"] == "111_222"
+    assert result["mode"] == "live"
+    assert result["simulated"] is False
 
 
 def test_missing_connector_simulation_is_never_success():
