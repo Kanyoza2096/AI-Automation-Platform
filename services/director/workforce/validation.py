@@ -50,6 +50,10 @@ class WorkforceAdmissionContext:
     max_agents_per_task: int = 3
     mission_task_ids: tuple[str, ...] = ()
     external_action_authority_granted: bool = False
+    # Canonical per-task specialist pairs. When provided, a synthesized role may
+    # only use an engine/capability pair the mission task itself authorises. A
+    # workspace-wide policy grant never widens this boundary.
+    allowed_pairs_by_task: Mapping[str, frozenset[tuple[str, str]]] | None = None
 
     def __post_init__(self) -> None:
         for name in ("mission_id", "actor_id"):
@@ -87,6 +91,22 @@ class WorkforceAdmissionContext:
             raise WorkforceContractError("admission_cannot_assert_external_action_authority")
         if not isinstance(self.mission_task_ids, tuple):
             raise WorkforceContractError("admission_mission_task_ids_invalid")
+        if self.allowed_pairs_by_task is not None:
+            if not isinstance(self.allowed_pairs_by_task, Mapping):
+                raise WorkforceContractError("admission_allowed_pairs_by_task_invalid")
+            for task_id, pairs in self.allowed_pairs_by_task.items():
+                if not str(task_id or "").strip():
+                    raise WorkforceContractError("admission_allowed_pairs_by_task_invalid")
+                if not isinstance(pairs, (frozenset, set, tuple, list)):
+                    raise WorkforceContractError("admission_allowed_pairs_by_task_invalid")
+                for pair in pairs:
+                    if (
+                        not isinstance(pair, (tuple, list))
+                        or len(pair) != 2
+                        or not str(pair[0] or "").strip()
+                        or not str(pair[1] or "").strip()
+                    ):
+                        raise WorkforceContractError("admission_allowed_pairs_by_task_invalid")
 
     @property
     def remaining_tokens(self) -> int:
@@ -297,6 +317,14 @@ def _validate_role(
         per_task.get(role.task_id, 0) < context.max_agents_per_task,
         "task_agent_capacity_exhausted",
     )
+    if context.allowed_pairs_by_task is not None:
+        task_pairs = context.allowed_pairs_by_task.get(role.task_id)
+        check(
+            "task_specialist_scope",
+            bool(task_pairs)
+            and (role.engine_id, role.primary_capability) in task_pairs,
+            "role_outside_task_specialist_scope",
+        )
     return checks, reasons
 
 
