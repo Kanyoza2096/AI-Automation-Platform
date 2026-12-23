@@ -185,6 +185,47 @@ def _new_nature_primary_passage_instruction(context: dict[str, Any]) -> str:
     )
 
 
+def _caption_sha256(caption: str) -> str:
+    return hashlib.sha256(str(caption or "").encode("utf-8")).hexdigest()
+
+
+async def _run_new_nature_claim_verification(
+    context: dict[str, Any],
+    caption: str,
+    *,
+    verifier=None,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """Run the brand-scoped claim-to-source gate and cache the decision.
+
+    The result is a quality gate only; it never grants publish authority.
+    """
+    from services.new_nature_claim_verification import (
+        verify_new_nature_claims,
+    )
+
+    status = context.get("scripture_context_status")
+    passage_reference = (
+        status.get("passage_reference") if isinstance(status, dict) else None
+    )
+    if not passage_reference:
+        passage_reference = context.get("passage_reference")
+    result = await verify_new_nature_claims(
+        caption,
+        context.get("knowledge_evidence") or [],
+        passage_reference=passage_reference,
+        verifier=verifier,
+        workspace_id=str(
+            workspace_id
+            or getattr(context.get("brand"), "workspace_id", "")
+            or ""
+        ),
+    )
+    result["caption_sha256"] = _caption_sha256(caption)
+    context["claim_verification"] = result
+    return result
+
+
 def _build_publish_audit_metadata(
     context: dict[str, Any],
     *,
@@ -839,11 +880,13 @@ class GenerateContentStep(Step):
         ai_profile: "AIProfile",
         prompt_builder=None,
         container=None,
+        claim_verifier=None,
     ) -> None:
         self._engine = content_engine
         self._brand = brand
         self._ai_profile = ai_profile
         self._prompt_builder = prompt_builder
+        self._claim_verifier = claim_verifier
 
     async def _fetch_last_used_axis(self) -> str | None:
         """Last PUBLISHED axis for this brand, or None.
@@ -1123,6 +1166,14 @@ class GenerateContentStep(Step):
                     repair_reason = (
                         f"scripture_reference_alignment: {alignment.get('reason') or 'citation mismatch'}"
                     )
+                if self._claim_verifier is not None:
+                    claim = await _run_new_nature_claim_verification(
+                        context, candidate_caption, verifier=self._claim_verifier
+                    )
+                    if claim.get("ok") is not True:
+                        repair_reason = (
+                            f"claim_verification: {claim.get('reason') or 'unsupported claim'}"
+                        )
 
             if repair_reason:
                 # A short caption is a generation-quality failure, not a
@@ -1163,6 +1214,7 @@ class GenerateContentStep(Step):
                         and candidate_caption.strip()
                     )
                     still_scripture_alignment_failure = False
+                    still_claim_failure = False
                     if (
                         is_new_nature_bible_teaching_brand(self._brand)
                         and candidate_caption.strip()
@@ -1180,6 +1232,16 @@ class GenerateContentStep(Step):
                                 "scripture_reference_alignment: "
                                 f"{repaired_alignment.get('reason') or 'citation mismatch'}"
                             )
+                        if self._claim_verifier is not None:
+                            repaired_claim = await _run_new_nature_claim_verification(
+                                context, candidate_caption, verifier=self._claim_verifier
+                            )
+                            still_claim_failure = repaired_claim.get("ok") is not True
+                            if still_claim_failure:
+                                repair_error = (
+                                    "claim_verification: "
+                                    f"{repaired_claim.get('reason') or 'unsupported claim'}"
+                                )
                     logger.info(
                         "PostWorkflow: bounded caption repair %d/2 returned "
                         "publishable=%s caption_words=%d brand='%s'",
@@ -1188,11 +1250,11 @@ class GenerateContentStep(Step):
                         len(candidate_caption.split()),
                         self._brand.name,
                     )
-                    if still_scripture_alignment_failure:
-                        # A successful model response is not sufficient: run the
-                        # deterministic reference check after every repair and
-                        # spend the remaining bounded attempt when citations still
-                        # do not match the retrieved WEB passage.
+                    if still_scripture_alignment_failure or still_claim_failure:
+                        # A successful model response is not sufficient: re-run
+                        # the deterministic reference check and the claim-to-source
+                        # gate after every repair. A repair that introduces a new
+                        # unsupported claim is rejected, not accepted.
                         repair_reason = repair_error
                         continue
                     if not still_caption_quality_failure:
@@ -1369,11 +1431,33 @@ class ValidateContentStep(Step):
         semantic_reviewer=None,
         content_engine=None,
         ai_profile=None,
+        claim_verifier=None,
     ) -> None:
         self._validator = validator
         self._semantic_reviewer = semantic_reviewer
         self._content_engine = content_engine
         self._ai_profile = ai_profile
+        self._claim_verifier = claim_verifier
+
+    async def _ensure_claim_verification(
+        self, context: dict[str, Any], caption: str
+    ) -> dict[str, Any]:
+        """Reuse a matching cached decision, otherwise verify fail-closed."""
+        cached = context.get("claim_verification")
+        if (
+            isinstance(cached, dict)
+            and cached.get("caption_sha256") == _caption_sha256(caption)
+        ):
+            return cached
+        verifier = self._claim_verifier
+        if verifier is None:
+            from services.new_nature_claim_verification import (
+                NewNatureScriptureClaimVerifier,
+            )
+            verifier = NewNatureScriptureClaimVerifier()
+        return await _run_new_nature_claim_verification(
+            context, caption, verifier=verifier
+        )
 
     async def _validate_policy(self, context: dict[str, Any], caption: str):
         content_result = context.get("content_result", {})
@@ -1438,7 +1522,8 @@ class ValidateContentStep(Step):
             validate_new_nature_scripture_alignment,
         )
         brand = context.get("brand")
-        if is_new_nature_bible_teaching_brand(brand):
+        is_new_nature = is_new_nature_bible_teaching_brand(brand)
+        if is_new_nature:
             alignment = validate_new_nature_scripture_alignment(
                 caption, context.get("knowledge_evidence") or []
             )
@@ -1453,6 +1538,20 @@ class ValidateContentStep(Step):
                         "topic": context.get("topic", ""),
                         "caption_references": alignment.get("caption_references", []),
                         "available_references": alignment.get("available_references", []),
+                    },
+                )
+            claim = await self._ensure_claim_verification(context, caption)
+            if claim.get("ok") is not True:
+                raise AIValidationError(
+                    message=(
+                        "New Nature claim-to-source verification failed: "
+                        f"{claim.get('reason') or 'unsupported claim'}"
+                    ),
+                    context={
+                        "topic": context.get("topic", ""),
+                        "claim_reasons": claim.get("reasons", []),
+                        "caption_references": claim.get("caption_references", []),
+                        "supporting_source_ids": claim.get("supporting_source_ids", []),
                     },
                 )
 
@@ -1544,6 +1643,10 @@ class ValidateContentStep(Step):
         if isinstance(content_result, dict):
             content_result["caption"] = caption
         context["validation_result"] = policy_result
+        if is_new_nature:
+            # New Nature is never approved on the operator-disabled evidence
+            # state: the claim-to-source decision is authoritative.
+            evidence_result = dict(context.get("claim_verification") or {})
         context["evidence_validation"] = evidence_result
         context["semantic_review"] = semantic_result
         context["review_result"] = semantic_result
@@ -1660,13 +1763,43 @@ class PublishStep(Step):
         from services.new_nature_scripture_context import (
             is_new_nature_bible_teaching_brand,
         )
-        if is_new_nature_bible_teaching_brand(self._brand):
+        is_new_nature = is_new_nature_bible_teaching_brand(self._brand)
+        if is_new_nature:
             alignment = context.get("scripture_reference_alignment")
             if not isinstance(alignment, dict) or alignment.get("ok") is not True:
                 raise StepFailure(
                     message="Publishing blocked because New Nature Scripture references do not match retrieved passage context",
                     code="new_nature_scripture_reference_mismatch",
                     detail={"brand_id": getattr(self._brand, "id", None), "topic": context.get("topic", "")},
+                )
+            # Enforce the claim-to-source decision itself, never an advisory
+            # approved boolean. Missing, blocked or unsupported verification
+            # stops publication.
+            claim = context.get("claim_verification")
+            if (
+                not isinstance(claim, dict)
+                or claim.get("ok") is not True
+                or claim.get("status") != "verified"
+            ):
+                raise StepFailure(
+                    message="Publishing blocked because New Nature claim-to-source verification did not pass",
+                    code="new_nature_claim_verification_not_enforced",
+                    detail={
+                        "brand_id": getattr(self._brand, "id", None),
+                        "topic": context.get("topic", ""),
+                        "claim_reasons": (
+                            claim.get("reasons", []) if isinstance(claim, dict) else []
+                        ),
+                    },
+                )
+            if claim.get("has_fact_claims") and not claim.get("supporting_source_ids"):
+                raise StepFailure(
+                    message="Publishing blocked because New Nature claims have no resolved supporting source ids",
+                    code="new_nature_claim_verification_missing_support",
+                    detail={
+                        "brand_id": getattr(self._brand, "id", None),
+                        "topic": context.get("topic", ""),
+                    },
                 )
 
         # Publication is fail-closed: review must have explicitly approved.
@@ -1685,7 +1818,11 @@ class PublishStep(Step):
                 code="publish_validation_not_approved",
                 detail={"brand_id": getattr(self._brand, "id", None), "topic": context.get("topic", "")},
             )
-        if not isinstance(evidence, dict) or evidence.get("status") != "disabled":
+        # Other brands retain the existing operator-disabled evidence contract.
+        # New Nature is governed by the claim-to-source decision checked above.
+        if not is_new_nature and (
+            not isinstance(evidence, dict) or evidence.get("status") != "disabled"
+        ):
             raise StepFailure(
                 message="Publishing blocked because the operator-disabled evidence gate state is missing",
                 code="publish_evidence_gate_state_invalid",
@@ -2341,6 +2478,7 @@ class PostPublishWorkflow(Workflow):
         knowledge_repo=None,
         prompt_builder=None,
         semantic_reviewer=None,
+        claim_verifier=None,
         container=None,
     ) -> None:
         self._container = container
@@ -2351,12 +2489,14 @@ class PostPublishWorkflow(Workflow):
                 GenerateContentStep(
                     content_engine, brand, ai_profile,
                     prompt_builder=prompt_builder,
+                    claim_verifier=claim_verifier,
                 ),
                 ValidateContentStep(
                     validator=content_validator,
                     semantic_reviewer=semantic_reviewer,
                     content_engine=content_engine,
                     ai_profile=ai_profile,
+                    claim_verifier=claim_verifier,
                 ),
                 RenderImageStep(content_engine),
                 PublishStep(registry, brand, container=container),
