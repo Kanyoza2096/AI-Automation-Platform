@@ -383,7 +383,7 @@ class UpstashRedisClient:
             raise RedisConnectionError("Redis transport is not configured")
         except RedisConnectionError as exc:
             self._available = False
-            match = re.search(r"\\bHTTP\\s+(\\d{3})\\b", str(exc), flags=re.IGNORECASE)
+            match = re.search(r"\bHTTP\s+(\d{3})\b", str(exc), flags=re.IGNORECASE)
             message = str(exc).lower()
             if match:
                 reason_code = f"http_{match.group(1)}"
