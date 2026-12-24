@@ -8,6 +8,11 @@ authority stays with the Director task lifecycle and the governed Action
 Kernel.
 """
 
+from .advisory_calibration import (
+    ADVISORY_CALIBRATION_VERSION,
+    AdvisoryCalibration,
+    AdvisoryCalibrationSeries,
+)
 from .authority import (
     AUTHORITY_VERSION,
     AuthorityDecision,
@@ -118,6 +123,9 @@ __all__ = [
     "ConfidenceCalibrator",
     "SCOPED_CALIBRATION_VERSION",
     "ScopedConfidenceCalibrator",
+    "ADVISORY_CALIBRATION_VERSION",
+    "AdvisoryCalibration",
+    "AdvisoryCalibrationSeries",
     "ATTRIBUTION_VERSION",
     "AttributionGroup",
     "AttributionReport",

@@ -652,3 +652,40 @@ Render service. It is composed into `main:app` in the same interpreter.
   `docs/VERIFIER_IN_PROCESS_TOPOLOGY.md`.
 
 Known baseline failure (pre-existing, unrelated): `tests/test_kdo_in_container_verifier_isolation.py::test_verifier_diagnostics_report_safe_validation_categories[error1-json_invalid]` expects `json_invalid` but `_safe_validation_reason` returns `json_invalid line=... column=... position=...`.
+
+## Gap automation run (2026-12-24): P1-6 act on calibration
+
+Pre-flight: P1-5 dispatch SLOs is already delivered by open PRs #915
+(`auto/gap-1-20261224`) and #914 (`auto/gap-1-20261223`), so it was not
+reimplemented. #916 records/exposes a graded calibration series but does not
+make candidate ranking consult it, so P1-6 was still open.
+
+Branch `auto/gap-2-20261224` (base `staging` @ `1df2198`). Additive; no
+migration, no deploy/env/flag change.
+
+- `services/director/cognition/advisory_calibration.py` -
+  `AdvisoryCalibrationSeries`, a separate `ScopedConfidenceCalibrator` fed by
+  graded `LearningLabel`s from `learning_signals`. Never writes verified
+  calibration; `grants_publish_authority` always False, `verification_status`
+  always `not_verified`; idempotent per `(mission, task)`; reports
+  `applied=True` only after a scope clears 8 graded samples.
+- `cognition/engine.py` - the engine owns an advisory series. `_candidate_for_task`
+  annotates each `DecisionCandidate` with `advisory_calibrated_confidence`,
+  `advisory_calibration_state`, `advisory_calibration_applied`. `_rank_sort_key`
+  uses advisory confidence as a tie-break only, so default order is unchanged
+  when no graded data exists. New `record_advisory_label`,
+  `record_task_advisory_label` (workspace scoped) and `record_graded_signals`
+  (joins `grade_learning_signal`). Cycle/summary expose `advisory_calibration`.
+- `cognition/trace.py` - new candidate fields round-trip through
+  `to_dict`/`from_dict`.
+- Tests: `tests/test_director_advisory_calibration.py` (7). Added to
+  `.github/workflows/director-swarm-focused-tests.yml`.
+
+Verified: 2020 `tests/test_director_*.py` pass (17 skipped); `tests/director/`
+182 pass, 12 skipped, 1 pre-existing unrelated failure
+(`test_workspace_scoped_hydration_contract.py`, fails on the stashed baseline
+too).
+
+Still open for P1-6: no production producer calls `record_task_advisory_label`
+yet - the worker wave does not grade contributions. Ranking now consults the
+series once it is fed.
