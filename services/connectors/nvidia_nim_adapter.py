@@ -163,6 +163,10 @@ class NvidiaNIMAdapter:
             body["temperature"] = float(temperature)
         if isinstance(max_output_tokens, int) and max_output_tokens > 0:
             body["max_tokens"] = max_output_tokens
+        if selected_model == NEMOTRON_MODEL:
+            # Keep the new reasoning model within KDO's existing bounded
+            # response budgets while retaining its reasoning capability.
+            body["reasoning_effort"] = "low"
         if structured:
             body["response_format"] = {"type": "json_object"}
 
