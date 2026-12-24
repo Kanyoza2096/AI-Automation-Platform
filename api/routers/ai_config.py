@@ -471,7 +471,7 @@ async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin
     )
     director = summarize(
         director_result,
-        "nvidia/nemotron-3-ultra-550b-a55b",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
         director_error,
     )
     checks = {"routine_email_classification": routine, "director_synthesis": director}
