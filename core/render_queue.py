@@ -180,15 +180,19 @@ class RenderQueue:
                     enabled=True,
                 )
                 client = UpstashRedisClient(config)
+                # Retain the client even when its startup probe fails. The
+                # shared client retries failed availability probes with a
+                # bounded cooldown; discarding it here made the queue remain
+                # on in-memory fallback for the entire process lifetime.
+                self._redis = client
                 if client.is_available:
-                    self._redis = client
                     logger.info(
                         "RenderQueue: using Redis backend"
                     )
                 else:
                     logger.info(
                         "RenderQueue: Redis unavailable — "
-                        "using in-memory fallback"
+                        "in-memory fallback active while retained client retries"
                     )
             else:
                 logger.info(
