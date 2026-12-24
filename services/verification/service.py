@@ -25,6 +25,7 @@ from .key_provider import (
     EnvironmentVerificationSigningKeyProvider,
     VerificationSigningKey,
 )
+from .readiness_diagnostics import classify_probe_failure, log_probe_failure
 
 
 def configure_verification_app(
@@ -105,17 +106,27 @@ def configure_verification_app(
             @app.get("/health/ready", include_in_schema=False)
             async def readiness() -> JSONResponse:
                 checks: dict[str, str] = {}
+                check_reasons: dict[str, dict[str, str]] = {}
                 for name, probe in probes.items():
                     try:
                         result = probe()
                         if inspect.isawaitable(result):
                             await result
                         checks[name] = "ok"
-                    except Exception:
+                    except Exception as exc:
+                        failure = classify_probe_failure(exc)
+                        log_probe_failure(name, failure)
                         checks[name] = "unavailable"
+                        check_reasons[name] = failure.public_dict()
                 ready = all(value == "ok" for value in checks.values())
+                payload: dict[str, Any] = {
+                    "status": "ready" if ready else "not_ready",
+                    "checks": checks,
+                }
+                if check_reasons:
+                    payload["check_reasons"] = check_reasons
                 return JSONResponse(
-                    {"status": "ready" if ready else "not_ready", "checks": checks},
+                    payload,
                     status_code=200 if ready else 503,
                 )
 
