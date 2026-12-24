@@ -179,23 +179,25 @@ async def test_director_rejects_roster_when_no_spawn_is_recommended_but_assignme
 @pytest.mark.asyncio
 async def test_director_does_not_repeat_a_completed_specialist_assignment_in_followup_wave():
     gateway = FakeGateway(_response())
-    with pytest.raises(SwarmAssessmentError, match="assignment_already_covered"):
-        await assess_swarm_roster(
-            gateway=gateway,
-            workspace_id="workspace-1",
-            mission_id="mission-1",
-            idempotency_prefix="wave-0006",
-            tasks=[_task()],
-            adapter_catalogue=_catalogue(),
-            existing_agents={
-                "agent-previous": {
-                    "task_id": "task-1",
-                    "engine_id": "content_intelligence",
-                    "capability": "research.analyze",
-                    "status": "completed",
-                }
-            },
-        )
+    result = await assess_swarm_roster(
+        gateway=gateway,
+        workspace_id="workspace-1",
+        mission_id="mission-1",
+        idempotency_prefix="wave-0006",
+        tasks=[_task()],
+        adapter_catalogue=_catalogue(),
+        existing_agents={
+            "agent-previous": {
+                "task_id": "task-1",
+                "engine_id": "content_intelligence",
+                "capability": "research.analyze",
+                "status": "completed",
+            }
+        },
+    )
+    assert result.spawn_recommended is False
+    assert result.candidates == ()
+    assert "already cover" in result.rationale
 
 
 
@@ -236,20 +238,21 @@ async def test_director_rejects_a_registered_specialist_outside_task_specific_sc
 @pytest.mark.asyncio
 async def test_director_never_reassigns_an_uncertain_specialist_outcome():
     gateway = FakeGateway(_response())
-    with pytest.raises(SwarmAssessmentError, match="assignment_already_covered"):
-        await assess_swarm_roster(
-            gateway=gateway,
-            workspace_id="workspace-1",
-            mission_id="mission-1",
-            idempotency_prefix="wave-uncertain",
-            tasks=[_task()],
-            adapter_catalogue=_catalogue(),
-            existing_agents={
-                "agent-uncertain": {
-                    "task_id": "task-1",
-                    "engine_id": "content_intelligence",
-                    "capability": "research.analyze",
-                    "status": "outcome_unknown",
-                }
-            },
-        )
+    result = await assess_swarm_roster(
+        gateway=gateway,
+        workspace_id="workspace-1",
+        mission_id="mission-1",
+        idempotency_prefix="wave-uncertain",
+        tasks=[_task()],
+        adapter_catalogue=_catalogue(),
+        existing_agents={
+            "agent-uncertain": {
+                "task_id": "task-1",
+                "engine_id": "content_intelligence",
+                "capability": "research.analyze",
+                "status": "outcome_unknown",
+            }
+        },
+    )
+    assert result.spawn_recommended is False
+    assert result.candidates == ()
