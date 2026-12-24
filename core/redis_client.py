@@ -62,19 +62,21 @@ class UpstashRedisClient:
         # Upstash REST expects the database's base HTTPS endpoint, not a
         # nested path. Normalize a harmless trailing slash once so GET /ping
         # cannot become a double-slash request. Never log the endpoint.
+        self._upstash_endpoint_valid = True
         if self.mode == "upstash":
             parts = urlsplit(str(config.url or "").strip())
-            if (
-                parts.scheme != "https"
-                or not parts.hostname
-                or parts.username is not None
-                or parts.password is not None
-                or parts.path not in ("", "/")
-                or parts.query
-                or parts.fragment
-            ):
-                raise ValueError("Invalid Upstash REST base endpoint")
-            self._upstash_base_url = f"{parts.scheme}://{parts.netloc}"
+            self._upstash_endpoint_valid = bool(
+                parts.scheme == "https"
+                and parts.hostname
+                and parts.username is None
+                and parts.password is None
+                and parts.path in ("", "/")
+                and not parts.query
+                and not parts.fragment
+            )
+            self._upstash_base_url = (
+                f"{parts.scheme}://{parts.netloc}" if self._upstash_endpoint_valid else ""
+            )
         else:
             self._upstash_base_url = str(config.url or "").strip()
         
@@ -119,6 +121,8 @@ class UpstashRedisClient:
             if self.mode == "traditional":
                 self._init_traditional_redis()
             elif self.mode == "upstash":
+                if not self._upstash_endpoint_valid:
+                    raise RedisConnectionError("Invalid Upstash REST base endpoint")
                 self._session.headers.update({
                     "Authorization": f"Bearer {self.config.token}",
                 })
@@ -204,6 +208,8 @@ class UpstashRedisClient:
             return False
         if self._available is True:
             return True
+        if self.mode == "upstash" and not self._upstash_endpoint_valid:
+            return False
 
         now = time.monotonic()
         if now - self._last_availability_probe_at < self._availability_probe_interval_seconds:
@@ -237,6 +243,8 @@ class UpstashRedisClient:
                 raise RedisConnectionError("Traditional Redis ping failed")
         
         if self.mode == "upstash":
+            if not self._upstash_endpoint_valid:
+                raise RedisConnectionError("Invalid Upstash REST base endpoint")
             result = self._request("GET", "/ping")
             return result.get("result") == "PONG"
         
@@ -668,6 +676,8 @@ class UpstashRedisClient:
 
     def _request(self, method: str, path: str, json_data: Optional[dict] = None) -> dict:
         """Make a request to Upstash REST API."""
+        if not self._upstash_endpoint_valid:
+            raise RedisConnectionError("Invalid Upstash REST base endpoint")
         url = f"{self._upstash_base_url}{path}"
         
         for attempt in range(self.config.max_retries + 1):
@@ -700,6 +710,8 @@ class UpstashRedisClient:
 
     def _cmd(self, *args) -> dict:
         """Send Upstash REST command."""
+        if not self._upstash_endpoint_valid:
+            raise RedisConnectionError("Invalid Upstash REST base endpoint")
         for attempt in range(self.config.max_retries + 1):
             try:
                 response = self._session.post(
