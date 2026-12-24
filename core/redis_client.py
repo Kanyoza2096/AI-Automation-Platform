@@ -18,6 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -51,12 +52,33 @@ class UpstashRedisClient:
 
     def __init__(self, config: RedisConfig) -> None:
         self.config = config
-        
+
         # Detect mode
         if config.mode == "auto":
             self.mode = self._detect_mode(config.url)
         else:
             self.mode = config.mode
+
+        # Upstash REST expects the database's base HTTPS endpoint, not a
+        # nested path. Normalize a harmless trailing slash once so GET /ping
+        # cannot become a double-slash request. Never log the endpoint.
+        self._upstash_endpoint_valid = True
+        if self.mode == "upstash":
+            parts = urlsplit(str(config.url or "").strip())
+            self._upstash_endpoint_valid = bool(
+                parts.scheme == "https"
+                and parts.hostname
+                and parts.username is None
+                and parts.password is None
+                and parts.path in ("", "/")
+                and not parts.query
+                and not parts.fragment
+            )
+            self._upstash_base_url = (
+                f"{parts.scheme}://{parts.netloc}" if self._upstash_endpoint_valid else ""
+            )
+        else:
+            self._upstash_base_url = str(config.url or "").strip()
         
         self._session = requests.Session()
         self._session.headers.update({
@@ -70,7 +92,10 @@ class UpstashRedisClient:
         self._in_memory_lists: Dict[str, list] = {}
         self._lock = threading.Lock()
         self._available: Optional[bool] = None
-        
+        self._availability_probe_interval_seconds = 60.0
+        self._last_availability_probe_at = 0.0
+        self._availability_probe_lock = threading.Lock()
+
         # Request budget for Upstash free tier
         self._request_budget = int(os.getenv("UPSTASH_MAX_REQUESTS", "500000"))
         self._requests_used = 0
@@ -82,6 +107,7 @@ class UpstashRedisClient:
         """Detect Redis mode from URL."""
         if not url:
             return "fallback"
+        url = str(url or "").strip()
         if "upstash.io" in url:
             return "upstash"
         if url.startswith("redis://") or url.startswith("rediss://"):
@@ -90,14 +116,18 @@ class UpstashRedisClient:
     
     def _initialize(self) -> None:
         """Initialize connection."""
+        self._last_availability_probe_at = time.monotonic()
         try:
             if self.mode == "traditional":
                 self._init_traditional_redis()
             elif self.mode == "upstash":
+                if not self._upstash_endpoint_valid:
+                    raise RedisConnectionError("Invalid Upstash REST base endpoint")
                 self._session.headers.update({
                     "Authorization": f"Bearer {self.config.token}",
                 })
-                self.ping()
+                if not self.ping():
+                    raise RedisConnectionError("Upstash Redis PING returned an unexpected response")
                 self._available = True
             else:
                 self._available = False
@@ -173,18 +203,35 @@ class UpstashRedisClient:
 
     @property
     def is_available(self) -> bool:
-        """Check if Redis is reachable."""
-        if not self.config.enabled:
+        """Check Redis reachability, retrying failed startup probes at a bounded rate."""
+        if not self.config.enabled or self.mode == "fallback":
             return False
-        if self.mode == "fallback":
+        if self._available is True:
+            return True
+        if self.mode == "upstash" and not self._upstash_endpoint_valid:
             return False
-        if self._available is None:
+
+        now = time.monotonic()
+        if now - self._last_availability_probe_at < self._availability_probe_interval_seconds:
+            return False
+        if not self._availability_probe_lock.acquire(blocking=False):
+            return bool(self._available)
+
+        try:
+            now = time.monotonic()
+            if self._available is True:
+                return True
+            if now - self._last_availability_probe_at < self._availability_probe_interval_seconds:
+                return False
+
+            self._last_availability_probe_at = now
             try:
-                self.ping()
-                self._available = True
+                self._available = bool(self.ping())
             except Exception:
                 self._available = False
-        return self._available
+            return bool(self._available)
+        finally:
+            self._availability_probe_lock.release()
 
     def ping(self) -> bool:
         """PING the Redis server."""
@@ -196,6 +243,8 @@ class UpstashRedisClient:
                 raise RedisConnectionError("Traditional Redis ping failed")
         
         if self.mode == "upstash":
+            if not self._upstash_endpoint_valid:
+                raise RedisConnectionError("Invalid Upstash REST base endpoint")
             result = self._request("GET", "/ping")
             return result.get("result") == "PONG"
         
@@ -627,7 +676,9 @@ class UpstashRedisClient:
 
     def _request(self, method: str, path: str, json_data: Optional[dict] = None) -> dict:
         """Make a request to Upstash REST API."""
-        url = f"{self.config.url}{path}"
+        if not self._upstash_endpoint_valid:
+            raise RedisConnectionError("Invalid Upstash REST base endpoint")
+        url = f"{self._upstash_base_url}{path}"
         
         for attempt in range(self.config.max_retries + 1):
             try:
@@ -659,10 +710,12 @@ class UpstashRedisClient:
 
     def _cmd(self, *args) -> dict:
         """Send Upstash REST command."""
+        if not self._upstash_endpoint_valid:
+            raise RedisConnectionError("Invalid Upstash REST base endpoint")
         for attempt in range(self.config.max_retries + 1):
             try:
                 response = self._session.post(
-                    self.config.url,
+                    self._upstash_base_url,
                     json=list(args),
                     timeout=self.config.timeout,
                 )
