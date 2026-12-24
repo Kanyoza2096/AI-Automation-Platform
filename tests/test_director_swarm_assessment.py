@@ -200,6 +200,29 @@ async def test_director_does_not_repeat_a_completed_specialist_assignment_in_fol
     assert "already cover" in result.rationale
 
 
+@pytest.mark.asyncio
+async def test_director_still_rejects_duplicate_model_assignments_even_when_already_covered():
+    assignment = _response()["assignments"][0]
+    gateway = FakeGateway(_response(assignments=[assignment, dict(assignment)]))
+    with pytest.raises(SwarmAssessmentError, match="duplicate_specialist_assignment"):
+        await assess_swarm_roster(
+            gateway=gateway,
+            workspace_id="workspace-1",
+            mission_id="mission-1",
+            idempotency_prefix="wave-duplicate-covered",
+            tasks=[_task()],
+            adapter_catalogue=_catalogue(),
+            existing_agents={
+                "agent-previous": {
+                    "task_id": "task-1",
+                    "engine_id": "content_intelligence",
+                    "capability": "research.analyze",
+                    "status": "completed",
+                }
+            },
+        )
+
+
 
 @pytest.mark.asyncio
 async def test_director_rejects_a_registered_specialist_outside_task_specific_scope():
