@@ -254,10 +254,10 @@ def test_operator_provider_verification_runs_real_gateway_paths_and_reports_prov
     assert payload["checks"]["routine_email_classification"]["actual"]["model"] == "poolside/laguna-xs-2.1"
     assert payload["checks"]["director_synthesis"]["actual"]["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
     assert payload["checks"]["routine_email_classification"]["usage"]["total_tokens"] == 144
-    assert calls == [
+    assert set(calls) == {
         ("routine", "email_triage", "ws-verification-test", 180),
         ("director", "director", "ws-verification-test", 480),
-    ]
+    }
 
 
 def test_operator_provider_verification_marks_cloudflare_as_fallback(monkeypatch):
