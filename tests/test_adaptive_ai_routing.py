@@ -256,7 +256,7 @@ def test_operator_provider_verification_runs_real_gateway_paths_and_reports_prov
     assert payload["checks"]["routine_email_classification"]["usage"]["total_tokens"] == 144
     assert set(calls) == {
         ("routine", "email_triage", "ws-verification-test", 180),
-        ("director", "director", "ws-verification-test", 480),
+        ("director", "director", "ws-verification-test", 1400),
     }
 
 
