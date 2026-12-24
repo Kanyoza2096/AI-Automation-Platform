@@ -313,3 +313,69 @@ def test_operator_provider_verification_marks_cloudflare_as_fallback(monkeypatch
         "cloudflare_ai:@cf/meta/llama-3.1-8b-instruct-fp8-fast",
     ]
     assert payload["checks"]["director_synthesis"]["status"] == "primary_verified"
+
+
+def test_operator_provider_verification_bounds_slow_provider_and_preserves_other_check(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    import api.routers.ai_config as ai_config
+
+    monkeypatch.setattr(ai_config, "AI_PROVIDER_VERIFICATION_CHECK_TIMEOUT_SECONDS", 0.02)
+
+    class FakeGateway:
+        def complete_structured(self, prompt, **kwargs):
+            return SimpleNamespace(
+                ok=True,
+                provider="nvidia_nim",
+                model="poolside/laguna-xs-2.1",
+                latency_ms=150.0,
+                finish_reason="stop",
+                request_id=kwargs["correlation_id"],
+                attempted=["nvidia_nim:poolside/laguna-xs-2.1"],
+                ai_receipt=None,
+                data={"category": "FYI"},
+                reason="",
+            )
+
+        async def complete_async_structured(self, prompt, **kwargs):
+            return SimpleNamespace(
+                ok=True,
+                provider="nvidia_nim",
+                model="nvidia/nemotron-3.5-super-vl-120b-a12b",
+                latency_ms=10.0,
+                finish_reason="stop",
+                request_id=kwargs["correlation_id"],
+                attempted=["nvidia_nim:nvidia/nemotron-3.5-super-vl-120b-a12b"],
+                ai_receipt=None,
+                data={"executive_assessment": "stable"},
+                reason="",
+            )
+
+    gateway = FakeGateway()
+
+    async def slow_async_wrap(fn, *args, **kwargs):
+        if getattr(fn, "__name__", "") == "complete_structured":
+            await asyncio.sleep(0.15)
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(ai_config, "_async_wrap", slow_async_wrap)
+    monkeypatch.setattr("ai.gateway.get_llm_gateway", lambda: gateway)
+    async def run_check():
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        response = await ai_config.run_ai_provider_verification(
+            ctx=SimpleNamespace(workspace_id="ws-verification-test")
+        )
+        return response, loop.time() - started
+
+    response, elapsed = asyncio.run(run_check())
+    payload = json.loads(response.body)
+
+    assert elapsed < 0.12
+    assert payload["status"] == "partial"
+    assert payload["checks"]["routine_email_classification"]["status"] == "failed"
+    assert payload["checks"]["routine_email_classification"]["error_code"] == (
+        "gateway_exception:TimeoutError"
+    )
+    assert payload["checks"]["director_synthesis"]["status"] == "primary_verified"
