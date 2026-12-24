@@ -26,3 +26,49 @@ async def test_pipeline_stage_order():
     assert stages.index("guardian") < stages.index("metabolism")
     assert stages.index("metabolism") < stages.index("council")
     assert stages.index("council") < stages.index("director")
+
+
+def _async_result(value):
+    async def _inner(*_args, **_kwargs):
+        return value
+    return _inner
+
+
+async def _run_with_council(council_status, *, source, risk_level):
+    from domain.publishing import canonical_pipeline as cp
+    with patch("core.publish_authorization.assert_publish_allowed") as gate, \
+         patch.object(cp, "_council_deliberate",
+                      new=_async_result({"status": council_status, "reason": "policy"})), \
+         patch.object(cp, "_guardian_evaluate",
+                      new=_async_result({"status": "allow"})), \
+         patch.object(cp, "_metabolism_check",
+                      new=_async_result({"status": "ok"})):
+        gate.return_value = MagicMock(decision_id="dec-council")
+        return await cp.run_canonical_publish(
+            workspace_id="ws", source=source, risk_level=risk_level, dry_run=True
+        )
+
+
+@pytest.mark.asyncio
+async def test_required_council_veto_blocks_publish():
+    result = await _run_with_council("veto", source="director", risk_level="medium")
+    assert result["ok"] is False
+    assert result["code"] == "council_veto"
+
+
+@pytest.mark.asyncio
+async def test_required_council_revision_demand_blocks_publish():
+    result = await _run_with_council(
+        "needs_revision", source="director", risk_level="high"
+    )
+    assert result["ok"] is False
+    assert result["code"] == "council_veto"
+
+
+@pytest.mark.asyncio
+async def test_council_veto_stays_advisory_for_authorized_source():
+    # Manual/api sources skip Council entirely, so a veto status cannot arise;
+    # the enforcement must not change behaviour on that path.
+    result = await _run_with_council("veto", source="manual", risk_level="medium")
+    assert result.get("code") != "council_veto"
+

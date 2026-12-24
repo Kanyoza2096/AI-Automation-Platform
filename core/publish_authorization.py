@@ -40,6 +40,68 @@ def _auto_issue_enabled() -> bool:
     return v in ("1", "true", "yes", "on")
 
 
+RISK_ORDER = ("trivial", "low", "medium", "high", "critical")
+
+
+class PublishRiskFloorError(ValueError):
+    """Raised when a risk tier or floor configuration is not recognised."""
+
+
+def _ai_generated_risk_floor() -> str:
+    """Floor for machine-authored public content.
+
+    Default ``low`` keeps publishing available while forbidding the ``trivial``
+    tier (machine-authored content is never trivial). Raise to ``medium`` via
+    ``KDO_PUBLISH_RISK_FLOOR_AI_GENERATED`` once Council availability is
+    verified in the target environment; that makes Council deliberation
+    mandatory for machine-authored posts.
+    """
+    value = (os.getenv("KDO_PUBLISH_RISK_FLOOR_AI_GENERATED") or "low").strip().lower()
+    if value not in RISK_ORDER:
+        raise PublishRiskFloorError(f"invalid_risk_floor:{value}")
+    return value
+
+
+def derive_publish_risk_floor(
+    *,
+    ai_generated: bool = False,
+    platform_count: int = 1,
+    scheduled: bool = False,
+) -> str:
+    """Deterministic minimum risk tier for a publish based on objective signals.
+
+    The caller never sees a lower tier than this, so a client cannot declare
+    ``trivial`` for machine-authored, fan-out or scheduled content.
+    """
+    floor = _ai_generated_risk_floor() if ai_generated else "trivial"
+    lowest = RISK_ORDER.index(floor)
+    if platform_count > 1 and lowest < RISK_ORDER.index("low"):
+        floor, lowest = "low", RISK_ORDER.index("low")
+    if scheduled and lowest < RISK_ORDER.index("low"):
+        floor = "low"
+    return floor
+
+
+def apply_publish_risk_floor(
+    requested: str,
+    *,
+    ai_generated: bool = False,
+    platform_count: int = 1,
+    scheduled: bool = False,
+) -> tuple[str, str]:
+    """Return ``(effective, floor)``; a caller-declared tier is never lowered."""
+    req = (requested or "low").strip().lower()
+    if req not in RISK_ORDER:
+        raise PublishRiskFloorError(f"invalid_risk_level:{req}")
+    floor = derive_publish_risk_floor(
+        ai_generated=ai_generated,
+        platform_count=platform_count,
+        scheduled=scheduled,
+    )
+    effective = req if RISK_ORDER.index(req) >= RISK_ORDER.index(floor) else floor
+    return effective, floor
+
+
 def assert_publish_allowed(
     decision_id: Optional[str],
     workspace_id: str,

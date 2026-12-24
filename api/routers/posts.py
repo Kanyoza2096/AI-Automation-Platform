@@ -455,19 +455,37 @@ async def create_post(
                     logger.exception("Content generation failed")
                     return _err(f"content generation failed: {_ge}", 502)
 
+            # Server-side risk floor: a caller may raise risk but never lower it
+            # below the tier implied by objective signals (machine authorship,
+            # platform fan-out, scheduling). This prevents self-declaring
+            # "trivial" to stay out of the governance tier.
+            from core.publish_authorization import apply_publish_risk_floor
+            _platform_list = body.platforms or ["facebook"]
+            risk_effective, _risk_floor = apply_publish_risk_floor(
+                body.risk_level,
+                ai_generated=_should_generate,
+                platform_count=len(_platform_list),
+                scheduled=bool(body.scheduled_for),
+            )
+            if risk_effective != body.risk_level:
+                logger.warning(
+                    "publish_risk_floor_applied workspace=%s requested=%s effective=%s floor=%s",
+                    workspace_id, body.risk_level, risk_effective, _risk_floor,
+                )
+
             # A low-risk authenticated Post action is itself a trusted user
             # intent. Convert it into a normal DecisionGate record when the
             # client has not supplied one; never auto-authorize elevated risk.
             decision_id = body.decision_id
             if not decision_id:
-                if body.risk_level not in ("trivial", "low"):
+                if risk_effective not in ("trivial", "low"):
                     return _err("decision_id is required for medium/high-risk publishing", 403)
                 try:
                     from core.publish_authorization import issue_internal_publish_decision
                     decision = issue_internal_publish_decision(
                         workspace_id=workspace_id, source="manual",
-                        risk_level=body.risk_level, brand_id=body.brand_id,
-                        platform=(body.platforms or ["facebook"])[0],
+                        risk_level=risk_effective, brand_id=body.brand_id,
+                        platform=_platform_list[0],
                     )
                     decision_id = decision.decision_id
                 except Exception as exc:
@@ -477,7 +495,7 @@ async def create_post(
                 if isinstance(decision_id, str) and decision_id.startswith("species_override:"):
                     logger.warning(
                         "species_override publish decision_id=%s workspace=%s risk=%s",
-                        decision_id, workspace_id, body.risk_level,
+                        decision_id, workspace_id, risk_effective,
                     )
                 else:
                     try:
@@ -490,10 +508,10 @@ async def create_post(
                         return _err(f"unknown decision_id: {decision_id}", 400)
                     if str(getattr(_dec, "workspace_id", "")) != str(workspace_id):
                         return _err("decision_id does not belong to this workspace", 403)
-                    if str(getattr(_dec, "risk_level", "")).lower() != str(body.risk_level).lower():
+                    if str(getattr(_dec, "risk_level", "")).lower() != str(risk_effective).lower():
                         return _err(
                             f"decision_id risk_level ({_dec.risk_level}) "
-                            f"does not match request ({body.risk_level})",
+                            f"does not match request ({risk_effective})",
                             400,
                         )
                     if not getattr(_dec, "approved", False):
@@ -542,7 +560,7 @@ async def create_post(
                     return _safe_err(exc, "POST /api/v1/posts schedule")
 
             from services.publish_orchestration import run_publish
-            platforms = body.platforms or ["facebook"]
+            platforms = _platform_list
             results = []
             for platform in platforms:
                 result = await run_publish(
@@ -553,7 +571,7 @@ async def create_post(
                     topic=body.topic,
                     caption=body.caption,
                     source="api_posts",
-                    risk_level=body.risk_level,
+                    risk_level=risk_effective,
                     decision_id=decision_id,
                     durable=True,
                     idempotency_key=body.idempotency_key,

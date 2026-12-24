@@ -518,14 +518,22 @@ async def run_canonical_publish(
         **{k: v for k, v in c.items() if k not in ("status", "error_code")},
     )
     if c["status"] in ("veto", "reject", "deny", "block", "needs_revision", "escalated"):
-        # Council output is advisory evidence only. It cannot veto or approve
-        # a publish. The Director/DecisionGate check below remains authoritative.
         trace.mark(
             "council_advisory",
             c["status"],
             reason=c.get("reason"),
-            advisory_only=True,
+            advisory_only=not _require_council,
         )
+        if _require_council:
+            # Council is required for this risk tier, so a veto or revision
+            # demand blocks the publish. Availability alone is not agreement:
+            # DecisionGate still authorizes execution, but it cannot override a
+            # required Council veto.
+            return _fail(
+                "council_veto",
+                f"Council {c['status']}: {c.get('reason') or 'no reason'}",
+                trace,
+            )
     if c["status"] == "unavailable" and _require_council:
         return _fail("council_unavailable", "Council required but unavailable", trace)
 

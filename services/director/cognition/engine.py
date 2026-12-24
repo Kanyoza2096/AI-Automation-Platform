@@ -29,6 +29,7 @@ from .calibration import (
 from .causality import AttributionReport, OutcomeAttributor
 from .forecast import ForecastModel, ForecastReport
 from .goals import GoalGap, GoalGapDetector
+from .graded_calibration import GradedCalibration
 from .learning import UtilityWeightLearner
 from .meta import DecisionQualityReport, ExplorationPolicy, MetaCognition
 from .planning import PlanEvaluator, PlanReport
@@ -158,6 +159,7 @@ class DirectorCognitionEngine:
         self.memory = memory or DecisionMemory()
         self.calibrator = calibrator or ConfidenceCalibrator()
         self.scoped_calibrator = ScopedConfidenceCalibrator(self.calibrator)
+        self.graded_calibration = GradedCalibration()
         self.utility_model = utility_model or UtilityModel()
         self.weight_learner = UtilityWeightLearner(self.utility_model.weights)
         self.authority_governor = AuthorityGovernor()
@@ -1165,9 +1167,22 @@ class DirectorCognitionEngine:
             "learned_weight_samples": learned,
         }
 
+    def record_graded_grade(
+        self,
+        payload: Mapping[str, Any] | None,
+        *,
+        raw_confidence: Any = None,
+        sector: str = "",
+        risk: str = "",
+    ) -> bool:
+        """Feed one graded learning label into the advisory calibration series."""
+        return self.graded_calibration.record_grade(
+            payload, raw_confidence=raw_confidence, sector=sector, risk=risk
+        )
+
     def summary(self) -> Dict[str, Any]:
         if self.last_cycle is None:
-            return {
+            base: Dict[str, Any] = {
                 "mode": self.mode,
                 "authoritative": False,
                 "authority": {},
@@ -1183,7 +1198,10 @@ class DirectorCognitionEngine:
                 "learned_weights": self.weight_learner.snapshot().to_dict(),
                 "exploration": {"total_bonus": 0.0, "boosted_candidates": []},
             }
-        return self.last_cycle.to_summary()
+        else:
+            base = dict(self.last_cycle.to_summary())
+        base["graded_calibration"] = self.graded_calibration.summary()
+        return base
 
 
 def _signal_counts(engine_signals: Any) -> Tuple[int, int]:
