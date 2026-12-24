@@ -1307,7 +1307,11 @@ class DirectorWorkloadClient:
             "worker_waves": waves,
             "status": dispatch_status,
             "stop_reason": stop_reason,
-            "blocked_reason": reconciliation["blocked_reason"],
+            "blocked_reason": (
+                stop_reason
+                if stop_reason == "active_agents_pending_completion"
+                else reconciliation["blocked_reason"]
+            ),
             "blocked_task_ids": blocked_task_ids,
             "reconciliation": reconciliation,
             "mission_finalization": finalization,
