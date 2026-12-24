@@ -5,6 +5,7 @@ on:
     paths:
       - "services/kdo_system_testing_*.py"
       - "routes/kdo_system_testing_routes.py"
+      - "middleware/request_context_middleware.py"
       - "migrations/229_kdo_system_testing_durable_engine.sql"
       - "migrations/230_kdo_system_testing_schedules.sql"
       - "tests/test_kdo_system_testing*.py"

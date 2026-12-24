@@ -117,6 +117,24 @@ def _is_service_auth_only(path: str) -> bool:
     return path in SERVICE_AUTH_ONLY_EXACT
 
 
+KDO_MCP_TRANSPORT_PATH = "/api/v1/kdo/system-testing/mcp"
+
+
+def _is_kdo_mcp_transport(request: Request) -> bool:
+    """Skip outer human auth only for the exact KDO MCP POST.
+
+    The MCP adapter authenticates this request itself with a dedicated bearer
+    token, HMAC identity envelope, nonce replay state and trusted gateway
+    workspace/tenant binding; it is not a SpeciesAuth credential. There is no
+    prefix or wildcard: every other method and sibling path keeps normal
+    middleware authentication.
+    """
+    if str(getattr(request, "method", "") or "").upper() != "POST":
+        return False
+    path = str(getattr(getattr(request, "url", None), "path", "") or "")
+    return path == KDO_MCP_TRANSPORT_PATH
+
+
 def _is_director_jwks_read(request: Request) -> bool:
     """Allow only GET of the public signing-key document without human auth.
 
@@ -234,6 +252,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             request.method == "OPTIONS"
             or _is_public(path)
             or _is_service_auth_only(path)
+            or _is_kdo_mcp_transport(request)
             or _is_director_jwks_read(request)
             or _is_director_session_renewal_transport(request)
             or _is_director_dpop_workload_request(request)
