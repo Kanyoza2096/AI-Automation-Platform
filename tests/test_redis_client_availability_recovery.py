@@ -138,3 +138,29 @@ def test_distributed_set_logs_http_status_without_secrets_or_key_material(monkey
     assert "test-token" not in caplog.text
     assert "private-nonce-key" not in caplog.text
     assert "private-nonce-value" not in caplog.text
+
+
+def test_successful_ping_refreshes_cached_availability_immediately(monkeypatch):
+    session = _Session(_Response(status_code=200, payload={"result": "PONG"}))
+    client = _client(enabled=False)
+    client.config.enabled = True
+    client._session = session
+    client._available = False
+
+    assert client.ping() is True
+    assert client._available is True
+    assert client.is_available is True
+    assert session.get_urls == ["https://test-kdo.upstash.io/ping"]
+
+
+def test_failed_ping_clears_cached_availability(monkeypatch):
+    session = _Session(_Response(status_code=400, payload={"error": "bad request"}))
+    client = _client(enabled=False)
+    client.config.enabled = True
+    client._session = session
+    client._available = True
+
+    with pytest.raises(RedisConnectionError):
+        client.ping()
+
+    assert client._available is False
