@@ -14,10 +14,37 @@ from typing import Any, Mapping
 
 OODA_SCHEMA = "kdo.ooda-cycle.v1"
 PROPOSAL_SCHEMA = "kdo.policy-proposal.v1"
+LEARNING_GRADE_SCHEMA = "kdo.director.learning-grade.v1"
 PROPOSAL_STATES = frozenset(
     {"PROPOSED", "APPROVED", "REJECTED", "ACTIVE", "ROLLED_BACK"}
 )
 OUTCOME_VALUES = {"success": 1.0, "partial": 0.5, "failure": 0.0}
+
+# Cheap, deterministic checks over an engine contribution. They describe how
+# usable the artifact is as a learning input; they never describe correctness.
+CONTRIBUTION_CRITICAL_CHECKS = ("summary_present", "capability_bound")
+
+
+def contribution_learning_checks(
+    contribution: Any,
+) -> tuple[dict[str, bool], tuple[str, ...]]:
+    summary = str(getattr(contribution, "summary", "") or "").strip()
+    evidence = tuple(getattr(contribution, "evidence", ()) or ())
+    findings = tuple(getattr(contribution, "findings", ()) or ())
+    recommendations = tuple(getattr(contribution, "recommendations", ()) or ())
+    status = str(getattr(contribution, "status", "") or "").strip()
+    capability = str(getattr(contribution, "capability", "") or "").strip()
+    checks = {
+        "summary_present": bool(summary),
+        "bounded_summary": 0 < len(summary) <= 4000,
+        "evidence_present": bool(evidence),
+        "findings_present": bool(findings),
+        "recommendations_present": bool(recommendations),
+        "status_reported": bool(status),
+        "capability_bound": bool(capability),
+    }
+    return checks, CONTRIBUTION_CRITICAL_CHECKS
+
 
 
 class OODALearningError(ValueError):
@@ -163,10 +190,12 @@ class OODALearner:
         verification_authority: Any = None,
         evidence_registry: Any = None,
         store: Any = None,
+        on_grade: Any = None,
     ) -> None:
         self.verification_authority = verification_authority
         self.evidence_registry = evidence_registry
         self.store = store
+        self.on_grade = on_grade
         self._signals: dict[str, LearningSignal] = {}
         self._by_cycle: dict[str, str] = {}
         self._proposals: dict[str, PolicyProposal] = {}
@@ -291,6 +320,99 @@ class OODALearner:
             for signal in self._signals.values()
             if signal.workspace_id == str(workspace_id)
         )
+
+    def record_grade(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: str,
+        task_id: str,
+        cycle_id: str,
+        checks: Mapping[str, bool],
+        critical: tuple[str, ...] = (),
+        source: str = "task_completion",
+        raw_confidence: Any = None,
+        capability: str = "",
+    ) -> dict[str, Any]:
+        """Grade a task outcome and persist it as advisory learning evidence.
+
+        A grade is never verification: ``verification_status`` is fixed at
+        ``not_verified`` and ``grants_publish_authority`` is always false.
+        """
+        from .cognition.learning_signals import grade_learning_signal, signals_from_checks
+
+        workspace = str(workspace_id or "").strip()
+        if not workspace:
+            raise OODALearningError("grade_workspace_required")
+        signals = signals_from_checks(checks, critical=critical)
+        label = grade_learning_signal(
+            mission_id=str(mission_id), task_id=str(task_id), signals=signals
+        )
+        payload = self._grade_payload(
+            label,
+            workspace_id=workspace,
+            cycle_id=str(cycle_id),
+            source=source,
+            raw_confidence=raw_confidence,
+            capability=capability,
+        )
+        if self.store is not None and hasattr(self.store, "record_learning_grade"):
+            try:
+                self.store.record_learning_grade(payload)
+            except Exception as exc:
+                raise OODALearningError("ooda_grade_write_unavailable") from exc
+        if callable(self.on_grade):
+            try:
+                self.on_grade(payload)
+            except Exception:
+                pass
+        return payload
+
+    def grades_for(self, workspace_id: str) -> tuple[dict[str, Any], ...]:
+        if self.store is not None and hasattr(self.store, "list_learning_grades"):
+            try:
+                return tuple(
+                    self.store.list_learning_grades(str(workspace_id), limit=100)
+                )
+            except Exception as exc:
+                raise OODALearningError("ooda_grade_read_unavailable") from exc
+        return ()
+
+    @staticmethod
+    def _grade_payload(
+        label: Any,
+        *,
+        workspace_id: str,
+        cycle_id: str,
+        source: str,
+        raw_confidence: Any = None,
+        capability: str = "",
+    ) -> dict[str, Any]:
+        digest = hashlib.sha256(
+            f"{workspace_id}:{cycle_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        return {
+            "schema_version": LEARNING_GRADE_SCHEMA,
+            "grade_id": f"grade:{digest}",
+            "cycle_id": cycle_id,
+            "workspace_id": workspace_id,
+            "mission_id": label.mission_id,
+            "task_id": label.task_id,
+            "capability": str(capability or ""),
+            "grade": label.grade,
+            "score": float(label.score),
+            "executed_signals": int(label.executed_signals),
+            "checks": [signal.to_operator_view() for signal in label.signals],
+            "reason_codes": list(label.reason_codes),
+            "raw_confidence": (
+                None if raw_confidence is None else float(raw_confidence)
+            ),
+            "verification_status": label.verification_status,
+            "grants_publish_authority": False,
+            "usable_for_calibration": bool(label.usable_for_calibration),
+            "source": source,
+        }
+
 
     @property
     def quarantine(self) -> tuple[dict[str, Any], ...]:

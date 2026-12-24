@@ -1465,6 +1465,13 @@ class MissionOrchestrationRuntime:
                 ),
             },
         )
+        await self._record_learning_grade(
+            contribution=contribution,
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            cycle_id=f"task:{task_id}:{request_fingerprint[:16]}",
+        )
         await self.update_agent_status(
             mission_id=mission_id,
             workspace_id=workspace_id,
@@ -4003,6 +4010,41 @@ class MissionOrchestrationRuntime:
             persona_resolver=persona_resolver,
         )
         return assemble_mission_context(request, memory=memory)
+
+    async def _record_learning_grade(
+        self,
+        *,
+        contribution: Any,
+        workspace_id: str,
+        mission_id: str,
+        task_id: str,
+        cycle_id: str,
+    ) -> None:
+        """Record a graded, unverified learning label for a completed contribution.
+
+        Advisory only: a failure here is swallowed so it can never affect the
+        already committed contribution, and a grade never grants authority.
+        """
+        if self.ooda_learner is None:
+            return
+        try:
+            from ..ooda_learning import contribution_learning_checks
+
+            checks, critical = contribution_learning_checks(contribution)
+            await asyncio.to_thread(
+                self.ooda_learner.record_grade,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                cycle_id=cycle_id,
+                checks=checks,
+                critical=critical,
+                source="task_completion",
+                raw_confidence=getattr(contribution, "confidence", None),
+                capability=str(getattr(contribution, "capability", "") or ""),
+            )
+        except Exception:
+            logger.warning("director_learning_grade_failed", exc_info=True)
 
     async def _ingest_verified_cycle(
         self,
