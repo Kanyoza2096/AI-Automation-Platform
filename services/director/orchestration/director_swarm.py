@@ -344,12 +344,12 @@ async def assess_swarm_roster(
         key = (task_id, engine_id, capability)
         if key in seen:
             raise SwarmAssessmentError("director_swarm_duplicate_specialist_assignment")
+        seen.add(key)
         if key in existing_assignments:
             # Model output can repeat a specialist despite the existing-agent snapshot.
             # Treat this as a no-op so valid new assignments can still proceed.
             covered_assignments += 1
             continue
-        seen.add(key)
         candidates.append(SwarmCandidate(
             agent_id=_agent_id(idempotency_prefix, index, item),
             task_id=task_id,
