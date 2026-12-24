@@ -1411,3 +1411,37 @@ def test_gateway_selects_laguna_for_code_intelligence_caller(monkeypatch):
     assert result.ok is True
     assert result.model == "poolside/laguna-xs-2.1"
     assert observed == ["poolside/laguna-xs-2.1"]
+
+
+def test_gateway_applies_provider_timeout_only_to_requested_nvidia_call(monkeypatch):
+    from ai.gateway import LLMGateway
+    from services.ai_provider import AIReceipt
+
+    observed = {}
+
+    class FakeAdapter:
+        def analyze(self, **kwargs):
+            return AIReceipt(
+                status="succeeded", provider="nvidia_nim", model=kwargs["model"],
+                raw_output="verified", structured_output=None, usage=None,
+                correlation_id=kwargs["correlation_id"], request_fingerprint="f",
+            )
+        def close(self):
+            pass
+
+    def factory(provider, **kwargs):
+        observed["provider"] = provider
+        observed["timeout"] = kwargs.get("timeout")
+        return FakeAdapter()
+
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nvapi-test")
+    monkeypatch.setenv("NVIDIA_NIM_TIMEOUT", "90")
+    monkeypatch.setattr("services.connectors.ai_registry.create_ai_provider_adapter", factory)
+
+    result = LLMGateway().complete(
+        "Synthetic diagnostic", caller="director", capability="chat",
+        provider_timeout=48,
+    )
+
+    assert result.ok is True
+    assert observed == {"provider": "nvidia_nim", "timeout": 48.0}
