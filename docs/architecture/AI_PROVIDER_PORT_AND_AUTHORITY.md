@@ -40,7 +40,7 @@ A successful `AIReceipt` must contain non-empty `raw_output`, provider/model pro
 
 ## Provider symmetry
 
-NVIDIA NIM is the primary provider behind the AI Provider Port. Nemotron 3 Ultra is the default model for general reasoning and interpretation; Poolside Laguna XS 2.1 is preferred for software-engineering callers. Both use the NVIDIA hosted OpenAI-compatible endpoint and the same server-side credential. Cloudflare Workers AI is the configured fallback. The default policy does not route these workloads through OpenRouter or Gemini. KDO policy selects an ordered provider/model chain for each task; application code does not depend on a vendor-specific model API.
+NVIDIA NIM is the primary provider behind the AI Provider Port. Nemotron 3.5 Super VL 120B A12B is the default model for general reasoning and interpretation; Poolside Laguna XS 2.1 is preferred for software-engineering callers. Both use the NVIDIA hosted OpenAI-compatible endpoint and the same server-side credential. Cloudflare Workers AI is the configured fallback. The default policy does not route these workloads through OpenRouter or Gemini. KDO policy selects an ordered provider/model chain for each task; application code does not depend on a vendor-specific model API.
 
 The Cloudflare fallback adapter uses the OpenAI-compatible Workers AI endpoint at `/accounts/{account_id}/ai/v1/chat/completions` with API-token authentication. NVIDIA NIM uses the hosted endpoint configured by NVIDIA_NIM_BASE_URL. Both adapters are selected through KDO policy and can be changed without changing the KDO core.
 
@@ -110,7 +110,7 @@ Supported model IDs:
 
 - poolside/laguna-xs-2.1 — preferred for routine classification,
   email triage, structured responses, ordinary chat, and routine engineering.
-- nvidia/nemotron-3-ultra-550b-a55b — reserved for Director synthesis,
+- nvidia/nemotron-3.5-super-vl-120b-a12b — reserved for Director synthesis,
   strategic analysis, complex reasoning, substantial generation, and complex
   engineering tasks.
 
@@ -120,7 +120,7 @@ to the largest reasoning model:
 - Routine classification, email triage, short structured responses, and
   ordinary chat prefer NVIDIA Laguna XS 2.1.
 - Director synthesis, strategic analysis, complex reasoning, and substantial
-  document generation prefer NVIDIA Nemotron 3 Ultra.
+  document generation prefer NVIDIA Nemotron 3.5 Super VL 120B A12B.
 - Routine software-engineering work prefers Laguna; a large engineering
   prompt paired with a substantial output budget may be promoted to the
   complex-engineering route, which tries Nemotron first.
