@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from api.dependencies import (
     auth_user_email_var,
@@ -610,7 +611,14 @@ async def mcp(request: Request) -> Response:
     if adapter is None or adapter.engine is not engine:
         adapter = KdoSystemTestingMcpAdapter(engine=engine)
         request.app.state.kdo_system_testing_mcp_adapter = adapter
-    response = adapter.handle(payload, headers=dict(request.headers))
+    # adapter.handle runs the synchronous engine inline (a health call performs a
+    # Postgres probe plus a full evidence-chain verification and an audit
+    # append). Running it directly on the event loop blocks the single Gunicorn
+    # worker, stalling unrelated routes and timing MCP health out at the
+    # gateway. Execute it in Starlette's context-preserving worker pool; the
+    # adapter nonce/rate state is RLock-guarded and the store opens one
+    # connection per call, so concurrent execution is safe.
+    response = await run_in_threadpool(adapter.handle, payload, dict(request.headers))
     if response is None:
         return Response(status_code=202)
     return JSONResponse(status_code=200, content=response)
