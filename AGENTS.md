@@ -765,3 +765,5 @@ Tests: `tests/test_director_dispatch_slo.py` (17) and
 `tests/test_director_dispatch_slo_api.py` (7); both added to the `swarm-focused`
 job of `director-swarm-focused-tests.yml`. 157 focused Director tests pass
 locally with no new failures.
+
+- 2026-12-24 (gap-1 re-run): P1-5 was already delivered by this branch / PR #915 (open, 29 CI checks green). The re-run verified `tests/test_director_dispatch_slo*.py` (24 passed) plus 101 related Director tests and added no code change, only this status note. Open review question for the next run: the route is gated by `KDO_DIRECTOR_DISPATCH_SLO_ENABLED` (default off), so no alert fires until an operator enables it.
