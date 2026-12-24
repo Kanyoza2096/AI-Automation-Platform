@@ -45,6 +45,7 @@ from .db_boundary import assert_read_only_transaction, assert_verification_role
 from .evidence_source import KdoTestingEvidenceSource, PostgresEvidenceReaders
 from .key_provider import VerificationSigningKey
 from .postgres_store import PostgresVerificationRecordStore
+from .readiness_diagnostics import WorkspaceBindingNotSingle, WorkspaceTableNotFenced
 from .reviewer import KdoIndependentReviewer
 from .service import create_verification_app
 from .workload_auth import DirectorVerificationWorkloadAuthenticator
@@ -415,7 +416,7 @@ def _database_probes(database_url: str) -> dict[str, Any]:
                     )
                     bindings = cursor.fetchall() or []
                     if len(bindings) != 1 or not _text(bindings[0][0]):
-                        raise RuntimeError(
+                        raise WorkspaceBindingNotSingle(
                             "verification_login_not_bound_to_exactly_one_workspace"
                         )
                     cursor.execute(
@@ -464,7 +465,9 @@ def _database_probes(database_url: str) -> dict[str, Any]:
                             or state[3] is True
                             or state[4] is True
                         ):
-                            raise RuntimeError("verification_table_not_workspace_fenced")
+                            raise WorkspaceTableNotFenced(
+                                "verification_table_not_workspace_fenced"
+                            )
                         cursor.execute(f"SELECT 1 FROM public.{table} LIMIT 1")
         finally:
             connection.close()

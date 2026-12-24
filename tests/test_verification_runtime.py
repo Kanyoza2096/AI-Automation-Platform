@@ -416,8 +416,46 @@ def test_readiness_route_reports_probe_failures_without_details():
     assert response.json() == {
         "status": "not_ready",
         "checks": {"database": "ok", "reviewer": "unavailable"},
+        "check_reasons": {"reviewer": {"reason_code": "unexpected"}},
     }
     assert "secret" not in response.text
+
+
+def test_readiness_route_reports_a_sanitized_reason_code_without_secrets():
+    class DatabaseAuthenticationError(Exception):
+        sqlstate = "28P01"
+
+    def database():
+        raise DatabaseAuthenticationError(
+            "postgresql://kdo_verification_writer_login:s3cr3t-pw@db.internal/kdo"
+        )
+
+    app = create_verification_app(
+        signing_key=signing_key(),
+        evidence_source=object(),
+        reviewer=object(),
+        record_store=object(),
+        workload_authenticator=object(),
+        canonical_task_source=object(),
+        expected_director_service_id="kdo-director-service",
+        readiness_probes={"database": database},
+    )
+    response = TestClient(app).get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "not_ready",
+        "checks": {"database": "unavailable"},
+        "check_reasons": {
+            "database": {
+                "reason_code": "authentication_failed",
+                "sqlstate_class": "28",
+                "sqlstate_code": "28P01",
+            }
+        },
+    }
+    for secret in ("s3cr3t-pw", "db.internal", "kdo_verification_writer_login", "postgresql://"):
+        assert secret not in response.text
 
 
 def test_readiness_route_reports_ready_when_all_probes_succeed():

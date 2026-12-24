@@ -11,11 +11,18 @@ no longer depends on a second process being reachable.
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import time
 from typing import Any, Callable
 
 import httpx
+
+from .readiness_diagnostics import (
+    ProbeFailure,
+    classify_probe_failure,
+    log_probe_failure,
+)
 
 
 _ALLOWED_CHECK_NAMES = frozenset({"database", "registry", "dpop_redis", "reviewer"})
@@ -107,6 +114,11 @@ class InProcessVerificationReadinessProbe:
     Sync probes run in a worker thread so a slow database or Redis check cannot
     block the event loop. Results are cached for a short window and only
     allow-listed check names are returned.
+
+    A failing probe is projected as ``unavailable`` in ``checks`` (unchanged
+    public shape) plus one entry in ``check_reasons`` carrying a stable,
+    non-sensitive ``reason_code`` and, when the driver exposes it, the SQLSTATE
+    class and code. The exception message is never returned or logged.
     """
 
     def __init__(
@@ -121,7 +133,7 @@ class InProcessVerificationReadinessProbe:
         self._cached_result: dict[str, Any] | None = None
         self._lock = asyncio.Lock()
 
-    async def _run_probe(self, probe: Any) -> bool:
+    async def _run_probe(self, name: str, probe: Any) -> ProbeFailure | None:
         try:
             if inspect.iscoroutinefunction(probe):
                 await probe()
@@ -129,33 +141,45 @@ class InProcessVerificationReadinessProbe:
                 result = await asyncio.to_thread(probe)
                 if inspect.isawaitable(result):
                     await result
-            return True
-        except Exception:
-            return False
+            return None
+        except Exception as exc:
+            failure = classify_probe_failure(exc)
+            log_probe_failure(name, failure)
+            return failure
 
     async def _evaluate(self) -> dict[str, Any]:
         checks: dict[str, str] = {}
+        check_reasons: dict[str, dict[str, str]] = {}
         for name, probe in self._probes.items():
             if name not in _ALLOWED_CHECK_NAMES:
                 continue
-            checks[name] = "ok" if await self._run_probe(probe) else "unavailable"
+            failure = await self._run_probe(name, probe)
+            checks[name] = "unavailable" if failure is not None else "ok"
+            if failure is not None:
+                check_reasons[name] = failure.public_dict()
         ready = bool(checks) and all(value == "ok" for value in checks.values())
-        return {"status": "ready" if ready else "not_ready", "checks": checks}
+        result: dict[str, Any] = {
+            "status": "ready" if ready else "not_ready",
+            "checks": checks,
+        }
+        if check_reasons:
+            result["check_reasons"] = check_reasons
+        return result
 
     async def check(self) -> dict[str, Any]:
         now = time.monotonic()
         if self._cached_result is not None and now - self._cached_at < self._cache_seconds:
-            return dict(self._cached_result)
+            return copy.deepcopy(self._cached_result)
 
         async with self._lock:
             now = time.monotonic()
             if self._cached_result is not None and now - self._cached_at < self._cache_seconds:
-                return dict(self._cached_result)
+                return copy.deepcopy(self._cached_result)
 
             result = await self._evaluate()
             self._cached_result = result
             self._cached_at = time.monotonic()
-            return dict(result)
+            return copy.deepcopy(result)
 
 
 __all__ = [
