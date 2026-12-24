@@ -626,22 +626,6 @@ def test_procfile_no_longer_launches_a_separate_verifier_process():
     assert any(line.startswith("worker:") for line in process_lines)
 
 
-def _mock_root_owned_secret_stat(monkeypatch, secret_file: Path):
-    real_stat = Path.stat
-
-    def fake_stat(path, *args, **kwargs):
-        if path == secret_file:
-            return SimpleNamespace(
-                st_size=len(secret_file.read_bytes()),
-                st_mode=0o100600,
-                st_uid=0,
-                st_gid=0,
-            )
-        return real_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", fake_stat)
-
-
 def _capture_launch(monkeypatch):
     captured: dict[str, object] = {}
     monkeypatch.setattr(kdo_process_launcher.os, "geteuid", lambda: 0)
@@ -657,13 +641,14 @@ def _capture_launch(monkeypatch):
     return captured
 
 
-def test_web_process_receives_verifier_config_from_the_secret_file(monkeypatch, tmp_path):
-    from services.verification import process_launcher
+def _export_valid_environment(monkeypatch):
+    for key, value in _valid_environment().items():
+        monkeypatch.setenv(key, value)
 
-    secret_file = tmp_path / "kdo-verification.json"
-    secret_file.write_text(json.dumps(_valid_environment()), encoding="utf-8")
-    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
-    _mock_root_owned_secret_stat(monkeypatch, secret_file)
+
+def test_web_process_inherits_verifier_config_from_the_environment(monkeypatch):
+    _export_valid_environment(monkeypatch)
+    monkeypatch.setenv("PORT", "10000")
     monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
     captured = _capture_launch(monkeypatch)
 
@@ -675,13 +660,22 @@ def test_web_process_receives_verifier_config_from_the_secret_file(monkeypatch, 
     assert captured["uid"] == 1000
 
 
-def test_worker_process_never_receives_verifier_config(monkeypatch, tmp_path):
-    from services.verification import process_launcher
+def test_web_process_starts_without_a_secret_file(monkeypatch):
+    # Raw environment variables alone must configure the in-process verifier.
+    _export_valid_environment(monkeypatch)
+    monkeypatch.setenv("PORT", "10000")
+    monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
+    captured = _capture_launch(monkeypatch)
 
-    secret_file = tmp_path / "kdo-verification.json"
-    secret_file.write_text(json.dumps(_valid_environment()), encoding="utf-8")
-    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
-    _mock_root_owned_secret_stat(monkeypatch, secret_file)
+    kdo_process_launcher.main()
+
+    assert captured["env"][SIGNING_PRIVATE_KEY_ENV] == _valid_environment()[SIGNING_PRIVATE_KEY_ENV]
+    # The launcher no longer reads or injects verifier configuration.
+    assert not hasattr(kdo_process_launcher, "_verifier_environment")
+
+
+def test_worker_process_never_receives_verifier_config(monkeypatch):
+    _export_valid_environment(monkeypatch)
     monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "worker"])
     captured = _capture_launch(monkeypatch)
 
@@ -852,14 +846,9 @@ def test_integration_import_does_not_load_runtime_or_gateway():
 
 
 def test_launcher_adds_reviewer_caller_without_dropping_others(
-    monkeypatch, tmp_path, capsys
+    monkeypatch, capsys
 ):
-    from services.verification import process_launcher
-
-    secret_file = tmp_path / "kdo-verification.json"
-    secret_file.write_text(json.dumps(_valid_environment()), encoding="utf-8")
-    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
-    _mock_root_owned_secret_stat(monkeypatch, secret_file)
+    _export_valid_environment(monkeypatch)
     monkeypatch.setenv("LLM_ALLOWED_CALLERS", "content,director")
     monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
     captured = _capture_launch(monkeypatch)
@@ -872,13 +861,8 @@ def test_launcher_adds_reviewer_caller_without_dropping_others(
     assert "added=verification_reviewer" in capsys.readouterr().out
 
 
-def test_launcher_does_not_duplicate_or_override_caller_policy(monkeypatch, tmp_path):
-    from services.verification import process_launcher
-
-    secret_file = tmp_path / "kdo-verification.json"
-    secret_file.write_text(json.dumps(_valid_environment()), encoding="utf-8")
-    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
-    _mock_root_owned_secret_stat(monkeypatch, secret_file)
+def test_launcher_does_not_duplicate_or_override_caller_policy(monkeypatch):
+    _export_valid_environment(monkeypatch)
     monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
     _capture_launch(monkeypatch)
 

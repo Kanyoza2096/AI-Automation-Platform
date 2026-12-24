@@ -98,23 +98,62 @@ publishing authority by itself.
 
 ## Configuration
 
-The verifier still needs its dedicated configuration (signing key, database,
-registry reader, DPoP Redis, Director workload trust keys). It is still read
-from the dedicated Render secret file `/etc/secrets/kdo-verification.json`.
+The verifier needs its dedicated configuration (signing key, database, registry
+reader, DPoP Redis, Director workload trust keys). It is read from the process
+environment exactly like the rest of the backend: the web process inherits the
+`KDO_VERIFICATION_*` variables from the Render service environment. There is no
+secret file, no file reader, no file ownership/mode check and no launcher-side
+injection.
 
-- `services/kdo_process_launcher.py` launches the **web** process as root
-  first, reads the secret file with the strict validation in
-  `services/verification/process_launcher.py`, then injects the verifier keys
-  into the web process environment before dropping privileges. The file is
-  never logged.
+Required (12):
+
+- `KDO_VERIFICATION_VERIFIER_ID`
+- `KDO_VERIFICATION_SIGNING_KEY_ID` (must equal `VERIFIER_ID`)
+- `KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64`
+- `KDO_VERIFICATION_DATABASE_URL`
+- `KDO_VERIFICATION_DIRECTOR_SERVICE_ID`
+- `KDO_VERIFICATION_PUBLIC_ORIGIN`
+- `KDO_VERIFICATION_DIRECTOR_WORKLOAD_ISSUER`
+- `KDO_VERIFICATION_DIRECTOR_WORKLOAD_AUDIENCE`
+- `KDO_VERIFICATION_DIRECTOR_WORKLOAD_PUBLIC_KEY_B64URL`
+- `KDO_VERIFICATION_DIRECTOR_WORKLOAD_KEY_ID`
+- `KDO_VERIFICATION_REGISTRY_READ_DATABASE_URL`
+- `KDO_VERIFICATION_DPOP_REDIS_URL`
+
+Conditionally required:
+
+- `KDO_VERIFICATION_DPOP_REDIS_TOKEN` when the Redis URL is an `https://`
+  Upstash REST endpoint.
+
+Optional:
+
+- `KDO_VERIFICATION_REVIEWER_CALLER` (default `verification_reviewer`)
+- `KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS`
+- `KDO_VERIFICATION_REVIEWER_MAX_TOKENS` (default 1800)
+- `KDO_VERIFICATION_MAX_CHAIN_RECORDS` (default 5000)
+
+- `services/kdo_process_launcher.py` launches the **web** process as root and
+  drops it to UID 1000. It passes the service environment through unchanged
+  (apart from `PYTHONPATH`/`PYTHONHOME`) and appends `verification_reviewer` to
+  `LLM_ALLOWED_CALLERS` when verifier configuration is present. It never reads
+  a secret file.
 - The **worker** process receives none of the `KDO_VERIFICATION_*` variables.
-- If the file is absent or invalid, the web process starts without verifier
-  configuration. The routes exist but answer `503` and readiness reports
-  `not_configured`. Verification never silently succeeds.
+- If the variables are absent, the routes exist but answer `503` and readiness
+  reports `not_configured`. If any is malformed, the same fail-closed response
+  is used and only variable names appear in the reason. Verification never
+  silently succeeds.
+- `services/verification/integration.py` is the only place that resolves the
+  configuration for the in-process verifier; the optional standalone verifier
+  supervisor (`services/verification/process_launcher.py`) reads the same
+  variables from its own environment.
 
-The environment-only path (`KDO_VERIFICATION_*` set directly) also works for
-local development and tests. `services/verification/integration.py` is the only
-place that resolves it.
+### Rollout order
+
+The verifier no longer reads the mounted JSON file, so the service must have all
+required variables set before this code deploys. Until then the verifier routes
+answer `503` and readiness reports `not_configured`. Set the variables in the
+Render dashboard, confirm the names, and only then merge/deploy. This change
+does not generate, read or store any secret value.
 
 ## Security trade-off (read this)
 
@@ -129,14 +168,16 @@ What is preserved:
 - the verifier is still an independent reviewer; a producer completion is never
   task verification;
 - the Director still cannot mint or accept its own verification;
-- only the root supervisor reads the secret file, and it never logs it;
+- verifier configuration is delivered through the service environment, like the
+  rest of the backend, and is never logged;
 - the worker never receives the verifier keys.
 
 Operators who require process-level key isolation can still run the verifier as
 a separate workload: `services/verification/process_launcher.py` and
 `services/verification/supervisor_health.py::VerificationReadinessProbe`
-remain available. In that case restore the `verifier:` Procfile entry and the
-loopback proxy (`services/verification/proxy.py`).
+remain available, and now read the same `KDO_VERIFICATION_*` environment
+variables. In that case restore the `verifier:` Procfile entry and the loopback
+proxy (`services/verification/proxy.py`).
 
 ## Readiness and diagnostics
 
