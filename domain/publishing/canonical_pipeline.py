@@ -1381,6 +1381,11 @@ async def _connector_execute(
         if inspect.isawaitable(provider_result):
             provider_result = await provider_result
 
+        # A provider may declare its own mode and whether it is a real external
+        # publication. Real connectors declare neither, so they stay "live".
+        _declared_mode: Optional[str] = None
+        _simulated = False
+
         if isinstance(provider_result, dict):
             _ok = bool(provider_result.get("ok", True))
             _post_id = (
@@ -1390,6 +1395,11 @@ async def _connector_execute(
             )
             _error = provider_result.get("error")
             _provider_outcome = str(provider_result.get("outcome") or "").lower()
+            _declared_mode = str(provider_result.get("mode") or "").strip() or None
+            _simulated = bool(
+                provider_result.get("simulated") is True
+                or provider_result.get("is_real_publication") is False
+            )
         else:
             _ok = bool(getattr(provider_result, "ok", False))
             _post_id = (
@@ -1401,6 +1411,11 @@ async def _connector_execute(
             _provider_outcome = str(
                 getattr(provider_result, "outcome", "") or ""
             ).lower()
+            _declared_mode = str(getattr(provider_result, "mode", "") or "").strip() or None
+            _simulated = bool(
+                getattr(provider_result, "simulated", False) is True
+                or getattr(provider_result, "is_real_publication", True) is False
+            )
 
         # Classify: success requires _ok AND a concrete provider object ID.
         # Anything else is uncertain or failed — never "succeeded" without
@@ -1440,7 +1455,8 @@ async def _connector_execute(
             "outcome": _provider_outcome or _status,
             "page_id": page_id,
             "account_id": account_id,
-            "mode": "live",
+            "mode": _declared_mode or "live",
+            "simulated": _simulated,
         }
 
     # ── Ledger-managed path (default) ───────────────────────────────────

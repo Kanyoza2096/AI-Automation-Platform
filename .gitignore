@@ -3,3 +3,6 @@
 .env.staging
 deployment/staging/.env.staging
 data/staging/
+
+# Local-only stack secrets (never commit; use .env.local.example)
+deploy/local/.env.local
