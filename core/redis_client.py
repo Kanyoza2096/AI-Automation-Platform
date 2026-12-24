@@ -352,8 +352,10 @@ class UpstashRedisClient:
         a local fallback would create a false claim of cross-process ownership.
         """
         if not self.is_available:
+            logger.warning("Redis distributed SET refused reason_code=redis_unavailable")
             raise RedisConnectionError("Redis unavailable; distributed SET refused")
         if not self._check_budget():
+            logger.warning("Redis distributed SET refused reason_code=request_budget_exhausted")
             raise RedisConnectionError("Redis request budget exhausted; distributed SET refused")
 
         try:
@@ -369,15 +371,45 @@ class UpstashRedisClient:
                 if ex is not None:
                     args += ["EX", ex]
                 result = self._cmd(*args)
-                return result.get("result") == "OK"
+                accepted = result.get("result") == "OK"
+                if not accepted:
+                    logger.warning(
+                        "Redis distributed SET not accepted response_error_present=%s result_type=%s",
+                        "error" in result,
+                        type(result.get("result")).__name__,
+                    )
+                return accepted
 
             raise RedisConnectionError("Redis transport is not configured")
-        except RedisConnectionError:
+        except RedisConnectionError as exc:
             self._available = False
+            match = re.search(r"\\bHTTP\\s+(\\d{3})\\b", str(exc), flags=re.IGNORECASE)
+            message = str(exc).lower()
+            if match:
+                reason_code = f"http_{match.group(1)}"
+            elif "request budget exhausted" in message:
+                reason_code = "request_budget_exhausted"
+            elif "unavailable" in message:
+                reason_code = "redis_unavailable"
+            elif "invalid upstash" in message:
+                reason_code = "invalid_endpoint"
+            elif "connection failed" in message:
+                reason_code = "connection_failed"
+            else:
+                reason_code = "redis_operation_failed"
+            logger.warning(
+                "Redis distributed SET failed reason_code=%s error_type=%s",
+                reason_code,
+                type(exc).__name__,
+            )
             raise
         except Exception as exc:
             self._available = False
-            raise RedisConnectionError(f"Distributed SET failed: {exc}") from exc
+            logger.warning(
+                "Redis distributed SET failed reason_code=unexpected error_type=%s",
+                type(exc).__name__,
+            )
+            raise RedisConnectionError("Distributed SET failed") from exc
 
     def set(self, key: str, value: str, ex: Optional[int] = None, *, nx: bool = False) -> bool:
         if not self.is_available or not self._check_budget():
