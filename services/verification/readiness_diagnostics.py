@@ -46,6 +46,7 @@ REASON_CODES = frozenset({
 })
 
 _SQLSTATE_PATTERN = re.compile(r"^[0-9A-Z]{5}$")
+_ERROR_CLASS_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _AUTHENTICATION_CLASS = "28"
 _CONNECTION_CLASS = "08"
 _SCHEMA_CODES = frozenset({"42P01", "42703", "3D000"})
@@ -86,9 +87,20 @@ class ProbeFailure:
     exception_type: str
     sqlstate_class: str | None = None
     sqlstate_code: str | None = None
+    http_status: int | None = None
 
     def public_dict(self) -> dict[str, str]:
-        public = {"reason_code": self.reason_code}
+        safe_error_class = (
+            self.exception_type
+            if _ERROR_CLASS_PATTERN.fullmatch(self.exception_type)
+            else "Exception"
+        )
+        public = {
+            "reason_code": self.reason_code,
+            "error_class": safe_error_class,
+        }
+        if self.http_status is not None:
+            public["http_status"] = str(self.http_status)
         if self.sqlstate_class:
             public["sqlstate_class"] = self.sqlstate_class
         if self.sqlstate_code:
@@ -108,6 +120,23 @@ def _sqlstate(exc: BaseException) -> str | None:
                 candidate = value.strip().upper()
                 if _SQLSTATE_PATTERN.match(candidate):
                     return candidate
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _http_status(exc: BaseException) -> int | None:
+    """Return only a validated HTTP status attribute from an exception chain."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        for attribute in ("status_code", "http_status"):
+            try:
+                value = getattr(current, attribute, None)
+            except Exception:
+                value = None
+            if type(value) is int and 100 <= value <= 599:
+                return value
         current = current.__cause__ or current.__context__
     return None
 
@@ -136,6 +165,7 @@ def classify_probe_failure(exc: BaseException) -> ProbeFailure:
     exception_type = type(exc).__name__
     code = _sqlstate(exc)
     sqlstate_class = code[:2] if code else None
+    http_status = _http_status(exc)
 
     if isinstance(exc, WorkspaceDatabaseBoundaryError):
         # Raised only by the least-privilege role assertion on the readiness path.
@@ -156,6 +186,7 @@ def classify_probe_failure(exc: BaseException) -> ProbeFailure:
         exception_type=exception_type,
         sqlstate_class=sqlstate_class,
         sqlstate_code=code,
+        http_status=http_status,
     )
 
 
@@ -169,12 +200,13 @@ def log_probe_failure(probe: str, failure: ProbeFailure) -> None:
     """
     logger.warning(
         "verification_readiness_check_unavailable probe=%s reason_code=%s "
-        "sqlstate_class=%s sqlstate_code=%s exception_type=%s",
+        "sqlstate_class=%s sqlstate_code=%s exception_type=%s http_status=%s",
         probe,
         failure.reason_code,
         failure.sqlstate_class or "-",
         failure.sqlstate_code or "-",
         failure.exception_type,
+        failure.http_status or "-",
         extra={
             "event": "verification_readiness_check_unavailable",
             "check": probe,
@@ -182,6 +214,7 @@ def log_probe_failure(probe: str, failure: ProbeFailure) -> None:
             "sqlstate_class": failure.sqlstate_class,
             "sqlstate_code": failure.sqlstate_code,
             "error_class": failure.exception_type,
+            "http_status": failure.http_status,
         },
     )
 
