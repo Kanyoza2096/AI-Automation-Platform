@@ -1229,9 +1229,11 @@ def test_nvidia_nim_adapter_uses_shared_endpoint_and_model_selection():
             assert payload["max_tokens"] == 321
             assert payload["temperature"] == 0.15
             assert payload["response_format"] == {"type": "json_object"}
+            assert payload["reasoning_effort"] == "low"
         else:
             assert "max_tokens" not in payload
             assert "response_format" not in payload
+            assert "reasoning_effort" not in payload
         return httpx.Response(200, json={
             "choices": [{
                 "message": {"content": '{"ok":true}'},
