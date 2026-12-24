@@ -227,7 +227,11 @@ def _publish_handoff_receipt(
             "reason": (
                 "mission_finalization_blocked_uncertain_worker_wave"
                 if stop_reason == "uncertain_worker_wave_requires_reconciliation"
-                else "mission_finalization_not_confirmed"
+                else (
+                    "mission_finalization_blocked_active_agents"
+                    if stop_reason == "active_agents_pending_completion"
+                    else "mission_finalization_not_confirmed"
+                )
             ),
             "blocked_reason": stop_reason,
         }
@@ -501,6 +505,7 @@ class DirectorWorkloadClient:
                         "Canonical publish outbox did not confirm a durable queue receipt": "publish_outbox_receipt_missing",
                         "Workload token lacks the required Director scope": "workload_token_scope_missing",
                         "Workload token has been revoked or narrowed by current registry policy": "workload_grant_narrowed",
+                        "advisory_mission_has_active_agents": "advisory_mission_has_active_agents",
                         "DPoP proof is required": "dpop_proof_required",
                         "Workload authorization failed closed": "workload_authorization_failed_closed",
                         "Workload token lacks a supported resource scope": "workload_resource_scope_missing",
@@ -1247,10 +1252,19 @@ class DirectorWorkloadClient:
         if not reconciliation["required"]:
             # Close only after all bounded Director follow-up assessments.
             # This records an advisory partial outcome; it never approves tasks.
-            finalization = self._authorized_post(
-                self._endpoint(f"/missions/{mission}/orchestration/advisory/finalize"),
-                {},
-            )
+            try:
+                finalization = self._authorized_post(
+                    self._endpoint(f"/missions/{mission}/orchestration/advisory/finalize"),
+                    {},
+                )
+            except DirectorWorkloadDispatchError as exc:
+                if _safe_reason(exc) != "advisory_mission_has_active_agents":
+                    raise
+                # Finalization is intentionally refused while any worker is
+                # spawned/running. Keep the mission advisory-only and let a
+                # later reconciliation pass observe terminal agent state.
+                stop_reason = "active_agents_pending_completion"
+                finalization = None
             # A publish handoff requires an explicitly confirmed advisory
             # finalization receipt. Anything else stays blocked.
             finalization_confirmed = (
@@ -1278,6 +1292,8 @@ class DirectorWorkloadClient:
 
         if stop_reason == "uncertain_worker_wave_requires_reconciliation":
             dispatch_status = "reconciliation_required"
+        elif stop_reason == "active_agents_pending_completion":
+            dispatch_status = "blocked_active_agents"
         elif waves:
             dispatch_status = "dispatched"
         else:
