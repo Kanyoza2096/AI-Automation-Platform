@@ -21,7 +21,7 @@ class AIModelRoute:
     model: str
 
 
-_NVIDIA_NEMOTRON = AIModelRoute("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b")
+_NVIDIA_NEMOTRON = AIModelRoute("nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 _NVIDIA_LAGUNA = AIModelRoute("nvidia_nim", "poolside/laguna-xs-2.1")
 _CLOUDFLARE_FAST = AIModelRoute("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast")
 _CLOUDFLARE_CONTENT = AIModelRoute("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
