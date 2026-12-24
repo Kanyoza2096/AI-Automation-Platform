@@ -8,8 +8,11 @@ from api.v1_stores import *
 
 router = APIRouter()
 
-# Keep this diagnostic inside the KCPG gateway's 30-second upstream budget.
-AI_PROVIDER_VERIFICATION_CHECK_TIMEOUT_SECONDS = 22.0
+# The diagnostic gets a dedicated 60-second KCPG request budget. Keep each
+# provider call below that ceiling so HTTPX can stop slow requests before the
+# route deadline; ordinary AI traffic retains its normal provider timeout.
+AI_PROVIDER_VERIFICATION_CHECK_TIMEOUT_SECONDS = 52.0
+AI_PROVIDER_VERIFICATION_ROUTINE_PROVIDER_TIMEOUT_SECONDS = 48.0
 
 # ═══════════════════════════════════════════════════════════════════════════
 # AI CONFIG & PERSONA
@@ -441,6 +444,7 @@ async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin
                 required_keys=["category", "confidence", "reason"],
                 caller="email_triage",
                 correlation_id=f"kdo-ai-verify-{run_id}-routine",
+                provider_timeout=AI_PROVIDER_VERIFICATION_ROUTINE_PROVIDER_TIMEOUT_SECONDS,
             )
         except Exception as exc:
             return exc
@@ -468,11 +472,11 @@ async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin
         except Exception as exc:
             return exc
 
-    # These are independent synthetic checks. Run them concurrently and put a
-    # hard deadline on each check. The KCPG gateway has a 30-second upstream
-    # timeout; without this bound a slow provider can keep this request open
-    # after the gateway has already returned 502. A timeout is reported as a
-    # per-check failure, while the other check's result is preserved.
+    # These are independent synthetic checks. Run them concurrently with a
+    # route deadline below the diagnostic's dedicated 60-second KCPG budget.
+    # The routine check also supplies an HTTP-client timeout, so slow synchronous
+    # provider work is bounded at the transport instead of merely cancelling
+    # its asyncio wrapper. Other AI calls retain their configured timeout.
     async def run_bounded_check(check):
         try:
             return await asyncio.wait_for(

@@ -824,6 +824,7 @@ class LLMGateway:
         response_schema: Optional[Dict[str, Any]] = None,
         required_keys: Optional[List[str]] = None,
         correlation_id: Optional[str] = None,
+        provider_timeout: Optional[float] = None,
     ) -> IntelligenceResult:
         start = time.monotonic()
         correlation_id = _bounded_correlation_id(correlation_id)
@@ -906,6 +907,10 @@ class LLMGateway:
 
             if provider_name == "nvidia_nim":
                 kwargs = self._nvidia_nim_kwargs(selected_model)
+                if provider_timeout is not None:
+                    # Per-call cap for bounded diagnostics; ordinary calls keep
+                    # the configured process-wide NVIDIA timeout.
+                    kwargs["timeout"] = max(5.0, min(float(provider_timeout), 180.0))
                 if (
                     not kwargs["api_key"]
                     or os.getenv("KDO_AI_NVIDIA_NIM_ENABLED", "1").lower()
@@ -1395,6 +1400,7 @@ class LLMGateway:
         response_schema: Optional[Dict[str, Any]] = None,
         required_keys: Optional[List[str]] = None,
         correlation_id: Optional[str] = None,
+        provider_timeout: Optional[float] = None,
     ) -> IntelligenceResult:
         """
         Synchronous completion. Never raises for provider failure.
@@ -1482,6 +1488,7 @@ class LLMGateway:
                 response_schema=response_schema,
                 required_keys=required_keys,
                 correlation_id=correlation_id,
+                provider_timeout=provider_timeout,
             )
         else:
             result = self._call_orchestrator(
@@ -1523,6 +1530,7 @@ class LLMGateway:
         caller: str = "unknown",
         response_schema: Optional[Dict[str, Any]] = None,
         correlation_id: Optional[str] = None,
+        provider_timeout: Optional[float] = None,
     ) -> IntelligenceResult:
         """
         Request structured JSON. Critical engines should use this, not free prose.
@@ -1561,6 +1569,7 @@ class LLMGateway:
             response_schema=response_schema,
             required_keys=required_keys,
             correlation_id=correlation_id,
+            provider_timeout=provider_timeout,
         )
         if not result.ok:
             return result
