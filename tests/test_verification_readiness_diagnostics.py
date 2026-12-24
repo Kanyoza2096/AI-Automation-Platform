@@ -101,6 +101,7 @@ def test_classification_exposes_validated_sqlstate_class_and_code():
 
     assert failure.public_dict() == {
         "reason_code": AUTHENTICATION_FAILED,
+        "error_class": "DriverError",
         "sqlstate_class": "28",
         "sqlstate_code": "28P01",
     }
@@ -166,6 +167,7 @@ def test_probe_reports_reason_code_and_keeps_checks_shape():
     assert result["check_reasons"] == {
         "database": {
             "reason_code": AUTHENTICATION_FAILED,
+            "error_class": "DriverError",
             "sqlstate_class": "28",
             "sqlstate_code": "28P01",
         }
@@ -224,7 +226,10 @@ def test_probe_logs_unexpected_failures_without_exception_text(caplog):
     with caplog.at_level(logging.WARNING, logger=diagnostics.__name__):
         result = _run(probe.check())
 
-    assert result["check_reasons"]["database"] == {"reason_code": UNEXPECTED}
+    assert result["check_reasons"]["database"] == {
+        "reason_code": UNEXPECTED,
+        "error_class": "RuntimeError",
+    }
     _assert_no_secret_leak(caplog.text)
     _assert_no_secret_leak(json.dumps(result))
 
@@ -236,7 +241,10 @@ def test_probe_supports_async_probes_and_classifies_their_failures():
     probe = InProcessVerificationReadinessProbe({"database": database})
     result = _run(probe.check())
 
-    assert result["check_reasons"]["database"] == {"reason_code": TIMEOUT}
+    assert result["check_reasons"]["database"] == {
+        "reason_code": TIMEOUT,
+        "error_class": "TimeoutError",
+    }
     _assert_no_secret_leak(json.dumps(result))
 
 
@@ -261,3 +269,20 @@ def test_probe_cache_returns_isolated_copies():
     assert len(calls) == 1
     assert second["checks"] == {"database": "unavailable"}
     assert second["check_reasons"]["database"]["reason_code"] == PERMISSION_DENIED
+
+
+class DPoPHTTPError(RuntimeError):
+    def __init__(self, status_code=400):
+        self.status_code = status_code
+        super().__init__(SECRET_DSN)
+
+
+def test_http_status_and_error_class_are_exposed_without_exception_text():
+    failure = classify_probe_failure(DPoPHTTPError(400))
+
+    assert failure.public_dict() == {
+        "reason_code": UNEXPECTED,
+        "error_class": "DPoPHTTPError",
+        "http_status": "400",
+    }
+    _assert_no_secret_leak(json.dumps(failure.public_dict()))
