@@ -294,6 +294,24 @@ class AdapterRegistry:
             # that is conservative and cannot create excess concurrency.
             logger.warning("director_engine_capacity_release_failed", exc_info=True)
 
+    async def release_capacity_safely(self, lease: Mapping[str, Any] | None) -> None:
+        """Release a lease so a task cancellation cannot drop the release.
+
+        A plain ``await release_capacity(...)`` inside a ``finally`` can itself
+        be interrupted by a second cancellation, leaking the durable slot until
+        its TTL. Shield the release and wait for it before propagating the
+        cancellation. A missing/empty lease is a no-op so a lease that was never
+        acquired is never released.
+        """
+        if not lease:
+            return
+        release_task = asyncio.ensure_future(self.release_capacity(lease))
+        try:
+            await asyncio.shield(release_task)
+        except asyncio.CancelledError:
+            await asyncio.wait([release_task])
+            raise
+
     def register(
         self,
         adapter: NativeEngineAdapter,
@@ -404,7 +422,7 @@ class AdapterRegistry:
                         timeout=float(adapter.timeout_seconds),
                     )
                 finally:
-                    await self.release_capacity(lease)
+                    await self.release_capacity_safely(lease)
         except Exception:
             return unknown
         if not isinstance(result, EngineAttemptReconciliation):
@@ -439,26 +457,30 @@ class AdapterRegistry:
         *,
         capacity_lease: Mapping[str, Any] | None = None,
     ) -> EngineContribution:
-        adapter = self.get(engine_id)
-        if context.capability not in adapter.capabilities:
-            raise ValueError(f"capability_not_registered:{engine_id}:{context.capability}")
-
-        if self._execution_guard is not None:
-            # Final execution boundary: no adapter invocation may bypass the
-            # mission admission/ownership authority, including future callers.
-            await self._execution_guard(context)
-        if self._workspace_authorization is not None:
-            # Workspace policy is authoritative at the final invocation
-            # boundary, including callers that do not use Mission Runtime.
-            await self._workspace_authorization(engine_id, context)
-
-        timeout = min(
-            float(adapter.timeout_seconds),
-            float(context.timeout_seconds) if context.timeout_seconds is not None else float(adapter.timeout_seconds),
-        )
-        semaphore = self._semaphores[engine_id]
+        # A lease passed in by the caller transfers ownership to this method: it
+        # is released here on every exit path, including an authority-guard
+        # failure before the adapter runs and cancellation while waiting for the
+        # process-local semaphore. The caller must not release it as well.
         lease = capacity_lease
         try:
+            adapter = self.get(engine_id)
+            if context.capability not in adapter.capabilities:
+                raise ValueError(f"capability_not_registered:{engine_id}:{context.capability}")
+
+            if self._execution_guard is not None:
+                # Final execution boundary: no adapter invocation may bypass the
+                # mission admission/ownership authority, including future callers.
+                await self._execution_guard(context)
+            if self._workspace_authorization is not None:
+                # Workspace policy is authoritative at the final invocation
+                # boundary, including callers that do not use Mission Runtime.
+                await self._workspace_authorization(engine_id, context)
+
+            timeout = min(
+                float(adapter.timeout_seconds),
+                float(context.timeout_seconds) if context.timeout_seconds is not None else float(adapter.timeout_seconds),
+            )
+            semaphore = self._semaphores[engine_id]
             async with semaphore:
                 if lease is None:
                     lease = await self.reserve_capacity(engine_id, context)
@@ -467,9 +489,9 @@ class AdapterRegistry:
                 except asyncio.TimeoutError as exc:
                     raise AdapterInvocationTimeout(f"native_engine_timeout:{engine_id}:{context.task_id}") from exc
         finally:
-            # Also release a pre-reserved lease if this coroutine is cancelled
-            # while waiting for the process-local semaphore.
-            await self.release_capacity(lease)
+            # Release any lease this call holds (caller-supplied or reserved
+            # here) exactly once, even under cancellation.
+            await self.release_capacity_safely(lease)
 
         if not isinstance(result, EngineContribution):
             raise TypeError("native_adapter_must_return_engine_contribution")

@@ -68,6 +68,7 @@ from .models import (
     Task,
 )
 from .stores import AsyncSupabaseStore, InMemoryStore
+from .leadership import DirectorLeadership
 from .admission import AdmissionAuthority, AdmissionDenied
 from .execution_authority import (
     MissionAuthorityDenied,
@@ -562,8 +563,14 @@ class Director:
     WORKSPACE_COGNITION_BATCH_SIZE = 5
     WORKSPACE_COGNITION_CYCLE_WINDOW_SECONDS = 60
 
-    def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None, capability_discovery_roots=None):
+    def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None, capability_discovery_roots=None, redis_client=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
+        # Cross-process single-owner lease for the background loops. Disabled
+        # when no coordination backend is wired so a single instance keeps its
+        # existing behaviour; never a process-local fallback claim.
+        self._leadership: Optional[DirectorLeadership] = (
+            DirectorLeadership(redis_client) if redis_client is not None else None
+        )
         self.execution_router = GovernedExecutionRouter()
         self.admission_authority = AdmissionAuthority()
         self.execution_authority = MissionExecutionAuthority(
@@ -1359,7 +1366,31 @@ class Director:
         self._loop_task = asyncio.create_task(self._main_loop(), name="director-loop")
         self._event_task = asyncio.create_task(self._event_drain_loop(), name="director-events")
         asyncio.create_task(self._startup())
-        log.info("👔 Director v%s ONLINE", self.VERSION)
+        if self._leadership is not None:
+            log.info(
+                "👔 Director v%s ONLINE (leadership lease enabled, name=%s)",
+                self.VERSION,
+                self._leadership.name,
+            )
+        else:
+            log.info(
+                "👔 Director v%s ONLINE (no coordination backend — single-owner mode)",
+                self.VERSION,
+            )
+
+    def _director_may_process(self) -> bool:
+        """True when this instance may run background-loop work right now."""
+        leadership = self._leadership
+        if leadership is None:
+            return True
+        return bool(leadership.ensure_leadership())
+
+    def _director_is_current_leader(self) -> bool:
+        """Current ownership without attempting to acquire it."""
+        leadership = self._leadership
+        if leadership is None:
+            return True
+        return bool(leadership.is_leader)
 
     async def stop(self) -> None:
         if not self.running:
@@ -1394,6 +1425,10 @@ class Director:
                 "Director shutdown cancelled %d event publication task(s) after drain timeout",
                 timed_out_publications,
             )
+        # Release the cross-process lease only after the loops have stopped, so
+        # another replica can take over cleanly.
+        if self._leadership is not None:
+            self._leadership.release()
         log.info("👔 Director OFFLINE")
 
     async def check_health_async(self) -> Dict[str, Any]:
@@ -1410,11 +1445,19 @@ class Director:
             "executing_tasks": len(self._executing),
             "topology_nodes": len(self.topology.nodes),
             "learning_signals": len(self.learning_loop.signals),
+            "leadership": (
+                self._leadership.describe()
+                if self._leadership is not None
+                else {"enabled": False, "is_leader": True, "mode": "disabled"}
+            ),
         }
 
     async def _main_loop(self) -> None:
         last_minute = None
         while self.running:
+            if not self._director_may_process():
+                await asyncio.sleep(self.interval)
+                continue
             # Discovery must not be permanently suppressed by the observation
             # circuit breaker: reconcile before the breaker can skip the loop.
             # This is read-only and bounded by monotonic time, not cycle count.
@@ -1473,9 +1516,11 @@ class Director:
 
     async def _event_drain_loop(self) -> None:
         while self.running:
-            self._drain_events()
+            if self._director_may_process():
+                self._drain_events()
             await asyncio.sleep(15)
-        self._drain_events()
+        if self._director_is_current_leader():
+            self._drain_events()
 
     def mark_mission_approval_reconciliation_pending(self, task_id: str) -> None:
         """Queue a durably approved task for journal repair without granting authority."""
