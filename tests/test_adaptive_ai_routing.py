@@ -44,7 +44,7 @@ def test_director_caller_selects_nemotron_without_a_second_model_call():
     )
     assert task == "director_synthesis"
     assert _models(task) == [
-        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
         ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
 
@@ -72,7 +72,7 @@ def test_unlabelled_large_generation_is_promoted_to_document_generation():
     )
     assert task == "document_generation"
     assert _models(task)[0] == (
-        "nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b",
+        "nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b",
     )
 
 
@@ -98,7 +98,7 @@ def test_complex_software_engineering_prefers_nemotron_but_keeps_laguna_fallback
     )
     assert task == "software_engineering_complex"
     assert _models(task) == [
-        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
         ("nvidia_nim", "poolside/laguna-xs-2.1"),
         ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
@@ -184,8 +184,8 @@ def test_gateway_preserves_explicit_strategic_analysis_capability(monkeypatch):
     )
 
     assert result.ok is True
-    assert result.model == "nvidia/nemotron-3-ultra-550b-a55b"
-    assert selected == ["nvidia/nemotron-3-ultra-550b-a55b"]
+    assert result.model == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    assert selected == ["nvidia/nemotron-3.5-super-vl-120b-a12b"]
 
 
 def test_operator_provider_verification_runs_real_gateway_paths_and_reports_provenance(monkeypatch):
@@ -232,9 +232,9 @@ def test_operator_provider_verification_runs_real_gateway_paths_and_reports_prov
             calls.append(("director", kwargs["caller"], kwargs["workspace_id"], kwargs["max_tokens"]))
             return result(
                 "nvidia_nim",
-                "nvidia/nemotron-3-ultra-550b-a55b",
+                "nvidia/nemotron-3.5-super-vl-120b-a12b",
                 kwargs["correlation_id"],
-                ["nvidia_nim:nvidia/nemotron-3-ultra-550b-a55b"],
+                ["nvidia_nim:nvidia/nemotron-3.5-super-vl-120b-a12b"],
             )
 
     monkeypatch.setattr("ai.gateway.get_llm_gateway", lambda: FakeGateway())
@@ -252,7 +252,7 @@ def test_operator_provider_verification_runs_real_gateway_paths_and_reports_prov
     assert payload["checks"]["routine_email_classification"]["status"] == "primary_verified"
     assert payload["checks"]["director_synthesis"]["status"] == "primary_verified"
     assert payload["checks"]["routine_email_classification"]["actual"]["model"] == "poolside/laguna-xs-2.1"
-    assert payload["checks"]["director_synthesis"]["actual"]["model"] == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert payload["checks"]["director_synthesis"]["actual"]["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
     assert payload["checks"]["routine_email_classification"]["usage"]["total_tokens"] == 144
     assert calls == [
         ("routine", "email_triage", "ws-verification-test", 180),
@@ -288,11 +288,11 @@ def test_operator_provider_verification_marks_cloudflare_as_fallback(monkeypatch
             return SimpleNamespace(
                 ok=True,
                 provider="nvidia_nim",
-                model="nvidia/nemotron-3-ultra-550b-a55b",
+                model="nvidia/nemotron-3.5-super-vl-120b-a12b",
                 latency_ms=900.0,
                 finish_reason="stop",
                 request_id=kwargs["correlation_id"],
-                attempted=["nvidia_nim:nvidia/nemotron-3-ultra-550b-a55b"],
+                attempted=["nvidia_nim:nvidia/nemotron-3.5-super-vl-120b-a12b"],
                 ai_receipt=None,
                 data={"verified": True},
                 reason="",
