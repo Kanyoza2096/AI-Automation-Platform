@@ -12,6 +12,12 @@ on:
       - "tests/test_verification_supervisor_health.py"
       - "tests/test_verification_readiness_diagnostics.py"
       - ".github/workflows/verifier-readiness-tests.yml"
+  push:
+    paths:
+      - "services/verification/readiness_diagnostics.py"
+      - "services/verification/runtime.py"
+      - "tests/test_verification_readiness_diagnostics.py"
+      - ".github/workflows/verifier-readiness-tests.yml"
   workflow_dispatch:
 
 permissions:
