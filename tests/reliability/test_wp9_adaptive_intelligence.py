@@ -153,20 +153,25 @@ async def test_completed_assignment_is_not_repeated_in_followup_wave():
     plan = build_strategic_plan()
     gateway = make_gateway(assignments=[_assignment("review")])
 
-    with pytest.raises(SwarmAssessmentError, match="assignment_already_covered"):
-        await run_adaptive_swarm(
-            gateway=gateway,
-            plan=plan,
-            limits=_default_limits(),
-            existing_agents={
-                "agent-previous": {
-                    "task_id": "review",
-                    "engine_id": WP9_ENGINE,
-                    "capability": WP9_CAPABILITY,
-                    "status": "completed",
-                }
-            },
-        )
+    result = await run_adaptive_swarm(
+        gateway=gateway,
+        plan=plan,
+        limits=_default_limits(),
+        existing_agents={
+            "agent-previous": {
+                "task_id": "review",
+                "engine_id": WP9_ENGINE,
+                "capability": WP9_CAPABILITY,
+                "status": "completed",
+            }
+        },
+    )
+
+    assert result.assessment.spawn_recommended is False
+    assert result.assessment.candidates == ()
+    assert result.plan is None
+    assert result.wave is None
+    assert result.stopped_reason == "no_evidence_gap"
 
 
 @pytest.mark.asyncio
