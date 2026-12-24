@@ -16,9 +16,10 @@ from services.ai_provider import AIReceipt, AIUsage, request_fingerprint
 
 
 NVIDIA_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
-NEMOTRON_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+NEMOTRON_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+NEMOTRON_ULTRA_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 LAGUNA_MODEL = "poolside/laguna-xs-2.1"
-SUPPORTED_MODELS = frozenset({NEMOTRON_MODEL, LAGUNA_MODEL})
+SUPPORTED_MODELS = frozenset({NEMOTRON_MODEL, NEMOTRON_ULTRA_MODEL, LAGUNA_MODEL})
 
 
 def _normalize_finish_reason(value: Any) -> Optional[str]:
@@ -225,6 +226,7 @@ __all__ = [
     "NvidiaNIMAdapter",
     "NVIDIA_NIM_BASE_URL",
     "NEMOTRON_MODEL",
+    "NEMOTRON_ULTRA_MODEL",
     "LAGUNA_MODEL",
     "SUPPORTED_MODELS",
 ]
