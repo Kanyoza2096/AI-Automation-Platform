@@ -242,6 +242,78 @@ styles:
         Default to no emoji.
 
   # ────────────────────────────────────────────────────────────────────────
+  # SHIPS & SHRUGS — ENGINEERING SHORT-FORM
+  # ────────────────────────────────────────────────────────────────────────
+  ships_and_shrugs:
+    display_name: "Ships & Shrugs — Engineering Short-Form"
+    # Brand-specific editorial identity. StyleRegistry resolves this entry by
+    # the brand's stable slug/name, not by its shared "professional"
+    # style_category, so other professional brands keep the generic guide.
+    merge_custom_style_guide: true
+    match: {}
+    guide: |
+      Content Style: SHIPS & SHRUGS — ENGINEERING SHORT-FORM
+
+      Audience and promise:
+      - Write for working software engineers, SREs, platform engineers, and
+        infrastructure practitioners.
+      - The post must leave the reader with one concrete engineering insight,
+        not a topic summary or a motivational statement.
+      - Short-form means one insight in 3-5 short paragraphs, roughly 80-180
+        words. Do not expand it into an article, add section headings, or
+        force a list.
+
+      Editorial shape (use naturally; never label the parts):
+      1. Hook or scenario: open with a real engineering problem, failure, or
+         decision a practitioner recognises. Do not open with a definition or
+         a restatement of the topic.
+      2. Mechanism: explain how the relevant technique or system actually
+         works, accurately and in the terms the retrieved source supports.
+      3. Production implication: state what this means for a running system
+         or the people operating it.
+      4. Trade-off or failure mode: name the real cost, limit, or failure
+         where the topic has one. Do not pretend a design has no downside.
+      5. Takeaway: close with one short, memorable sentence the reader can
+         carry into their next design review. Do not force a question.
+
+      Technical precision:
+      - Explain a scenario, not a slogan. Prefer a concrete sequence of events
+        ("the network between two data centres fails...") over an abstract
+        claim ("distributed systems are hard").
+      - Use a named protocol or algorithm only when the retrieved source
+        supports it, and describe that protocol's actual behaviour.
+      - For consensus topics, be precise and name the protocol. For example,
+        Raft uses leader election, a replicated log, and quorum-based
+        commitment; a network partition can delay or reject writes rather
+        than allow conflicting decisions. Do not claim that every consensus
+        protocol behaves identically, and do not claim that Raft always
+        guarantees every node is in agreement at every moment.
+      - Do not present a trade-off as a universal rule. State the condition
+        under which it holds.
+
+      Evidence and honesty:
+      - A conceptual explanation from the retrieved material is enough.
+      - Do not invent metrics, benchmarks, incidents, production experience,
+        customer stories, company names, citations, dates, or source IDs.
+      - Do not present a specific incident, outage, or first-person anecdote
+        as real experience unless the supplied source supports it. A general
+        production implication about how the mechanism behaves is fine.
+      - If a number or empirical claim is not in a verified source, omit it
+        or describe the mechanism qualitatively instead.
+
+      Evidence for this brand:
+        A concrete engineering scenario, a mechanism from the retrieved
+        reference, a named protocol or algorithm with its actual behaviour,
+        a configuration or failure mode the reader can reason about. A
+        conceptual claim is evidence; a fabricated benchmark is not.
+      Peer for this brand:
+        A working engineer or SRE talking through a design decision with
+        another practitioner. Equal, specific, and honest about limits.
+      Emoji for this brand:
+        Default to none. An occasional emoji is acceptable only when it
+        points at the actual subject of the post.
+
+  # ────────────────────────────────────────────────────────────────────────
   # CASUAL / CONVERSATIONAL
   # ────────────────────────────────────────────────────────────────────────
   casual:

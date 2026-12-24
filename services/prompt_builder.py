@@ -705,6 +705,21 @@ Emoji: only when a specific point calls for one. Not as decoration.
 """
 
 
+# Ships & Shrugs shares the generic "professional" style category with other
+# technical brands. Match it by stable identity so only this brand receives
+# the dedicated engineering short-form guide.
+SHIPS_AND_SHRUGS_SLUG = "ships-and-shrugs"
+SHIPS_AND_SHRUGS_NAME = "ships & shrugs"
+SHIPS_AND_SHRUGS_STYLE_KEY = "ships_and_shrugs"
+
+
+def is_ships_and_shrugs_brand(brand: Any) -> bool:
+    """Match Ships & Shrugs by stable identity, not its shared style category."""
+    slug = str(getattr(brand, "slug", "") or "").strip().casefold()
+    name = str(getattr(brand, "name", "") or "").strip().casefold()
+    return slug == SHIPS_AND_SHRUGS_SLUG and name == SHIPS_AND_SHRUGS_NAME
+
+
 class StyleRegistry:
     """Loads and serves content style guides from YAML."""
 
@@ -775,6 +790,13 @@ class StyleRegistry:
                 return "bible_teaching"
         except Exception as exc:
             logger.warning("New Nature style identity check failed: %s", exc)
+
+        # Ships & Shrugs persists the shared "professional" category. Its
+        # dedicated guide is a runtime editorial choice; the database row is
+        # not mutated, so topic selection and other professional brands keep
+        # their existing behaviour.
+        if is_ships_and_shrugs_brand(brand):
+            return SHIPS_AND_SHRUGS_STYLE_KEY
 
         explicit = getattr(brand, "style_category", None)
         if explicit and self.get(explicit):
@@ -1315,4 +1337,5 @@ __all__ = [
     "build_format_block",
     "POST_SCHEMA_REQUIRED_KEYS",
     "CONTENT_QUALITY_CONTRACT",
+    "is_ships_and_shrugs_brand",
 ]

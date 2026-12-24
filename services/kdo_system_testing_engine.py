@@ -2271,23 +2271,27 @@ class KdoSystemTestingEngine:
         recovered = self.queue.recover_expired(
             tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
         )
-        evidence = self.evidence.append(
-            tenant_id=principal.tenant_id,
-            workspace_id=principal.workspace_id,
-            run_id="queue-recovery",
-            event_type="queue_recovered",
-            payload={
-                "recovered": [
-                    {"run_id": item["run_id"], "status": item["status"], "attempts": item["attempts"]}
-                    for item in recovered
-                ],
-                "count": len(recovered),
-            },
-        )
+        evidence_id = None
+        if recovered:
+            evidence = self.evidence.append(
+                tenant_id=principal.tenant_id,
+                workspace_id=principal.workspace_id,
+                run_id="queue-recovery",
+                event_type="queue_recovered",
+                payload={
+                    "recovered": [
+                        {"run_id": item["run_id"], "status": item["status"], "attempts": item["attempts"]}
+                        for item in recovered
+                    ],
+                    "count": len(recovered),
+                },
+            )
+            evidence_id = evidence["evidence_id"]
         return {
             "recovered": recovered,
             "count": len(recovered),
-            "evidence_id": evidence["evidence_id"],
+            "evidence_id": evidence_id,
+            "evidence_recorded": evidence_id is not None,
             "read_only": False,
         }
 

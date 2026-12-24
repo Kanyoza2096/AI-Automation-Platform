@@ -22,7 +22,7 @@ import logging
 import math
 import os
 import re
-from typing import Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 # FastAPI's dependency injection recognizes starlette.requests.Request.
 # Importing it at module scope (not inside create_app) ensures every
@@ -88,6 +88,7 @@ from .orchestration.publication_receipts import (
     summarize_publication_receipts,
 )
 from .orchestration.recovery_summary import summarize_recovery
+from .orchestration.source_job_delegation import evaluate_source_job_delegation
 from .orchestration.swarm_summary import summarize_swarm
 from .observation_bridge import read_meta_health_evidence, reconcile_supervisor_evidence
 log = logging.getLogger("kanyoza.director")
@@ -216,6 +217,11 @@ class MissionSwarmAssessBody(BaseModel):
     # assignment against canonical task scope and the live workspace registry.
     candidate_assignments: list[MissionSwarmPersistedCandidateBody] = Field(default_factory=list, max_length=24)
     complexity_score: Optional[float] = Field(default=None, ge=0, le=1)
+    # Ask the Director to compose the advisory roster from the live mission and
+    # authorised capability catalogue instead of replaying a persisted roster.
+    # Gated by KDO_DIRECTOR_WORKFORCE_ADAPTIVE_DISPATCH_ENABLED and constrained
+    # to canonical per-task allowed_specialists.
+    adaptive_roster: bool = False
 
 
 class MissionWorkforceRequirementBody(BaseModel):
@@ -280,6 +286,12 @@ class MissionWorkerWaveBody(BaseModel):
     timeout_seconds: float = Field(default=120.0, gt=0, le=120)
 
 
+class MissionColonyResolutionBody(BaseModel):
+    """Operator resolution of one open colony blocker."""
+
+    reason: str = Field(..., min_length=8, max_length=1000)
+
+
 class MissionWorkerWaveReconciliationBody(BaseModel):
     reason: str = Field(..., min_length=1, max_length=1000)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
@@ -288,6 +300,13 @@ class MissionWorkerWaveReconciliationBody(BaseModel):
 
 class MissionWorkerWaveBatchReconciliationBody(MissionWorkerWaveReconciliationBody):
     max_waves: int = Field(5, ge=1, le=25)
+
+
+class MissionPublicationReconciliationBody(BaseModel):
+    # Both fields are optional. The mission's own recorded receipts are the
+    # scope; ``outbox_id`` only narrows to one already-linked outbox.
+    outbox_id: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    correlation_id: Optional[str] = Field(default=None, min_length=8, max_length=128)
 
 
 class MissionTaskRecoveryReviewBody(BaseModel):
@@ -647,7 +666,10 @@ def _publication_projection(
                 try:
                     item = publish_outbox.get(outbox_id, workspace_id)
                 except Exception:
-                    item = None
+                    # A failed read is not evidence that the outbox row is
+                    # absent. Preserve this uncertainty in the projection.
+                    outbox_states[outbox_id] = {"lookup_error": True}
+                    continue
                 if item is not None:
                     outbox_states[outbox_id] = {
                         "status": getattr(item, "status", None),
@@ -656,12 +678,147 @@ def _publication_projection(
                         ),
                     }
         except Exception:
-            outbox_states = {}
+            # Import/adapter failure makes every lookup unavailable, not missing.
+            outbox_states = {
+                str(receipt.get("outbox_id")): {"lookup_error": True}
+                for receipt in receipts
+                if isinstance(receipt, Mapping) and receipt.get("outbox_id")
+            }
     return summarize_publication_receipts(
         receipts,
         outbox_states=outbox_states,
         task_statuses=task_statuses,
     )
+
+
+async def _require_worker_wave_dispatch_context(
+    runtime: Any,
+    *,
+    mission_id: str,
+    workspace_id: str,
+    agent_ids: list[str],
+    wave_budget_seconds: float | None,
+    brief: str,
+) -> Any:
+    """Fail closed unless Phase 4 mission context permits this wave.
+
+    ``runtime.mission_context`` is the Phase 4 join between role planning,
+    route-aware deadlines and precedent retrieval. It must run after the
+    task-derived objectives/inputs are assembled and before any durable colony
+    claim is acquired, so a refused or unavailable context leaves no state.
+
+    Any assembly failure, missing builder, or undecidable route is an explicit
+    unavailable state. A ``None`` context is never treated as "no guard": the
+    wave cannot be dispatched without a route decision.
+    """
+    from fastapi import HTTPException
+
+    build_context = getattr(runtime, "mission_context", None)
+    if not callable(build_context):
+        raise HTTPException(503, "worker_wave_context_unavailable:phase4_not_deployed")
+    try:
+        context = await build_context(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            agent_ids=agent_ids,
+            wave_budget_seconds=wave_budget_seconds,
+            brief=brief,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning(
+            "Director worker wave context assembly failed: %s", type(exc).__name__
+        )
+        raise HTTPException(
+            503, "worker_wave_context_unavailable:assembly_failed"
+        ) from exc
+    if context is None:
+        raise HTTPException(503, "worker_wave_context_unavailable:no_derivable_route")
+    if not bool(getattr(context, "dispatch_permitted", False)):
+        blockers = tuple(str(item) for item in (getattr(context, "dispatch_blockers", ()) or ()))
+        raise HTTPException(
+            409,
+            "worker_wave_context_blocked:" + ",".join(blockers),
+        )
+    return context
+
+def _publication_outbox_record(item: Any) -> Dict[str, Any]:
+    """Project a durable outbox item into the bounded reconciliation input."""
+    handoff = None
+    payload = getattr(item, "payload", None)
+    if isinstance(payload, Mapping):
+        raw = payload.get("director_handoff")
+        if isinstance(raw, Mapping):
+            handoff = {
+                "mission_id": raw.get("mission_id"),
+                "workspace_plan_id": raw.get("workspace_plan_id"),
+                "draft_task_id": raw.get("draft_task_id"),
+                "knowledge_task_id": raw.get("knowledge_task_id"),
+                "plan_fingerprint": raw.get("plan_fingerprint"),
+                "trigger_source": raw.get("trigger_source"),
+            }
+
+    def _iso(value: Any) -> Any:
+        if value is None:
+            return None
+        isoformat = getattr(value, "isoformat", None)
+        return isoformat() if callable(isoformat) else value
+
+    return {
+        "outbox_id": getattr(item, "id", None),
+        "workspace_id": getattr(item, "workspace_id", None),
+        "status": getattr(item, "status", None),
+        "platform": getattr(item, "platform", None),
+        "automation_job_id": getattr(item, "automation_job_id", None),
+        "correlation_id": getattr(item, "correlation_id", None),
+        "platform_post_reference_present": bool(getattr(item, "platform_post_id", None)),
+        "updated_at": _iso(getattr(item, "updated_at", None)),
+        "published_at": _iso(getattr(item, "published_at", None)),
+        "handoff": handoff,
+    }
+
+
+class PublicationOutboxLookupUnavailable(RuntimeError):
+    """The durable outbox could not be read, so absence is not established."""
+
+
+def _load_publication_outbox_records(
+    receipts: Any, *, workspace_id: str
+) -> Dict[str, Dict[str, Any]]:
+    """Read the durable outbox rows referenced by a mission's receipts.
+
+    Tenant-scoped: ``publish_outbox.get`` returns ``None`` for a row owned by a
+    different workspace, so a cross-workspace id can never be reconciled into
+    this mission. A confirmed ``None`` is a missing row; an import or read
+    exception raises ``PublicationOutboxLookupUnavailable`` so callers can
+    return an unavailable response without recording false missing evidence.
+    """
+    records: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(receipts, list) or not workspace_id:
+        return records
+    try:
+        from core.publish_outbox import publish_outbox
+    except Exception as exc:
+        raise PublicationOutboxLookupUnavailable("outbox_lookup_unavailable") from exc
+    seen = set()
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
+            continue
+        outbox_id = str(receipt.get("outbox_id") or "").strip()
+        if not outbox_id or outbox_id in seen:
+            continue
+        seen.add(outbox_id)
+        try:
+            item = publish_outbox.get(outbox_id, workspace_id)
+        except Exception as exc:
+            raise PublicationOutboxLookupUnavailable(
+                "outbox_lookup_unavailable"
+            ) from exc
+        if item is None:
+            continue
+        records[outbox_id] = _publication_outbox_record(item)
+    return records
 
 
 def create_app(director: Director, *, redis_client=None):
@@ -1031,6 +1188,9 @@ def create_app(director: Director, *, redis_client=None):
     def _worker_wave_reconciliation_enabled() -> bool:
         return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
 
+    def _colony_observability_enabled() -> bool:
+        return (os.getenv("KDO_DIRECTOR_COLONY_OBSERVABILITY_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
     def _safe_evidence_refs(value):
         if not isinstance(value, list):
             return []
@@ -1256,6 +1416,20 @@ def create_app(director: Director, *, redis_client=None):
                     "Director native verifier client disabled; trusted verifier identity/origin is not fully configured"
                 )
 
+            # OODA learning is enabled only when the canonical Director store
+            # is durable. Never silently fall back to process-local learning.
+            from .ooda_store import build_durable_ooda_learner
+
+            ooda_learner = build_durable_ooda_learner(
+                director_store=director.store,
+                verification_authority=verification_authority,
+                evidence_registry=evidence_registry,
+            )
+            if ooda_learner is None:
+                log.warning(
+                    "Director OODA learning unavailable: canonical durable Supabase store required"
+                )
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
@@ -1266,6 +1440,7 @@ def create_app(director: Director, *, redis_client=None):
                 verification_authority=verification_authority,
                 evidence_registry=evidence_registry,
                 native_verification_client=native_verification_client,
+                ooda_learner=ooda_learner,
             )
             app.state.director_verification_authority = verification_authority
             app.state.director_evidence_registry = evidence_registry
@@ -1742,15 +1917,21 @@ def create_app(director: Director, *, redis_client=None):
                 )
             except Exception as exc:
                 raise HTTPException(503, "Scheduled source-job receipt is temporarily unavailable") from exc
-            source_result = source_record.get("result") if isinstance(source_record, Mapping) else None
-            source_result = source_result if isinstance(source_result, Mapping) else {}
-            delegation = source_result.get("director_delegation")
-            if (not isinstance(source_record, Mapping) or source_record.get("status") != "DELEGATED"
-                or str(source_record.get("id") or "") != source_job["automation_job_id"]
-                or str(source_record.get("job_id") or "") != source_job["scheduler_job_id"]
-                or not isinstance(delegation, Mapping)
-                or delegation.get("request_id") != source_job["request_id"]):
-                raise HTTPException(409, "Scheduled source job is not durably delegated to this mission")
+            delegation_ok, delegation_reason = evaluate_source_job_delegation(
+                source_record, source_job
+            )
+            if not delegation_ok:
+                log.warning(
+                    "Director publish handoff rejected: mission=%s automation_job=%s reason=%s",
+                    mission_id,
+                    source_job.get("automation_job_id"),
+                    delegation_reason,
+                )
+                raise HTTPException(
+                    409,
+                    "Scheduled source job is not durably delegated to this mission",
+                    headers={"X-KDO-Rejection-Reason": delegation_reason},
+                )
             automation_job_id = source_job["automation_job_id"]
         elif trigger_source == "manual":
             required_manual_fields = {
@@ -2099,6 +2280,111 @@ def create_app(director: Director, *, redis_client=None):
             "provider_publication_confirmed": False,
         }
 
+    @app.post("/missions/{mission_id}/orchestration/publication/reconcile")
+    async def reconcile_mission_publication_receipts(
+        mission_id: str,
+        request: Request,
+        body: Optional[MissionPublicationReconciliationBody] = None,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Append terminal publication receipts observed from the durable outbox.
+
+        The durable outbox is authoritative for the publication outcome. This
+        route only records a terminal outbox status already linked to the
+        mission; it never publishes, executes a task, grants authority, or
+        marks verification. A missing or conflicting outbox row fails closed.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
+
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except Exception as exc:
+            log.warning(
+                "Director publication reconciliation mission read failed: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(503, "Mission review data is temporarily unavailable") from exc
+
+        state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+        try:
+            outbox_records = _load_publication_outbox_records(
+                state.get("publication_receipts"), workspace_id=workspace_id
+            )
+        except PublicationOutboxLookupUnavailable as exc:
+            log.warning(
+                "Director publication outbox lookup unavailable mission_id=%s",
+                mission_id,
+            )
+            raise HTTPException(
+                503, "Publication outbox is temporarily unavailable"
+            ) from exc
+        correlation_id = (
+            (body.correlation_id if body and body.correlation_id else None) or mission_id
+        )
+        requested_outbox_id = (body.outbox_id if body and body.outbox_id else None)
+        try:
+            result = await runtime.reconcile_publication_receipts(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                outbox_records=outbox_records,
+                correlation_id=correlation_id,
+                outbox_id=requested_outbox_id,
+            )
+        except (MissionRuntimeConflict, MissionRuntimeNotFound, MissionTransitionRejected, ValueError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning(
+                "Director publication reconciliation failed: %s", type(exc).__name__
+            )
+            raise HTTPException(503, "Publication reconciliation could not be confirmed") from exc
+
+        if result.get("has_blocked") or result.get("concurrency_conflict"):
+            log.warning(
+                "Director publication reconciliation blocked mission_id=%s "
+                "outcomes=%s",
+                mission_id,
+                [item.get("outcome") for item in (result.get("blocked") or [])][:10],
+            )
+
+        projection_state = dict(state)
+        projection_state["publication_receipts"] = result.get("publication_receipts") or []
+        projection = _publication_projection(
+            projection_state,
+            workspace_id=workspace_id,
+            task_statuses=state.get("task_status"),
+        )
+        return {
+            "accepted": not result.get("has_blocked") and not result.get("concurrency_conflict"),
+            "mission_id": mission_id,
+            "workspace_id": workspace_id,
+            "appended_count": len(result.get("appended_outbox_ids") or []),
+            "appended_outbox_ids": result.get("appended_outbox_ids") or [],
+            "outcomes": result.get("outcomes") or [],
+            "blocked": result.get("blocked") or [],
+            "concurrency_conflict": bool(result.get("concurrency_conflict")),
+            "mission_version": result.get("mission_version"),
+            "mission_status": result.get("status"),
+            "mission_phase": result.get("phase"),
+            "publication": projection,
+            "canonical_task_state_changed": False,
+            "mission_execution_authority_changed": False,
+            "provider_publication_confirmed": projection.get("classification") == "published",
+            "authority": "none",
+            "advisory_only": True,
+            "execution_authority_granted": False,
+            "publish_authority_changed": False,
+            "verification_status": "not_verified",
+        }
+
     @app.get("/platform/incidents")
     async def list_platform_incident_missions(
         request: Request,
@@ -2385,6 +2671,13 @@ def create_app(director: Director, *, redis_client=None):
                         "platform_post_id_present": isinstance(post_id, str) and bool(post_id.strip()),
                         "director_delegation": dict(delegation) if delegation else None,
                         "updated_at": source_record.get("updated_at"),
+                    }
+                    delegation_ok, delegation_reason = evaluate_source_job_delegation(
+                        source_record, source_job
+                    )
+                    source_job_state["delegation_check"] = {
+                        "ok": delegation_ok,
+                        "reason": delegation_reason,
                     }
                     if job_status == "DELEGATED":
                         if task_execution and task_execution.get("state") == "tasks_completed":
@@ -3323,6 +3616,138 @@ def create_app(director: Director, *, redis_client=None):
             log.warning("Director worker-wave detail read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Worker-wave detail is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/orchestration/colony")
+    async def get_mission_colony_state(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read the durable mission blackboard, signals and claim state. Read-only."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if not _colony_observability_enabled():
+            raise HTTPException(404, "Director colony observability is disabled")
+        runtime = _get_mission_runtime()
+        try:
+            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            board = await runtime.store.read_colony_board(
+                workspace_id=workspace_id, mission_id=mission_id, limit=200
+            )
+            expired = await runtime.store.assess_expired_colony_claims(
+                workspace_id=workspace_id, mission_id=mission_id, limit=100
+            )
+
+            def _bounded(item, fields):
+                return {
+                    key: (str(item.get(key))[:2000] if isinstance(item.get(key), str) else item.get(key))
+                    for key in fields
+                }
+
+            artifacts = [
+                _bounded(item, (
+                    "entry_id", "kind", "task_id", "author_role", "author_agent_id",
+                    "version", "content_ref", "content_summary", "content_digest",
+                    "supersedes", "provenance", "created_at",
+                ))
+                for item in board.get("artifacts") or []
+                if isinstance(item, Mapping)
+            ]
+            signals = [
+                _bounded(item, (
+                    "signal_id", "kind", "task_id", "author_role", "author_agent_id",
+                    "summary", "resolves_signal_id", "evidence_ref", "created_at",
+                ))
+                for item in board.get("signals") or []
+                if isinstance(item, Mapping)
+            ]
+            claims = [
+                _bounded(item, (
+                    "claim_id", "task_id", "work_key", "owner_id", "status",
+                    "lease_expires_at", "created_at",
+                ))
+                for item in board.get("claims") or []
+                if isinstance(item, Mapping)
+            ]
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "artifacts": artifacts,
+                "signals": signals,
+                "claims": claims,
+                "expired_claims": [
+                    _bounded(item, (
+                        "claim_id", "task_id", "work_key", "owner_id",
+                        "lease_expires_at", "recovery_classification",
+                        "automatic_retry_permitted",
+                    ))
+                    for item in expired
+                    if isinstance(item, Mapping)
+                ],
+                "read_only": True,
+                "automatic_retry_permitted": False,
+                "external_action_authority_granted": False,
+                "authority": "advisory_only",
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director colony state read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Colony state is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/colony/signals/{signal_id}/resolve")
+    async def resolve_mission_colony_blocker(
+        mission_id: str,
+        signal_id: str,
+        body: MissionColonyResolutionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record an operator resolution for one open colony blocker.
+
+        This clears a coordination signal only. It grants no capability, approves
+        no task, verifies no work and authorizes no publication.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_operator(request, workspace_id)
+        if not _colony_observability_enabled():
+            raise HTTPException(404, "Director colony observability is disabled")
+        runtime = _get_mission_runtime()
+        try:
+            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            reason = str(body.reason).strip()
+            resolution_id = hashlib.sha256(
+                f"{mission_id}|resolution|{signal_id}|{actor_id}|{reason}".encode("utf-8")
+            ).hexdigest()
+            result = await runtime.store.publish_colony_signal(
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                signal_id=resolution_id,
+                kind="resolution",
+                summary=f"Operator resolution: {reason}"[:2000],
+                author_role="operator",
+                author_agent_id=actor_id,
+                resolves_signal_id=signal_id,
+            )
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "blocker_signal_id": signal_id,
+                "resolution_signal_id": resolution_id,
+                "resolved": True,
+                "replayed": bool(result.get("replayed")),
+                "authority": "advisory_only",
+                "external_actions_permitted": False,
+                "task_approval_or_verification_performed": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director colony blocker resolution failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Colony blocker resolution could not be confirmed") from exc
+
     @app.post("/missions/{mission_id}/orchestration/worker-waves/{wave_id}/reconcile")
     async def reconcile_mission_worker_wave(
         mission_id: str,
@@ -3604,7 +4029,11 @@ def create_app(director: Director, *, redis_client=None):
                 )
                 description = str(task_payload.get("description") or task_payload.get("title") or "").strip()
                 capability = str(task_payload.get("capability") or "").strip()
-                if not description or not capability:
+                # Adaptive composition may derive a capability from bounded
+                # inference when a task omits it, but it must never be
+                # dispatched without canonical task scope. Every other path
+                # still requires persisted capability metadata here.
+                if not description or (not capability and not body.adaptive_roster):
                     raise HTTPException(409, "Persisted mission task metadata is incomplete")
                 sector = task_payload.get("sector") or ""
                 criteria_value = task_payload.get("success_criteria") or []
@@ -3625,6 +4054,122 @@ def create_app(director: Director, *, redis_client=None):
             current = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
+
+            if body.adaptive_roster:
+                if body.candidate_assignments:
+                    raise HTTPException(
+                        422, "adaptive_roster cannot be combined with candidate_assignments"
+                    )
+                from .workforce import (
+                    adaptive_dispatch_enabled,
+                    compose_adaptive_roster,
+                )
+                if not adaptive_dispatch_enabled():
+                    raise HTTPException(
+                        409,
+                        {
+                            "reason": "adaptive_workforce_dispatch_disabled",
+                            "activation_flag": "KDO_DIRECTOR_WORKFORCE_ADAPTIVE_DISPATCH_ENABLED",
+                        },
+                    )
+                state = current.state_snapshot if isinstance(current.state_snapshot, Mapping) else {}
+                objective = str(
+                    state.get("objective") or state.get("mission_objective") or ""
+                ).strip()
+                if not objective:
+                    objective = " ".join(
+                        str(item.get("description") or "") for item in selected_tasks
+                    ).strip()[:2000]
+                composition = await compose_adaptive_roster(
+                    service=_workforce_service(),
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    tasks=selected_tasks,
+                    objective=objective or f"Mission {mission_id}",
+                    actor_id=_trusted_actor(request),
+                )
+                if not composition.accepted:
+                    log.info(
+                        "Director adaptive roster held mission_id=%s reason=%s",
+                        mission_id,
+                        ",".join(composition.reason_codes)[:160],
+                    )
+                    return composition.hold_view()
+                from .orchestration.swarm_planning import partition_existing_candidates
+                existing_agents = current.state_snapshot.get("agents", {})
+                new_candidates, reused_agent_ids = partition_existing_candidates(
+                    list(composition.candidates),
+                    existing_agents if isinstance(existing_agents, Mapping) else {},
+                )
+                plan = None
+                snapshot = current
+                if new_candidates:
+                    plan, snapshot = await runtime.spawn_swarm(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        task_ids=body.task_ids,
+                        candidates=new_candidates,
+                        complexity_score=composition.complexity_score,
+                        idempotency_prefix=body.idempotency_prefix,
+                        correlation_id=body.correlation_id,
+                        director_id=_trusted_actor(request),
+                    )
+                persisted_agents = snapshot.state_snapshot.get("agents", {})
+                persisted_agents = (
+                    persisted_agents if isinstance(persisted_agents, Mapping) else {}
+                )
+                candidate_agent_ids = [item.agent_id for item in composition.candidates]
+                registered_agent_ids = [
+                    agent_id for agent_id in candidate_agent_ids
+                    if agent_id in persisted_agents
+                ]
+                active_agent_ids = [
+                    agent_id for agent_id in registered_agent_ids
+                    if str((persisted_agents.get(agent_id) or {}).get("status") or "")
+                    in {"spawned", "running"}
+                ]
+                deferred_agent_ids = [
+                    agent_id for agent_id in candidate_agent_ids
+                    if agent_id not in persisted_agents
+                ]
+                estimated_tokens = sum(
+                    int((persisted_agents.get(agent_id) or {}).get("estimated_tokens", 0) or 0)
+                    for agent_id in registered_agent_ids
+                )
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "mission_version": snapshot.version,
+                    "roster_source": "adaptive",
+                    "complexity_score": composition.complexity_score,
+                    "rationale": (
+                        "Composed the advisory specialist roster from the live "
+                        "mission tasks, the authorised capability catalogue and "
+                        "canonical per-task specialist scope."
+                    ),
+                    "spawn_recommended": bool(active_agent_ids),
+                    "candidate_count": len(candidate_agent_ids),
+                    "target_agent_count": (
+                        plan.target_agent_count + len(reused_agent_ids)
+                        if plan is not None else len(active_agent_ids)
+                    ),
+                    "spawned_agents": active_agent_ids,
+                    "registered_agents": registered_agent_ids,
+                    "reused_existing_agents": reused_agent_ids,
+                    "deferred_agents": deferred_agent_ids,
+                    "estimated_tokens": estimated_tokens,
+                    "selection_rationale": (
+                        list(plan.rationale) if plan is not None
+                        else ["adaptive_roster_reused"]
+                    ),
+                    "agents": persisted_agents,
+                    "design": dict(composition.design),
+                    "validation": dict(composition.validation),
+                    "diagnostics": dict(composition.diagnostics),
+                    "execution_started": False,
+                    "external_action_authority_granted": False,
+                    "canonical_task_state_changed": False,
+                }
 
             # A persisted Director proposal may carry a previously assessed,
             # bounded advisory roster. Reuse it rather than asking the model to
@@ -4115,6 +4660,7 @@ def create_app(director: Director, *, redis_client=None):
                     "topic": 300,
                     "brief": 3000,
                     "brand_name": 200,
+                    "brand_slug": 120,
                     "audience": 800,
                     "voice": 500,
                     "platform": 40,
@@ -4138,12 +4684,38 @@ def create_app(director: Director, *, redis_client=None):
                     "depends_on": depends_on,
                     **safe_preview,
                 }
-            from .orchestration.worker_loop import run_spawned_wave
-            result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
+            # Phase 4 context guard: run after task-derived objectives/inputs
+            # are assembled and before any durable colony claim is acquired.
+            await _require_worker_wave_dispatch_context(
+                runtime,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                agent_ids=body.agent_ids,
+                wave_budget_seconds=body.timeout_seconds,
+                brief=next(iter(derived_objectives.values()), mission_id),
+            )
+            from .orchestration.colony import run_coordinated_wave
+            skill_service = None
+            from .skills.wave_integration import skill_wave_integration_enabled
+
+            if skill_wave_integration_enabled():
+                skill_service = getattr(app.state, "director_skill_service", None)
+                if skill_service is None:
+                    from .skills.service import build_skill_service
+
+                    skill_service = build_skill_service(
+                        director_store=getattr(director, "store", None),
+                        adapter_registry=getattr(runtime, "adapters", None),
+                    )
+                    app.state.director_skill_service = skill_service
+                else:
+                    skill_service.attach_adapter_registry(getattr(runtime, "adapters", None))
+            result = await run_coordinated_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
                 agent_ids=body.agent_ids, objectives=derived_objectives, inputs_by_agent=derived_inputs,
                 idempotency_prefix=body.idempotency_prefix, correlation_id=body.correlation_id,
-                timeout_seconds=body.timeout_seconds, director_id=_trusted_actor(request))
-            return {"accepted": True, **result}
+                timeout_seconds=body.timeout_seconds, director_id=_trusted_actor(request),
+                skill_service=skill_service)
+            return {"accepted": result.get("status") != "skill_gap_hold", **result}
         except HTTPException:
             raise
         except (ValueError, LookupError, PermissionError) as exc:
@@ -4151,6 +4723,108 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             log.warning("Director bounded worker wave failed: %s", type(exc).__name__)
             raise HTTPException(503, "Bounded worker wave could not be confirmed") from exc
+    @app.get("/missions/{mission_id}/orchestration/context")
+    async def get_mission_context(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+        wave_budget_seconds: Optional[float] = None,
+        agent_ids: Optional[str] = None,
+    ):
+        """Preview the mission's dispatch context without dispatching anything.
+
+        This is a read-only join of the role plan, route-aware deadlines and
+        precedent retrieval. It never spawns agents and never permits publishing.
+        """
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        build_context = getattr(runtime, "mission_context", None)
+        if not callable(build_context):
+            raise HTTPException(503, "Mission context assembly is unavailable")
+        selected_agents = None
+        if agent_ids:
+            selected_agents = [
+                value.strip() for value in agent_ids.split(",") if value.strip()
+            ]
+        try:
+            context = await build_context(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                agent_ids=selected_agents,
+                wave_budget_seconds=wave_budget_seconds,
+                brief=f"Mission {mission_id}",
+            )
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning(
+                "Director mission context preview failed: %s", type(exc).__name__
+            )
+            raise HTTPException(503, "Mission context preview could not be confirmed") from exc
+        if context is None:
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "dispatch_permitted": False,
+                "publish_permitted": False,
+                "reason": "context_unavailable_no_agent_route",
+                "authority": "advisory_only",
+            }
+        return context.to_operator_view()
+
+    @app.get("/missions/{mission_id}/orchestration/learning-signals")
+    async def get_mission_learning_signals(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List advisory OODA learning signals for the workspace.
+
+        Signals are never execution or publish authority; a policy change still
+        requires explicit human review and activation.
+        """
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        learner = getattr(runtime, "ooda_learner", None)
+        signals = []
+        configured = learner is not None
+        storage_available = configured
+        if configured:
+            try:
+                loaded = await asyncio.to_thread(learner.signals_for, workspace_id)
+                signals = [signal.to_dict() for signal in loaded]
+            except Exception as exc:
+                # An unreadable durable store is not an empty signal history.
+                storage_available = False
+                log.warning(
+                    "Director OODA signal read unavailable: %s",
+                    type(exc).__name__,
+                )
+        return {
+            "mission_id": mission_id,
+            "workspace_id": workspace_id,
+            "configured": configured,
+            "storage_available": storage_available,
+            "trusted_verifier_available": bool(
+                getattr(
+                    getattr(runtime, "verification_authority", None),
+                    "has_trusted_verifiers",
+                    False,
+                )
+            ),
+            "status": "ready" if storage_available else (
+                "not_configured" if not configured else "storage_unavailable"
+            ),
+            "signals": signals,
+            "authority": "advisory_only",
+            "execution_authority_granted": False,
+            "publish_authority_granted": False,
+        }
+
     @app.post("/missions/{mission_id}/orchestration/advisory/finalize")
     async def finalize_mission_advisory_work(mission_id: str, request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
         """Close a completed workspace advisory cycle after all Director follow-up waves."""
@@ -4226,6 +4900,7 @@ def create_app(director: Director, *, redis_client=None):
                 "topic": 300,
                 "brief": 3000,
                 "brand_name": 200,
+                    "brand_slug": 120,
                 "audience": 800,
                 "voice": 500,
                 "platform": 40,
@@ -7845,6 +8520,16 @@ def create_app(director: Director, *, redis_client=None):
 
     from .workload_identity_api import install_director_workload_identity
     install_director_workload_identity(app, redis_client=redis_client)
+
+    from .skills.api import register_skill_routes
+    register_skill_routes(
+        app,
+        director=director,
+        require_auth=_require_auth,
+        require_workspace_mission=_require_workspace_mission,
+        require_human_operator=_require_human_workspace_operator,
+        get_runtime=_get_mission_runtime,
+    )
 
     return app
 

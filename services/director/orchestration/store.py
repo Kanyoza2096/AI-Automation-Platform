@@ -581,7 +581,7 @@ class MissionRuntimeStore:
             raise ValueError("worker_wave_detail_scope_required")
         query = (
             self._store.supabase.table("director_worker_waves")
-            .select("wave_id,mission_id,workspace_id,status,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
+            .select("wave_id,mission_id,workspace_id,status,request_fingerprint,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
             .eq("workspace_id", workspace_id)
             .eq("mission_id", mission_id)
             .eq("wave_id", wave_id)
@@ -596,7 +596,7 @@ class MissionRuntimeStore:
         wave = dict(rows[0])
         agent_query = (
             self._store.supabase.table("director_worker_wave_agents")
-            .select("wave_id,mission_id,agent_id,task_id,engine_id,capability,estimated_tokens,status,result_summary,stop_reason,claimed_at,finished_at,created_at,updated_at")
+            .select("wave_id,mission_id,agent_id,task_id,engine_id,capability,objective_sha256,input_sha256,estimated_tokens,status,result_summary,stop_reason,claimed_at,finished_at,created_at,updated_at")
             .eq("mission_id", mission_id)
             .eq("wave_id", wave_id)
             .order("created_at")
@@ -1045,3 +1045,413 @@ class MissionRuntimeStore:
             lambda: query.order("sequence_number", desc=False).limit(int(limit)).execute(),
         )
         return [dict(row) for row in (getattr(response, "data", None) or [])]
+
+    # --- bounded adaptive swarm colony -------------------------------------
+    #
+    # The colony coordinates HOW an already-admitted mission is executed. These
+    # methods never admit a mission, grant capability, approve or verify work.
+    # Every write goes through a service-role-only RPC that validates workspace
+    # and mission scope transactionally; reads are explicitly mission-scoped.
+
+    @staticmethod
+    def _require_colony_scope(workspace_id: str, mission_id: str) -> tuple[str, str]:
+        workspace = str(workspace_id or "").strip()
+        mission = str(mission_id or "").strip()
+        if not 1 <= len(workspace) <= 128 or not 1 <= len(mission) <= 128:
+            raise ValueError("colony_workspace_mission_scope_required")
+        return workspace, mission
+
+    @staticmethod
+    def _require_sha256(value: str, *, name: str) -> str:
+        text = str(value or "")
+        if len(text) != 64 or any(ch not in "0123456789abcdef" for ch in text):
+            raise ValueError(f"colony_{name}_must_be_sha256_hex")
+        return text
+
+    async def read_colony_board(
+        self, *, workspace_id: str, mission_id: str, limit: int = 50,
+    ) -> dict[str, Any]:
+        """Read the mission-scoped blackboard, signals and active work claims."""
+        workspace, mission = self._require_colony_scope(workspace_id, mission_id)
+        if not 1 <= int(limit) <= 200:
+            raise ValueError("colony_board_limit_out_of_range")
+
+        artifact_query = (
+            self._store.supabase.table("director_colony_blackboard")
+            .select(
+                "entry_id,mission_id,workspace_id,kind,author_role,author_agent_id,"
+                "task_id,version,content_ref,content_summary,content_digest,"
+                "supersedes,provenance,created_at"
+            )
+            .eq("workspace_id", workspace)
+            .eq("mission_id", mission)
+            .order("created_at", desc=True)
+            .limit(int(limit))
+        )
+        signal_query = (
+            self._store.supabase.table("director_colony_signals")
+            .select(
+                "signal_id,mission_id,workspace_id,kind,task_id,author_role,"
+                "author_agent_id,summary,resolves_signal_id,evidence_ref,created_at"
+            )
+            .eq("workspace_id", workspace)
+            .eq("mission_id", mission)
+            .order("created_at", desc=True)
+            .limit(int(limit))
+        )
+        claim_query = (
+            self._store.supabase.table("director_colony_claims")
+            .select(
+                "claim_id,mission_id,workspace_id,task_id,work_key,owner_id,"
+                "attempt_id,status,lease_expires_at,created_at,updated_at"
+            )
+            .eq("workspace_id", workspace)
+            .eq("mission_id", mission)
+            .eq("status", "active")
+            .order("created_at", desc=True)
+            .limit(int(limit))
+        )
+
+        artifacts = await self._execute(
+            "read Director colony blackboard", lambda: artifact_query.execute()
+        )
+        signals = await self._execute(
+            "read Director colony signals", lambda: signal_query.execute()
+        )
+        claims = await self._execute(
+            "read Director colony claims", lambda: claim_query.execute()
+        )
+        return {
+            "workspace_id": workspace,
+            "mission_id": mission,
+            "artifacts": [dict(row) for row in (getattr(artifacts, "data", None) or [])],
+            "signals": [dict(row) for row in (getattr(signals, "data", None) or [])],
+            "claims": [dict(row) for row in (getattr(claims, "data", None) or [])],
+        }
+
+    async def read_colony_artifact_stream(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: str,
+        kind: str,
+        author_role: str,
+        task_id: str,
+    ) -> dict[str, Any]:
+        """Read one artifact stream's current maximum version.
+
+        The mission board snapshot is capped at the newest rows, so it cannot
+        allocate a version for a stream whose latest artifact has aged out of
+        the window. This is a targeted, index-backed read (the stream-version
+        unique index) that returns at most one row.
+        """
+        workspace, mission = self._require_colony_scope(workspace_id, mission_id)
+        kind_value = str(kind or "").strip().lower()
+        if kind_value not in {
+            "draft", "critique", "finding", "revision", "verdict", "source",
+        }:
+            raise ValueError("colony_artifact_kind_unsupported")
+        role = str(author_role or "").strip()
+        if not 1 <= len(role) <= 128:
+            raise ValueError("colony_artifact_author_role_invalid")
+        task = str(task_id or "").strip()
+        if not 1 <= len(task) <= 128:
+            raise ValueError("colony_artifact_task_id_invalid")
+        query = (
+            self._store.supabase.table("director_colony_blackboard")
+            .select("version")
+            .eq("workspace_id", workspace)
+            .eq("mission_id", mission)
+            .eq("kind", kind_value)
+            .eq("author_role", role)
+            .eq("task_id", task)
+            .order("version", desc=True)
+            .limit(1)
+        )
+        response = await self._execute(
+            "read Director colony artifact stream version", lambda: query.execute()
+        )
+        rows = getattr(response, "data", None) or []
+        max_version = 0
+        if rows:
+            try:
+                max_version = int(rows[0].get("version") or 0)
+            except (TypeError, ValueError) as exc:
+                raise MissionRuntimeStoreError(
+                    "colony_artifact_stream_version_invalid"
+                ) from exc
+        return {
+            "workspace_id": workspace,
+            "mission_id": mission,
+            "kind": kind_value,
+            "author_role": role,
+            "task_id": task,
+            "max_version": max_version,
+        }
+
+    async def read_colony_artifact(
+        self, *, workspace_id: str, mission_id: str, entry_id: str,
+    ) -> dict[str, Any] | None:
+        """Targeted read of one artifact by id, scoped to workspace and mission."""
+        workspace, mission = self._require_colony_scope(workspace_id, mission_id)
+        entry = self._require_sha256(entry_id, name="entry_id")
+        query = (
+            self._store.supabase.table("director_colony_blackboard")
+            .select(
+                "entry_id,mission_id,workspace_id,kind,author_role,author_agent_id,"
+                "task_id,version,content_ref,content_summary,content_digest,"
+                "supersedes,provenance,created_at"
+            )
+            .eq("workspace_id", workspace)
+            .eq("mission_id", mission)
+            .eq("entry_id", entry)
+            .limit(1)
+        )
+        response = await self._execute(
+            "read Director colony artifact", lambda: query.execute()
+        )
+        rows = getattr(response, "data", None) or []
+        return dict(rows[0]) if rows else None
+
+    async def publish_colony_artifact(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: str,
+        entry_id: str,
+        kind: str,
+        author_role: str,
+        task_id: str,
+        version: int,
+        content_ref: str,
+        content_summary: str,
+        content_digest: str,
+        supersedes: str = "",
+        provenance: Sequence[str] = (),
+        author_agent_id: str = "",
+    ) -> dict[str, Any]:
+        workspace, mission = self._require_colony_scope(workspace_id, mission_id)
+        entry = self._require_sha256(entry_id, name="entry_id")
+        digest = self._require_sha256(content_digest, name="content_digest")
+        if kind not in {"draft", "critique", "finding", "revision", "verdict", "source"}:
+            raise ValueError("colony_artifact_kind_unsupported")
+        if not str(author_role or "").strip() or len(str(author_role)) > 128:
+            raise ValueError("colony_artifact_author_role_invalid")
+        if not str(task_id or "").strip() or len(str(task_id)) > 128:
+            raise ValueError("colony_artifact_task_id_invalid")
+        if isinstance(version, bool) or not isinstance(version, int) or not 1 <= version <= 1000:
+            raise ValueError("colony_artifact_version_invalid")
+        if len(str(content_ref or "")) > 512 or len(str(content_summary or "")) > 4000:
+            raise ValueError("colony_artifact_content_too_long")
+        supersedes_value = str(supersedes or "")
+        if supersedes_value:
+            self._require_sha256(supersedes_value, name="supersedes")
+        provenance_value = [str(item)[:200] for item in (provenance or ())][:20]
+        params = {
+            "p_workspace_id": workspace,
+            "p_mission_id": mission,
+            "p_entry_id": entry,
+            "p_kind": kind,
+            "p_author_role": str(author_role).strip(),
+            "p_author_agent_id": str(author_agent_id or "")[:128],
+            "p_task_id": str(task_id).strip(),
+            "p_version": version,
+            "p_content_ref": str(content_ref or ""),
+            "p_content_summary": str(content_summary or ""),
+            "p_content_digest": digest,
+            "p_supersedes": supersedes_value,
+            "p_provenance": safe(provenance_value),
+        }
+        response = await self._execute(
+            "publish Director colony artifact",
+            lambda: self._store.supabase.rpc(
+                "publish_director_colony_artifact", params
+            ).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("colony_artifact_publish_unacknowledged")
+        return payload
+
+    async def publish_colony_signal(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: str,
+        signal_id: str,
+        kind: str,
+        summary: str,
+        task_id: str = "",
+        author_role: str = "",
+        author_agent_id: str = "",
+        resolves_signal_id: str = "",
+        evidence_ref: str = "",
+    ) -> dict[str, Any]:
+        workspace, mission = self._require_colony_scope(workspace_id, mission_id)
+        signal = self._require_sha256(signal_id, name="signal_id")
+        if kind not in {"discovery", "blocker", "resolution"}:
+            raise ValueError("colony_signal_kind_unsupported")
+        summary_value = str(summary or "").strip()
+        if not 1 <= len(summary_value) <= 2000:
+            raise ValueError("colony_signal_summary_invalid")
+        resolves = str(resolves_signal_id or "")
+        if resolves:
+            self._require_sha256(resolves, name="resolves_signal_id")
+        if (kind == "resolution") != bool(resolves):
+            raise ValueError("colony_signal_resolution_target_invalid")
+        if len(str(task_id or "")) > 128 or len(str(author_role or "")) > 128:
+            raise ValueError("colony_signal_scope_field_too_long")
+        if len(str(author_agent_id or "")) > 128 or len(str(evidence_ref or "")) > 512:
+            raise ValueError("colony_signal_scope_field_too_long")
+        params = {
+            "p_workspace_id": workspace,
+            "p_mission_id": mission,
+            "p_signal_id": signal,
+            "p_kind": kind,
+            "p_task_id": str(task_id or ""),
+            "p_author_role": str(author_role or ""),
+            "p_author_agent_id": str(author_agent_id or ""),
+            "p_summary": summary_value,
+            "p_resolves_signal_id": resolves,
+            "p_evidence_ref": str(evidence_ref or ""),
+        }
+        response = await self._execute(
+            "publish Director colony signal",
+            lambda: self._store.supabase.rpc(
+                "publish_director_colony_signal", params
+            ).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("colony_signal_publish_unacknowledged")
+        return payload
+
+    async def claim_colony_work(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: str,
+        task_id: str,
+        work_key: str,
+        owner_id: str,
+        attempt_id: str,
+        lease_seconds: int = 180,
+    ) -> dict[str, Any]:
+        workspace, mission = self._require_colony_scope(workspace_id, mission_id)
+        if not str(task_id or "").strip() or len(str(task_id)) > 128:
+            raise ValueError("colony_claim_task_id_invalid")
+        if not str(work_key or "").strip() or len(str(work_key)) > 300:
+            raise ValueError("colony_claim_work_key_invalid")
+        if not str(owner_id or "").strip() or len(str(owner_id)) > 128:
+            raise ValueError("colony_claim_owner_id_invalid")
+        if not str(attempt_id or "").strip() or len(str(attempt_id)) > 200:
+            raise ValueError("colony_claim_attempt_id_invalid")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 1 <= lease_seconds <= 900:
+            raise ValueError("colony_claim_lease_invalid")
+        params = {
+            "p_workspace_id": workspace,
+            "p_mission_id": mission,
+            "p_task_id": str(task_id).strip(),
+            "p_work_key": str(work_key).strip(),
+            "p_owner_id": str(owner_id).strip(),
+            "p_attempt_id": str(attempt_id).strip(),
+            "p_lease_seconds": lease_seconds,
+        }
+        response = await self._execute(
+            "claim Director colony work",
+            lambda: self._store.supabase.rpc(
+                "claim_director_colony_work", params
+            ).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("colony_claim_unacknowledged")
+        return payload
+
+    async def renew_colony_work(
+        self, *, claim_id: str, owner_id: str, lease_seconds: int = 180,
+    ) -> dict[str, Any]:
+        """Extend a live claim lease for its current owner only."""
+        if not 1 <= len(str(claim_id or "").strip()) <= 64:
+            raise ValueError("colony_claim_id_invalid")
+        if not str(owner_id or "").strip() or len(str(owner_id)) > 128:
+            raise ValueError("colony_claim_owner_id_invalid")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 1 <= lease_seconds <= 900:
+            raise ValueError("colony_claim_lease_invalid")
+        response = await self._execute(
+            "renew Director colony work claim",
+            lambda: self._store.supabase.rpc("renew_director_colony_work", {
+                "p_claim_id": claim_id,
+                "p_owner_id": owner_id,
+                "p_lease_seconds": lease_seconds,
+            }).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("colony_renewal_unacknowledged")
+        return payload
+
+    async def release_colony_work(self, *, claim_id: str, owner_id: str) -> dict[str, Any]:
+        if not str(claim_id or "").strip():
+            raise ValueError("colony_claim_id_required")
+        if not str(owner_id or "").strip() or len(str(owner_id)) > 128:
+            raise ValueError("colony_claim_owner_id_invalid")
+        response = await self._execute(
+            "release Director colony work claim",
+            lambda: self._store.supabase.rpc("release_director_colony_work", {
+                "p_claim_id": claim_id,
+                "p_owner_id": owner_id,
+            }).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("colony_release_unacknowledged")
+        return payload
+
+    async def expire_colony_claims(self, *, workspace_id: str, mission_id: str) -> dict[str, Any]:
+        """Mark expired claims only. This never retries or re-dispatches work."""
+        workspace, mission = self._require_colony_scope(workspace_id, mission_id)
+        response = await self._execute(
+            "expire Director colony work claims",
+            lambda: self._store.supabase.rpc("expire_director_colony_claims", {
+                "p_workspace_id": workspace,
+                "p_mission_id": mission,
+            }).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("colony_expiry_unacknowledged")
+        return payload
+
+    async def assess_expired_colony_claims(
+        self, *, workspace_id: str, mission_id: str | None = None, limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Read-only view of expired claims. Never authorizes automatic retry."""
+        workspace = str(workspace_id or "").strip()
+        if not 1 <= len(workspace) <= 128:
+            raise ValueError("colony_workspace_required_for_claim_recovery")
+        if not 1 <= int(limit) <= 200:
+            raise ValueError("colony_claim_recovery_limit_out_of_range")
+        cutoff = datetime.now(timezone.utc).isoformat()
+        query = (
+            self._store.supabase.table("director_colony_claims")
+            .select(
+                "claim_id,mission_id,workspace_id,task_id,work_key,owner_id,"
+                "attempt_id,status,lease_expires_at,created_at,updated_at"
+            )
+            .eq("workspace_id", workspace)
+            .eq("status", "active")
+            .lt("lease_expires_at", cutoff)
+            .order("lease_expires_at")
+            .limit(int(limit))
+        )
+        if mission_id:
+            query = query.eq("mission_id", str(mission_id))
+        response = await self._execute(
+            "assess expired Director colony claims", lambda: query.execute()
+        )
+        rows = [dict(row) for row in (getattr(response, "data", None) or [])]
+        for row in rows:
+            row["recovery_classification"] = "claim_expired_work_unresolved"
+            row["automatic_retry_permitted"] = False
+        return rows

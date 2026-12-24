@@ -920,6 +920,7 @@ class DirectorWorkloadClient:
         candidate_assignments: Sequence[Mapping[str, Any]] | None = None,
         complexity_score: float | None = None,
         publish_handoff: bool = False,
+        adaptive_roster: bool = False,
     ) -> dict[str, Any]:
         """Assess, execute bounded waves, then let Director reassess actual findings.
 
@@ -980,7 +981,16 @@ class DirectorWorkloadClient:
             "idempotency_prefix": "swp_" + digest[:12],
             "correlation_id": correlation[:128],
         }
-        if candidate_assignments is not None:
+        if adaptive_roster:
+            if candidate_assignments is not None:
+                raise DirectorWorkloadDispatchError(
+                    "director_workload_adaptive_roster_conflicts_with_persisted_roster"
+                )
+            # The Director composes the roster from the live mission and the
+            # authorised capability catalogue, constrained to canonical
+            # per-task allowed_specialists. No persisted roster is supplied.
+            assess_body["adaptive_roster"] = True
+        elif candidate_assignments is not None:
             roster = [dict(item) for item in candidate_assignments if isinstance(item, Mapping)]
             if not roster or len(roster) != len(candidate_assignments) or len(roster) > 24:
                 raise DirectorWorkloadDispatchError("director_workload_persisted_roster_invalid")
@@ -1216,6 +1226,8 @@ class DirectorWorkloadClient:
                 "idempotency_prefix": f"swf_{digest[:8]}_f{round_index + 1}",
                 "correlation_id": correlation[:128],
             }
+            if adaptive_roster:
+                follow_up_body["adaptive_roster"] = True
             assessment = self._authorized_post(
                 self._endpoint(f"/missions/{mission}/orchestration/swarm/assess"),
                 follow_up_body,

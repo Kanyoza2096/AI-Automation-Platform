@@ -195,7 +195,9 @@ def test_single_attempt_scripture_retrieval_failure_is_cas_requeued():
     assert recovered.brand_id == BASE_JOB["brand_id"]
     assert recovered.workspace_id == BASE_JOB["workspace_id"]
     assert client.tables["automation_jobs"][0]["attempt_count"] == 1
-    assert client.calls.count("publish_outbox") == 2
+    # Durable handoff evidence is checked under both job identities (public
+    # job_id and primary key) plus the slot idempotency key.
+    assert client.calls.count("publish_outbox") == 3
 
 
 @pytest.mark.parametrize("changes", [
@@ -224,6 +226,20 @@ def test_stale_job_with_outbox_record_is_held():
         "id": "outbox-1",
         "automation_job_id": BASE_JOB["job_id"],
         "idempotency_key": BASE_JOB["idempotency_key"],
+        "brand_id": BASE_JOB["brand_id"],
+        "workspace_id": BASE_JOB["workspace_id"],
+    }])
+
+    assert _recover(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "STALE"
+
+
+def test_stale_job_with_outbox_record_carrying_the_primary_key_is_held():
+    """Director handoffs record automation_jobs.id, not job_id."""
+    client = FakeSupabase(outbox=[{
+        "id": "outbox-pk",
+        "automation_job_id": BASE_JOB["id"],
+        "idempotency_key": "director-mission-publish:mission-1",
         "brand_id": BASE_JOB["brand_id"],
         "workspace_id": BASE_JOB["workspace_id"],
     }])

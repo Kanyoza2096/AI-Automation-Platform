@@ -1,0 +1,132 @@
+"""Director Dynamic Skill Ecosystem.
+
+Importing this package does not register a skill in a durable store, invoke an
+adapter, spawn an agent or grant authority. The service facade is constructed
+explicitly by the API or a test.
+"""
+from .composition import SkillPlanRequest, SkillPlanner, SkillPlanningError
+from .contracts import (
+    ADAPTER_GOVERNED_HANDOFF,
+    ADAPTER_IN_PROCESS,
+    ADAPTER_NATIVE,
+    LIFECYCLE_STATES,
+    PLAN_BLOCKED,
+    PLAN_PARTIAL,
+    PLAN_READY,
+    PLAN_UNSUPPORTED,
+    SkillBinding,
+    SkillCompatibility,
+    SkillConstraints,
+    SkillContractError,
+    SkillExecutionRecord,
+    SkillExecutionStepResult,
+    SkillField,
+    SkillGap,
+    SkillGapProposal,
+    SkillIOSchema,
+    SkillManifest,
+    SkillOutcome,
+    SkillPlan,
+    SkillPlanStep,
+    SkillProvenance,
+    SkillRequirement,
+    TRUST_BUILTIN,
+    TRUST_TENANT,
+    TRUST_THIRD_PARTY,
+    TRUST_UNVERIFIED,
+)
+from .execution import (
+    SkillExecutionBlocked,
+    SkillExecutionError,
+    SkillExecutionJournal,
+    SkillExecutor,
+)
+from .library import (
+    IN_PROCESS_SKILLS,
+    build_builtin_manifests,
+    build_default_skill_registry,
+    run_output_eval,
+)
+from .outcomes import SkillOutcomeLedger, SkillOutcomeSignal
+from .persistence import SkillStoreError, SupabaseSkillStore, build_skill_store
+from .registry import SkillAuditEvent, SkillRegistry, SkillRegistryError, SkillResolution
+from .runtime_binding import (
+    PreparedSkillStep,
+    SkillStepIdentity,
+    SkillStepOutcome,
+    WaveSkillExecutionGuard,
+)
+from .service import SkillService, SkillServiceError, SkillServiceValidationError, build_skill_service
+from .validation import SkillCheck, SkillValidationResult, validate_skill_manifest
+from .wave_integration import (
+    SkillWaveHold,
+    WaveSkillPlan,
+    build_wave_skill_plan,
+    skill_wave_integration_enabled,
+)
+
+__all__ = [
+    "ADAPTER_GOVERNED_HANDOFF",
+    "ADAPTER_IN_PROCESS",
+    "ADAPTER_NATIVE",
+    "IN_PROCESS_SKILLS",
+    "LIFECYCLE_STATES",
+    "PLAN_BLOCKED",
+    "PLAN_PARTIAL",
+    "PLAN_READY",
+    "PLAN_UNSUPPORTED",
+    "PreparedSkillStep",
+    "SkillAuditEvent",
+    "SkillBinding",
+    "SkillCheck",
+    "SkillCompatibility",
+    "SkillConstraints",
+    "SkillContractError",
+    "SkillExecutionBlocked",
+    "SkillExecutionError",
+    "SkillExecutionJournal",
+    "SkillExecutionRecord",
+    "SkillExecutionStepResult",
+    "SkillExecutor",
+    "SkillField",
+    "SkillGap",
+    "SkillGapProposal",
+    "SkillIOSchema",
+    "SkillManifest",
+    "SkillOutcome",
+    "SkillOutcomeLedger",
+    "SkillOutcomeSignal",
+    "SkillPlan",
+    "SkillPlanRequest",
+    "SkillPlanStep",
+    "SkillPlanner",
+    "SkillPlanningError",
+    "SkillProvenance",
+    "SkillRegistry",
+    "SkillRegistryError",
+    "SkillRequirement",
+    "SkillResolution",
+    "SkillService",
+    "SkillServiceError",
+    "SkillServiceValidationError",
+    "SkillStepIdentity",
+    "SkillStepOutcome",
+    "SkillValidationResult",
+    "SkillWaveHold",
+    "SkillStoreError",
+    "SupabaseSkillStore",
+    "TRUST_BUILTIN",
+    "TRUST_TENANT",
+    "TRUST_THIRD_PARTY",
+    "TRUST_UNVERIFIED",
+    "WaveSkillExecutionGuard",
+    "WaveSkillPlan",
+    "build_builtin_manifests",
+    "build_default_skill_registry",
+    "build_wave_skill_plan",
+    "build_skill_service",
+    "build_skill_store",
+    "run_output_eval",
+    "validate_skill_manifest",
+    "skill_wave_integration_enabled",
+]

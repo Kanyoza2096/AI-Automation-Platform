@@ -6,6 +6,13 @@ layer; the runtime bridge delegates every spawn to the existing mission
 runtime and workspace authorization gate.
 """
 from .catalogue import CapabilityCatalogue, CataloguePolicy
+from .dispatch_composition import (
+    ADAPTIVE_DISPATCH_FLAG,
+    AdaptiveRosterComposition,
+    adaptive_dispatch_enabled,
+    compose_adaptive_roster,
+    task_specialist_pairs,
+)
 from .contracts import (
     CapabilityDescriptor,
     CapabilityGap,
@@ -51,6 +58,8 @@ from .validation import (
 
 __all__ = [
     "AdaptiveWorkforceCoordinator",
+    "ADAPTIVE_DISPATCH_FLAG",
+    "AdaptiveRosterComposition",
     "CapabilityCatalogue",
     "CapabilityDescriptor",
     "CapabilityGap",
@@ -83,6 +92,9 @@ __all__ = [
     "WorkforceRuntimeService",
     "WorkforceSpawnResult",
     "WorkforceValidation",
+    "adaptive_dispatch_enabled",
+    "compose_adaptive_roster",
+    "task_specialist_pairs",
     "canonical_evidence_refs",
     "detect_content_publishing",
     "model_inference_enabled",

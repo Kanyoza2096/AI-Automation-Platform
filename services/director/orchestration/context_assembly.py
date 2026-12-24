@@ -39,6 +39,7 @@ CONTEXT_SCHEMA = "kdo.director.mission-context.v1"
 PUBLISH_BLOCKER_AUTHORITY = "publish_requires_action_kernel_and_approval"
 PUBLISH_BLOCKER_VERIFICATION = "wp04_verification_evidence_unavailable"
 PUBLISH_BLOCKER_VETO = "reviewer_veto_unresolved"
+ROUTE_BLOCKER_AGENT_UNAVAILABLE = "agent_route_unavailable"
 
 VETO_SCOPE_PUBLISH = "publish"
 VETO_SCOPES = frozenset({VETO_SCOPE_PUBLISH})
@@ -88,6 +89,7 @@ class MissionContextRequest:
     brief: str
     route_attempts: tuple[RouteAttempt, ...]
     wave_budget_seconds: float
+    route_blockers: tuple[str, ...] = ()
     sector: str = ""
     capabilities: tuple[str, ...] = ()
     role_plan: RolePlan | None = None
@@ -101,8 +103,11 @@ class MissionContextRequest:
             value = getattr(self, name)
             if not str(value or "").strip():
                 raise ContextAssemblyError(f"context_{name}_required")
-        if not self.route_attempts:
+        if not self.route_attempts and not self.route_blockers:
             raise ContextAssemblyError("context_route_attempts_required")
+        for blocker in self.route_blockers:
+            if not isinstance(blocker, str) or not blocker.strip():
+                raise ContextAssemblyError("context_route_blocker_invalid")
         if not isinstance(self.verification_available, bool):
             raise ContextAssemblyError("context_verification_flag_invalid")
 
@@ -177,9 +182,16 @@ def assemble_mission_context(
             dispatch_blockers.extend(role_validation.reason_codes)
 
 
-    deadline_plan = plan_deadlines(request.route_attempts, budget_seconds=request.wave_budget_seconds)
-    if not deadline_plan.within_budget:
-        dispatch_blockers.extend(deadline_plan.reason_codes)
+    deadline_plan: DeadlinePlan | None = None
+    if request.route_attempts:
+        deadline_plan = plan_deadlines(
+            request.route_attempts, budget_seconds=request.wave_budget_seconds
+        )
+        if not deadline_plan.within_budget:
+            dispatch_blockers.extend(deadline_plan.reason_codes)
+    # A route the runtime could not resolve is a hard dispatch blocker; it
+    # must never be dropped just because other routes resolved.
+    dispatch_blockers.extend(request.route_blockers)
 
     precedents = retrieve_precedents(
         query=PrecedentRecord(

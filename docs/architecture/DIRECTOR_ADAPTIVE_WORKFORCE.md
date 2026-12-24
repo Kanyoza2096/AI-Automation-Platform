@@ -317,3 +317,144 @@ only path that can design a workforce before assignment, which is why the
 activation flag in section 9 is the difference between an adaptive workforce and
 an empty one.
 
+
+## 12. Admitted mission dispatch seam (adaptive roster composition)
+
+**Status:** Implemented and gated. Production-active behavior is unchanged.
+
+This section connects the adaptive workforce to the *normal admitted mission
+dispatch path*, not only to the operator-only `/workforce/spawn` route. Before
+this seam, scheduled dispatch always replayed a model-assessed
+`candidate_assignments` roster that had been persisted into the proposal before
+admission. It could not compose roles from the live mission task rows and the
+authorised capability catalogue at dispatch time.
+
+### Implemented
+
+- `POST /missions/{id}/orchestration/swarm/assess` accepts an optional
+  `adaptive_roster: true` request field. The Director then calls
+  `compose_adaptive_roster` (`services/director/workforce/dispatch_composition.py`),
+  which uses the existing `WorkforceRuntimeService.design` against the persisted
+  mission tasks, the workspace admission policy and the live workspace-scoped
+  adapter registry.
+- `WorkforceAdmissionContext` and `validate_workforce` gained an optional
+  `allowed_pairs_by_task`. When present, every synthesized role must use the
+  exact engine/capability pair the canonical mission task declares. A
+  workspace-wide policy grant never widens a task allowlist.
+- `DirectorWorkloadClient.dispatch_mission(adaptive_roster=True)` asks for
+  adaptive composition on the initial assessment and every bounded follow-up
+  assessment. It never sends `candidate_assignments` at the same time.
+- `ScheduledMissionProposalProcessor` selects adaptive composition when the flag
+  is enabled and otherwise keeps replaying the persisted proposal roster
+  unchanged.
+- Machine workload principals are still accepted only by the existing advisory
+  swarm / worker-wave / finalization routes with `director:swarm` (and the
+  distinct `director:publish_handoff` where relevant). The explicit
+  `/workforce/spawn` route remains human-operator-only.
+- The route refuses `adaptive_roster` combined with `candidate_assignments`
+  (HTTP 422) and refuses adaptive composition while the flag is off (HTTP 409
+  with `adaptive_workforce_dispatch_disabled`).
+
+### Still gated
+
+`KDO_DIRECTOR_WORKFORCE_ADAPTIVE_DISPATCH_ENABLED` defaults off. When off:
+
+- the scheduler continues to pass the persisted `candidate_assignments`;
+- the route keeps its previous behavior for persisted and model rosters;
+- no composition runs and no new adapter is consulted.
+
+Bounded model capability inference remains separately gated by
+`KDO_DIRECTOR_WORKFORCE_MODEL_INFERENCE_ENABLED` plus
+`KDO_DIRECTOR_WORKFORCE_MODEL_INFERENCE_WORKSPACES`. The wildcard `*` allowlist
+is not recommended and is not used here.
+
+### Production-active behavior
+
+None changed by this slice. No Render environment variable, deployment, schedule,
+credential, migration or database write was changed. The existing Scheduler →
+Director → Swarm path keeps its static-roster behavior until an operator enables
+the flag deliberately.
+
+### Explicit safe capability-gap hold
+
+Adaptive composition never silently falls back to fixed roles. When it cannot
+produce a validated roster it returns HTTP 200 with:
+
+```json
+{
+  "accepted": false,
+  "status": "capability_gap_hold",
+  "roster_source": "adaptive",
+  "requires_operator_attention": true,
+  "reason_codes": ["..."],
+  "diagnostics": {"blocked": true, "blocking_reason_codes": ["..."]}
+}
+```
+
+No agent is registered, no worker wave runs and no publish handoff is attempted.
+The workload client surfaces this as `blocked_no_active_specialist`, which the
+scheduled processor acknowledges without replaying the inbox event.
+
+Common reason codes:
+
+| Code | Meaning | Operator action |
+|---|---|---|
+| `capability_inference_not_configured` | Task rows omit `capability` and model inference is off | Populate task capability metadata or enable inference for this one workspace |
+| `mission_capability_requirements_unresolved` | No requirement could be derived | As above |
+| `role_outside_task_specialist_scope` | The task declares no such pair in `allowed_specialists` | Correct the task's canonical specialist scope |
+| `workspace_policy_not_granted` / `blocked:<cap>:capability_policy_denied` | The workspace policy does not grant the pair | Add the grant through the normal policy route |
+| `role_capability_not_registered` | No live workspace-scoped adapter provides it | Register a trusted native adapter |
+| `design_not_admissible:blocked` | Aggregated blocking design status | Inspect `diagnostics` |
+
+### Activation checklist for one staging workspace
+
+1. Confirm the workspace admission policy is enabled and lists each
+   engine/capability pair the missions will use.
+2. Confirm every admitted mission task carries its canonical
+   `allowed_specialists`. The scheduled processor already writes exactly one
+   pair per task. A task with no declared pairs is intentionally denied.
+3. If tasks do not carry capability metadata, enable bounded inference for
+   exactly one workspace:
+   - `KDO_DIRECTOR_WORKFORCE_MODEL_INFERENCE_ENABLED=true`
+   - `KDO_DIRECTOR_WORKFORCE_MODEL_INFERENCE_WORKSPACES=<single workspace id>`
+     (do not use `*`)
+4. Set `KDO_DIRECTOR_WORKFORCE_ADAPTIVE_DISPATCH_ENABLED=true` on **both** the
+   Director web service and the scheduler process that calls
+   `dispatch_mission`. If only the scheduler sets it, the Director returns
+   `adaptive_workforce_dispatch_disabled` and the inbox retries the dispatch.
+5. Verify on a staging mission: the assess response reports
+   `roster_source: adaptive`, `validation.status: VALIDATED`, the composed agents
+   bind only to the task pairs, and the worker waves complete. Prove an
+   unentitled mission returns `capability_gap_hold` rather than a fixed roster.
+6. Only after that evidence should the flag be enabled for the target
+   environment. Keep the workload dispatch allowlist and brand eligibility
+   controls unchanged.
+
+### Preserved invariants
+
+- Intelligence and design are not execution authority. Composition returns
+  `authority: advisory_only`, `execution_authority_granted: false`,
+  `external_action_authority_granted: false`.
+- Mission admission is not publishing authority. The publish handoff receipt
+  logic is untouched; nothing in this seam calls the publish route.
+- Scheduled brand-content missions stay Knowledge Base only:
+  `knowledge.retrieve_brand_material` and `content.draft_text`, with no
+  `content_intelligence` or internet research, because the per-task scope and the
+  publishing guard both forbid it.
+- Uncertain worker waves stay fail-closed: no automatic retry, no dispatch
+  around an unresolved wave, no finalization or publish before reconciliation.
+- No per-post human approval step was added. Already-admitted scheduled content
+  continues its autonomous bounded path.
+
+### Rollback
+
+Unset `KDO_DIRECTOR_WORKFORCE_ADAPTIVE_DISPATCH_ENABLED`. The scheduler returns
+to the persisted roster immediately. No migration, backfill or data deletion is
+required.
+
+### Known limitation
+
+The seam is only usable where canonical mission tasks carry
+`allowed_specialists`. The scheduled content path does. A generic mission source
+that never declares task-level specialist scope will receive an explicit
+`capability_gap_hold`; it is not widened from the workspace policy.

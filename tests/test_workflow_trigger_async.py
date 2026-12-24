@@ -4,8 +4,12 @@ import ast
 from pathlib import Path
 
 
-def test_workflow_trigger_awaits_scheduler_manager_result():
-    """The async manager must be awaited before its result is treated as a dict."""
+def test_workflow_trigger_never_calls_the_legacy_scheduler_manager():
+    """The manual endpoint must not fall through to BrandSchedulerManager.
+
+    Manual content enters the shared Director intake (or holds); the legacy
+    ``trigger_for_brand`` path is never invoked from this endpoint.
+    """
     source_path = (
         Path(__file__).resolve().parents[1]
         / "api"
@@ -20,11 +24,6 @@ def test_workflow_trigger_awaits_scheduler_manager_result():
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and node.name == "workflow_trigger"
     )
-    parents = {
-        child: parent
-        for parent in ast.walk(workflow_trigger)
-        for child in ast.iter_child_nodes(parent)
-    }
     calls = [
         node
         for node in ast.walk(workflow_trigger)
@@ -32,9 +31,12 @@ def test_workflow_trigger_awaits_scheduler_manager_result():
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "trigger_for_brand"
     ]
+    names = {
+        node.id for node in ast.walk(workflow_trigger) if isinstance(node, ast.Name)
+    }
 
-    assert len(calls) == 1
-    assert isinstance(parents[calls[0]], ast.Await)
+    assert calls == []
+    assert "BrandSchedulerManager" not in names
 
 
 def test_director_manual_trigger_enqueues_without_inline_proposal_processing():

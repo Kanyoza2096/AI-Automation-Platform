@@ -311,13 +311,60 @@ def test_dlq_refuses_unscoped_retrieval(tmp_path):
     assert "claim_token" not in _read_entries(path)[0]["payload"]
 
 
-def test_manual_dlq_job_missing_from_live_table_is_reconciled_against_tenant_archive():
+def test_manual_dlq_job_is_held_when_routing_is_disabled(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
+
+    from scheduler.brand_scheduler import BrandScheduler
+
+    class Queue:
+        def __init__(self):
+            self.pop_called = False
+            self.acked = []
+            self.rescheduled = []
+            self.resolved = []
+
+        def pop_retryable(self, *args, **kwargs):
+            self.pop_called = True
+            return []
+
+        def ack(self, value):
+            self.acked.append(value)
+            return True
+
+        def reschedule(self, *args, **kwargs):
+            self.rescheduled.append((args, kwargs))
+            return True
+
+        def resolve(self, *args, **kwargs):
+            self.resolved.append((args, kwargs))
+            return True
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(
+        id="brand-a", name="Brand A", workspace_id="workspace-a"
+    )
+    scheduler._job_service = SimpleNamespace()
+    scheduler._dead_letter_queue = Queue()
+    scheduler._metrics = SimpleNamespace(retry_attempts_total=0)
+
+    scheduler._retry_dead_letter_queue()
+
+    assert scheduler._dead_letter_queue.pop_called is False
+    assert scheduler._dead_letter_queue.acked == []
+    assert scheduler._dead_letter_queue.rescheduled == []
+    assert scheduler._dead_letter_queue.resolved == []
+
+
+def test_manual_dlq_job_is_resolved_without_legacy_retry_when_routing_is_enabled(monkeypatch):
     from types import SimpleNamespace
 
     from scheduler.brand_scheduler import BrandScheduler, DeadLetterQueue
 
+    monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
     entry = {
-        "id": 54,
+        "id": 55,
         "kind": "publish_failure",
         "workspace_id": "workspace-a",
         "payload": {
@@ -356,15 +403,10 @@ def test_manual_dlq_job_missing_from_live_table_is_reconciled_against_tenant_arc
 
     class JobService:
         def find_by_id(self, _job_id):
-            return None
+            raise AssertionError("manual DLQ entries must not be replayed")
 
-        async def find_archived_by_job_id(
-            self, job_id, *, brand_id, workspace_id
-        ):
-            assert job_id == "pub_20261205_manual_archived"
-            assert brand_id == "brand-a"
-            assert workspace_id == "workspace-a"
-            return {"job_id": job_id}
+        async def find_archived_by_job_id(self, *_args, **_kwargs):
+            raise AssertionError("manual DLQ entries must not be reconciled for replay")
 
     scheduler = BrandScheduler.__new__(BrandScheduler)
     scheduler.brand = SimpleNamespace(
@@ -376,6 +418,7 @@ def test_manual_dlq_job_missing_from_live_table_is_reconciled_against_tenant_arc
 
     scheduler._retry_dead_letter_queue()
 
-    assert scheduler._dead_letter_queue.acked == [entry]
+    assert scheduler._dead_letter_queue.acked == []
     assert scheduler._dead_letter_queue.rescheduled == []
-    assert scheduler._dead_letter_queue.resolved == []
+    assert len(scheduler._dead_letter_queue.resolved) == 1
+    assert scheduler._dead_letter_queue.resolved[0][0][0] == entry

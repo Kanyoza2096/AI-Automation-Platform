@@ -290,6 +290,326 @@ single decision path, blackboard wiring into the worker runtime.
 - Running pytest in this repo mutates tracked `*.pyc` files; restore with
   `git checkout -- '*.pyc'` before committing.
 
+## Phase 2: bounded adaptive swarm colony (2026-12-20)
+
+Branch `feat/director-bounded-swarm-colony` (from `staging`). Contract:
+`docs/DIRECTOR_BOUNDED_SWARM_COLONY.md`.
+
+- `migrations/234_director_bounded_swarm_colony.sql` - additive durable
+  blackboard (`director_colony_blackboard`), signals
+  (`director_colony_signals`) and atomic expiring claims
+  (`director_colony_claims`), with service-role-only RPCs and mission/workspace
+  scope checks. No existing object altered. Rollback statements in the file.
+- `services/director/orchestration/colony.py` - allocation (dependency blockers,
+  capability/engine matching, duplicate work, concurrency cap), claim lifecycle,
+  bounded peer context, result publication, cancellation-safe release.
+- `MissionRuntimeStore` gained colony read/publish/claim/release/expiry methods.
+- The live `POST /missions/{id}/orchestration/worker-wave` route now calls
+  `run_coordinated_wave`, which still delegates execution to `run_spawned_wave`.
+  Replay returns the persisted receipt; a reused key with a different agent set
+  is rejected.
+- New read/resolve routes are gated by
+  `KDO_DIRECTOR_COLONY_OBSERVABILITY_ENABLED`.
+- Deliberately did not touch `worker_loop.py` / `dispatch_gate.py` (PR #856) or
+  the `api.py` regions used by #853/#855/#857.
+- Verified locally: 28 colony unit tests, 3 colony API tests, 7 real PostgreSQL
+  migration/concurrency tests (PostgreSQL 17), 146 focused director tests, and a
+  broad director subset (1945 passed) with no new failures versus `staging`.
+- Open: revision path per task, full artifact bodies (currently bounded summary
+  plus `content_ref`), automatic blocker resolution (operator-only today).
+
+## Bounded swarm colony Phase 2 (2026-12-20, branch `feat/director-bounded-swarm-colony`, PR #862)
+
+- Durable colony substrate: migration 234 (`director_colony_blackboard`,
+  `director_colony_signals`, `director_colony_claims` + atomic RPCs),
+  `orchestration/colony.py` (`run_coordinated_wave`), and store wrappers.
+- The live `POST /missions/{id}/orchestration/worker-wave` route now calls
+  `_require_worker_wave_dispatch_context` after task-derived objectives/inputs
+  and before any colony claim. It requires Phase 4 PR #859's
+  `MissionOrchestrationRuntime.mission_context` and fails closed:
+  503 `worker_wave_context_unavailable:*` for missing builder/exception/None,
+  409 `worker_wave_context_blocked:<codes>` for blockers.
+- Do not merge #862 before #859. Both edit the same `run_mission_worker_wave`
+  block; resolve by keeping the guard call and `run_coordinated_wave`, dropping
+  #859's inline `wave_context` block.
+- Tests: `tests/test_director_colony.py` (31), `tests/test_director_colony_api.py` (3),
+  `tests/test_director_colony_dispatch_integration.py` (6),
+  `tests/test_director_colony_claims_postgres.py` (8, opt-in),
+  `tests/director/test_worker_wave_task_binding_contract.py` (13 incl. 2 guard contracts).
+- CI: colony tests added to `director-swarm-focused-tests.yml` (`swarm-focused` and
+  `worker-wave-postgres-concurrency`).
+
+## Abandoned pre-side-effect STALE recovery (2026-12-22, branch `fix/abandoned-pre-side-effect-stale-recovery`)
+
+Live symptom: 9 scheduled `content_publish` jobs sat `STALE`/`STALE_JOB` with a
+`post_publish` checkpoint `status=in_progress`, `current_step_state=running`,
+`next_step=select_topic`, `last_completed_step=NULL`, `attempt_count=0`, and no
+publish_outbox / action_outbox / external_execution_ledger row. STALE=9 crossed
+`HEALTH_DEGRADED_STALE=5`, so `JobStatsService` (and `job_service`) stayed
+degraded.
+
+Why nothing recovered them:
+- `sweep_failed_automation_jobs` scans only `FAILED` rows.
+- `sweep_expired_unstarted_scheduled_jobs` scans only `CREATED`/`QUEUED` rows
+  that never created a checkpoint.
+- `sweep_unrestorable_held_publish_jobs` matches only a checkpoint held
+  immediately before the publish step (`current_step_state='pending'`).
+- `recover_safe_pre_publish_stale_job` requires `attempt_count=1` +
+  `last_error_code='WORKFLOW_FAILED'` (these rows are attempt 0 / STALE_JOB).
+- Pure STALE backlog never dispatches the Director recovery lane: that path
+  needs `oldest_active_minutes>=360`, and STALE is excluded from "active".
+- The scheduler cannot resume a `scheduled` `content_publish` slot: its queued
+  drain archives `QUEUED` scheduled rows (zero replay), and the Director route
+  only accepts fresh slots, not checkpoint resume.
+
+Fix (additive, no schema change, no requeue, no publish):
+- `migrations/20261222090000_sweep_abandoned_pre_side_effect_stale_jobs.sql`:
+  `sweep_abandoned_pre_side_effect_stale_jobs(p_batch_size, p_after_updated_at,
+  p_after_id)`. Eligibility is deliberately narrow: `STALE` + `STALE_JOB` +
+  `scheduled` + `content_publish` + `attempt_count=0` + no post id + no publish
+  evidence in `result`; exactly one checkpoint matching job_id + PK + workspace +
+  brand + idempotency_key; `in_progress`/`running`; empty `external_action_state`
+  (proves no external step started, because `before_step` writes `starting` in
+  the same CAS); `next_step <> 'publish'`; no publish in `completed_steps` /
+  `step_outputs`; cursor is a contiguous restorable prefix; all three evidence
+  surfaces queryable AND empty. Disposition: snapshot job+checkpoint into
+  `automation_job_recovery_archive` (keeps the idempotency key so the slot can
+  never be recreated), bump `workflow_checkpoints.version` and set
+  `status='held'` (fences a partitioned-but-alive worker), then delete the live
+  STALE row. Missing evidence surface -> fail closed.
+- `services/failed_job_sweep.py::drain_abandoned_pre_side_effect_stale_jobs`
+  paginates the RPC; `failed_job_sweep_scheduler.run_failed_job_sweep_drain`
+  runs it every cycle with its own forward-only cursor.
+- Tests: `tests/test_abandoned_pre_side_effect_stale_recovery_migration.py` (9
+  static contracts), `tests/test_abandoned_pre_side_effect_stale_postgres.py`
+  (30 real-PostgreSQL tests, opt-in via
+  `KDO_ABANDONED_STALE_TEST_POSTGRES_DSN`, DB name must contain `test`), plus 3
+  unit tests in `tests/test_failed_job_sweep.py`.
+
+DELEGATED reconciliation defect (investigated here, implemented in #899): the
+scheduler hands `automation_job_id = automation_jobs.id` (PK) to the Director,
+which forwards it to the outbox. `core/publish_outbox.process_item` resolved the
+job with `JobService.find_by_id()`, which filters on the `job_id` column, so a PK
+never matched; and `mark_published` refused `DELEGATED -> PUBLISHED`. Result: all
+18 DELEGATED rows were stranded even when the publish succeeded (8 have
+published outbox rows with provider post IDs). Do not "fix" by mutating rows; the
+change must resolve by both `id` and `job_id` and add an explicit
+`DELEGATED -> PUBLISHED` reconciliation, separately reviewed.
+
+## Recovery sweep not executing despite applied migration (2026-12-22)
+
+Symptom: migration `sweep_abandoned_pre_side_effect_stale_jobs` applied
+(recorded `20261222105754`) but the 9 STALE/STALE_JOB `content_publish` rows
+were not archived, and Render logs showed no
+`autonomous_job_lifecycle_recovery_completed` /
+`autonomous_abandoned_pre_side_effect_stale_recovery_failed`.
+
+Root cause is deployment, not code. The only Render web service
+(`srv-dc1vqrafngtc738qfh40`, free plan) is **suspended for billing**
+(`suspenders: ["billing"]`, `service_suspended` event 2026-12-12T12:20:41Z,
+`/health/live` returns 503, zero logs for 7 days). Its newest deploy is
+`e76316677...` (2026-12-12, PR #702), NOT merge commit `c4f2b96`. That
+deployed artifact has only the legacy FAILED-only sweep
+(`run_failed_job_sweep_once` / `sweep_failed_automation_jobs`); the whole
+`run_failed_job_sweep_drain` + abandoned-STALE lane postdates it. So the SQL
+migration is ahead of the running code and nothing ever calls the RPC. The 3
+`WORKFLOW_FAILED` FAILED rows are protected by policy and must stay.
+
+Current `staging` code is correct: `main.lifespan` calls
+`start_failed_job_sweep_scheduler()` (main.py ~1443) and the periodic loop
+runs `run_failed_job_sweep_drain()` immediately. Regression guard:
+`tests/test_failed_job_sweep_startup_wiring.py` (wired into
+`dlq-recovery-regression.yml`). Remediation is operational: resume/upgrade the
+Render service so it deploys `c4f2b96`, or run the drain on an always-on
+process. Do not invoke the RPC or mutate job rows by hand.
+
+## DELEGATED job reconciliation defect (2026-12-22, branch `fix/delegated-job-publish-reconciliation`)
+
+Confirmed defect found while tracing PR #898: a scheduled slot handed to
+Director could publish successfully and still never close.
+
+- Identity split: the scheduler's durable handoff records
+  `automation_job_id = automation_jobs.id` (the primary key, required by
+  `evaluate_source_job_delegation` and `get_source_automation_job`), while
+  workflow publishers (`workflows/post_workflow.py`) record
+  `automation_jobs.job_id`. `JobService.find_by_id()` filters the `job_id`
+  column, so the outbox could never resolve the Director handoff and the job
+  stayed DELEGATED after a real publish.
+- `mark_published()` had no DELEGATED branch at all, so even a resolved
+  DELEGATED job raised instead of reconciling.
+- Fix: `JobService.resolve_job_identity()` resolves either identity, scoped to
+  one workspace (and optionally brand); two rows answering to one identifier
+  report `ambiguous_identity` and nothing is touched.
+  `mark_published(..., outbox_receipt=...)` closes DELEGATED -> PUBLISHED only
+  after `validate_publish_receipt` binds workspace/brand/idempotency/job
+  identity and `_attest_durable_publish_receipt` re-reads the durable
+  `publish_outbox` row (published + non-null post id). Nothing in that path
+  publishes; it only records an external fact.
+- `process_item` now leaves a DELEGATED job in DELEGATED while its publish runs
+  (there is no DELEGATED -> PUBLISHING edge) and leaves it DELEGATED on failure
+  paths too. Publish rejection for a delegated slot is deliberately an operator
+  reconciliation, not an automatic terminal state.
+- Also hardened `recover_safe_pre_publish_stale_job`: the outbox evidence guard
+  now checks both job identities, not only `job_id`.
+- No migration, no prod writes, no backfill. Existing orphaned DELEGATED rows
+  are not repaired automatically; the Director projection already reports them
+  as `mission_tasks_completed_job_still_delegated`.
+- Tests: `tests/test_delegated_job_publish_reconciliation.py` (48) plus a PK
+  case in `tests/test_job_service_safe_stale_recovery.py`.
+- Ordering guarantee (verified + regression-tested): publish -> receipt ->
+  `complete_publish_outbox` (lease-checked RPC) -> `_finalize_scheduled_post` ->
+  `_save` -> reconcile. The reconciler re-reads the row, so it can only close
+  the job after this worker durably owned `published`. A lost lease returns
+  before any job write and without `_save`, so a worker that lost the lease
+  cannot upsert its way to `published`.
+- Crash window: durable `published` outbox row + job still DELEGATED is
+  recoverable by re-running reconciliation from the durable row; nothing
+  republishes (the row is no longer claimable). No automatic sweep exists yet.
+- Not tightened on purpose: `published_at` is not required on the durable row.
+  Legacy stranded rows may predate that column being populated, and this path
+  exists to close them.
+- Known related gap (not fixed, needs a migration): the SQL sweep/recovery RPCs
+  in `20261215170000_autonomous_job_lifecycle_health_recovery.sql` compare
+  `publish_outbox.automation_job_id = automation_jobs.job_id`, so they also miss
+  PK-bound handoff rows. DELEGATED rows are excluded from those sweeps today.
+
+## Dynamic skill ecosystem phase 2: live worker-wave integration (2026-12-22)
+
+Branch `feat/director-dynamic-skill-ecosystem` (PR #900, base `staging` @
+`ebd577c`). Additive; adds migration `242_director_skill_ecosystem.sql`
+(**not applied to production**); no Render/credential/schedule changes.
+
+- `services/director/skills/wave_integration.py` joins `SkillPlan` to the live
+  wave. It resolves each persisted agent's `task_id`/`engine_id`/`capability`
+  to an ACTIVE, trusted, version-compatible, **native** skill in the live
+  `AdapterRegistry`; it refuses to invent agents, in-process steps or governed
+  handoff steps. Unsupported capabilities raise `SkillWaveHold` with the
+  planner's `SkillGap` records.
+- `run_coordinated_wave` plans before any colony claim. `run_spawned_wave`
+  executes the plan's dependency groups in order inside the existing wave
+  budget, records `skill_step_id`/`skill_id`/`skill_version` on results, and
+  adds the plan to the durable wave summary. A failed prerequisite skips its
+  dependants (`skill_dependency_not_completed:*`); an exhausted budget records
+  `wave_deadline_exhausted`, never a truncated adapter timeout.
+- Rollout flag `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` (default off).
+  Missing service or adapter registry falls back to the existing worker path.
+  A gap returns `status: skill_gap_hold`, `accepted: false`,
+  `requires_operator_attention: true`, no claim and no adapter call.
+- `SkillPlanRequest.expand_skill_dependencies` (default True) lets a live
+  per-task wave avoid re-expanding `requires_skills` into unspawned steps.
+- Publishing is untouched: scheduled dispatch still calls the governed
+  workload handoff with `publish_handoff=True`; no per-post approval added.
+  A `publish.handoff` skill is refused before dispatch.
+- Tests: `tests/test_director_skill_wave_integration.py` (17),
+  `tests/test_director_skill_wave_api.py` (2),
+  `tests/test_director_skill_wave_publish_regression.py` (1). CI workflow
+  `director-skill-ecosystem-tests.yml` now runs them and watches
+  `worker_loop.py` / `colony.py`.
+- Remaining gap: the plan is per-wave; there is no durable replay of a plan
+  against a changed catalogue, and no automatic retry of a gap hold.
+
+### Merge-conflict resolution + security audit (2026-12-22)
+
+- `origin/staging` merged into the branch (`b9afa916`). The only conflict was
+  this file, both sides appending at the end. Resolution keeps the newer staging
+  sections (abandoned pre-side-effect STALE recovery, recovery-sweep deployment
+  note) verbatim and in place, then the PR section. Nothing from staging was
+  removed.
+- Migration 242 was hardened to match the 234/240 pattern: RLS enabled on all
+  five tables and `ALL` revoked from `PUBLIC`, `anon`, `authenticated` **and**
+  `service_role`. Before this, Supabase default privileges left `service_role`
+  with full DML, so a backend bug could write a version/plan with no audit event
+  and flip `lifecycle` outside the transition RPC. Verified against a real
+  PostgreSQL 17 with Supabase-style `ALTER DEFAULT PRIVILEGES` installed.
+- `record_director_skill_version` now rejects a payload with no `workspace_id`
+  key and a non-`builtin` version with an empty workspace, so a tenant skill can
+  never become a global row visible to every workspace.
+- `SkillExecutor._execute_step` re-checks `ACTIVE` + trusted + `executable` at
+  execution time, so a skill disabled after planning is not invoked.
+- `SkillService.available_engines` fails closed on an unreadable
+  `AdapterRegistry.describe()` (in-process engines only -> gap) instead of
+  returning `None` (no engine constraint).
+- Tests: 97 skill tests pass (incl. the real-PostgreSQL migration test on PG 17)
+  plus the 5 related Director regression modules.
+- Residual risks are listed in `docs/DIRECTOR_DYNAMIC_SKILL_ECOSYSTEM.md`
+  section 10.1.
+
+### Execution-time enforcement + migration 242 integrity (2026-12-22)
+
+Follow-up on PR #900 after auditing the Phase 2 claim. The plan previously only
+changed dependency grouping; `run_spawned_wave` still called
+`runtime.execute_agent` directly, so `SkillExecutor`'s typed validation,
+journal and lineage were not on the live path.
+
+- `services/director/skills/runtime_binding.py` adds
+  `WaveSkillExecutionGuard`, called from inside `execute_agent` after
+  workspace authorization, execution authority, task binding and the durable
+  agent claim, and before `AdapterRegistry.invoke`. It re-reads the live
+  ACTIVE/trusted manifest, validates typed inputs/outputs, journals the step by
+  durable attempt key, and appends `skill-step` + `skill-manifest:<fingerprint>`
+  evidence. Replays return the recorded contribution without a second invoke.
+- `worker_loop` passes the guard into every claimed-agent execution and fails
+  closed with `worker_wave_skill_guard_required` if a plan has none. Invalid
+  typed output marks the step failed with `skill_output_schema_invalid` and is
+  never retried.
+- Migration 242 now adds `NOT VALID` FKs for execution->plan and
+  outcome->execution and rejects invented plan/execution ids, plan/mission
+  mismatches, cross-plan outcome bindings and authority claims on advisory
+  outcomes. Reused outcome ids with a different lineage raise
+  `skill_outcome_immutable_conflict`.
+- Tests: 9 execution tests (adapter invoked exactly once, same-process and
+  fresh-runtime durable replay do not invoke again), 2 PostgreSQL 17.12
+  migration tests, 106 skill tests and 280 focused Director tests pass.
+- `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` remains off; migration 242 is
+  not applied to production.
+
+## Dynamic Skill Ecosystem: three verified blockers closed (2026-12-22)
+
+Branch `fix/director-skill-ecosystem-blockers` (base `staging` @ `bd87f37`,
+which already contains PR #900 and migration 242). Additive; no migration, no
+Render/env change, `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED` stays OFF.
+
+1. **Truthful persistence observability** (`dc2b85d`).
+   `services/director/skills/persistence.py` adds `MonitoredSkillStore`, which
+   records each write outcome without changing read/write semantics.
+   `SkillService` now separates attachment (`durable`) from verified durability
+   (`durable_verified`) and exposes a `persistence` block (status, counters,
+   sanitized failure reason, reason codes). The exception message is never
+   leaked; `?probe_persistence=true` proves reachability without marking the
+   store verified.
+2. **Real native engine bindings** (`cdd7a7c`).
+   `services/director/skills/library.py` adds `NATIVE_ENGINE_TRACE` mapping all
+   five default-registry engines plus the optional System Testing engine to the
+   real adapter class, capability, scope and wave-executability. Binds
+   `kdo.skill.condition.brand_health` to `condition_engine` /
+   `calculate_brand_health` (read-only, workspace observations only). Registers
+   `meta_engine` (platform scope) and `kdo_system_testing` (optional
+   internal_write) as DISABLED with explicit reasons. No fabricated capability.
+3. **Bounded skill-wave budget** (`771fdfd`).
+   The KB-only retrieve -> draft chain declares 45s + 120s = 165s, above the
+   legacy 120s `MAX_RUN_SECONDS`. `MAX_SKILL_WAVE_SECONDS = 300` is the ceiling
+   for skill-bound waves. `build_wave_skill_plan` composes against the ceiling
+   and derives `effective_budget_seconds` (`budget_source` = `requested` or
+   `plan_critical_path` = critical + 5s margin), or holds explicitly when the
+   chain cannot fit. `run_spawned_wave` uses that as a floor; the legacy no-plan
+   path stays at 120s. `_run_skill_groups` skips (`wave_deadline_exhausted`)
+   rather than truncates a step when the remaining budget is below its declared
+   floor. Colony sizes the claim lease to the effective budget. Receipts record
+   `wave_budget_seconds` / `wave_budget_ceiling_seconds`.
+
+Tests: `tests/test_director_skill_native_bindings.py` (9),
+`tests/test_director_skill_wave_budget.py` (3), updated
+`tests/test_director_skill_wave_integration.py`. Both new files added to
+`.github/workflows/director-skill-ecosystem-tests.yml`. The skill suite is
+129 passed locally (Python 3.13); the PostgreSQL migration test is opt-in via
+`DIRECTOR_SKILL_TEST_DSN` and `psycopg`.
+
+Activation note: a PR is not production proof. Before enabling the wave flag,
+the effective budget (~170s for KB->draft) must be observed against the real
+adapter latency and the Render request/timeout budget; the persistence block
+must show `status: verified`; and `test_director_skill_wave_execution.py` plus
+the colony dispatch integration must be green in CI.
+
 ## Verifier process topology (2026-12-20, branch `feat/verifier-in-process`)
 
 The verifier no longer runs as a second Python/Uvicorn process in the main KDO

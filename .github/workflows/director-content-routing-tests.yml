@@ -1,0 +1,77 @@
+name: Director Content-Routing Regression
+
+on:
+  pull_request:
+    paths:
+      - "services/content_routing.py"
+      - "services/director/manual_content_intake.py"
+      - "services/director/scheduled_mission_requests.py"
+      - "services/director/scheduled_mission_processor.py"
+      - "scheduler/brand_scheduler.py"
+      - "scheduler/brand_discovery.py"
+      - "api/routers/bot_control.py"
+      - "api/routers/workflows.py"
+      - "tests/test_universal_brand_content_routing.py"
+      - "tests/test_scheduler_manual_publishing_fence.py"
+      - "tests/test_phase4_organism_lifecycle_integration.py"
+      - "tests/test_phase4_lifecycle_api.py"
+      - "tests/test_mission_context_assembly.py"
+      - "tests/test_manual_publish_queue_dispatch.py"
+      - "tests/test_workflow_trigger_async.py"
+      - "tests/test_manual_brand_scoped_director_dispatch.py"
+      - "tests/test_brand_scheduler_queued_jobs.py"
+      - "tests/test_scheduler_dependency_binding.py"
+      - "tests/test_director_mission_reconciliation_handoff.py"
+      - "tests/test_scheduler_director_brand_allowlist.py"
+      - "tests/test_manual_content_intake_idempotency.py"
+      - "tests/test_processor_eligibility_lookup_retry.py"
+      - "tests/test_scheduler_fence_job_state.py"
+      - "tests/test_content_routing_kill_switch.py"
+      - ".github/workflows/director-content-routing-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: director-content-routing-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  content-routing:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out pull request source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest beautifulsoup4
+      - name: Run universal content-routing and intake regressions
+        run: |
+          python -m pytest -q \
+            tests/test_universal_brand_content_routing.py \
+            tests/test_scheduler_manual_publishing_fence.py \
+            tests/test_manual_content_intake_idempotency.py \
+            tests/test_processor_eligibility_lookup_retry.py \
+            tests/test_scheduler_fence_job_state.py \
+            tests/test_content_routing_kill_switch.py
+      - name: Run Phase 4 lifecycle and routing-adjacent regressions
+        run: |
+          python -m pytest -q \
+            tests/test_phase4_organism_lifecycle_integration.py \
+            tests/test_phase4_lifecycle_api.py \
+            tests/test_mission_context_assembly.py \
+            tests/test_manual_publish_queue_dispatch.py \
+            tests/test_workflow_trigger_async.py \
+            tests/test_manual_brand_scoped_director_dispatch.py \
+            tests/test_brand_scheduler_queued_jobs.py \
+            tests/test_scheduler_dependency_binding.py \
+            tests/test_director_mission_reconciliation_handoff.py \
+            tests/test_scheduler_director_brand_allowlist.py

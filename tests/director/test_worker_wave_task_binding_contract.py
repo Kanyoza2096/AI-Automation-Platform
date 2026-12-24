@@ -88,7 +88,7 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
             node for node in ast.walk(route)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "run_spawned_wave"
+            and node.func.id == "run_coordinated_wave"
         ]
         self.assertEqual(len(calls), 1)
         kwargs = {item.arg: item.value for item in calls[0].keywords}
@@ -96,6 +96,76 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
         self.assertEqual(kwargs["objectives"].id, "derived_objectives")
         self.assertIsInstance(kwargs["inputs_by_agent"], ast.Name)
         self.assertEqual(kwargs["inputs_by_agent"].id, "derived_inputs")
+
+    def test_worker_wave_runs_phase4_context_guard_before_colony_claims(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "run_mission_worker_wave"
+        )
+        guard_calls = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_require_worker_wave_dispatch_context"
+        ]
+        colony_calls = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "run_coordinated_wave"
+        ]
+        self.assertEqual(len(guard_calls), 1)
+        self.assertEqual(len(colony_calls), 1)
+        self.assertLess(guard_calls[0].lineno, colony_calls[0].lineno)
+        self.assertEqual(len(guard_calls[0].args), 1)
+        self.assertIsInstance(guard_calls[0].args[0], ast.Name)
+        self.assertEqual(guard_calls[0].args[0].id, "runtime")
+        kwargs = {item.arg: item.value for item in guard_calls[0].keywords}
+        self.assertEqual(set(kwargs), {
+            "mission_id", "workspace_id", "agent_ids",
+            "wave_budget_seconds", "brief",
+        })
+        self.assertIsInstance(kwargs["agent_ids"], ast.Attribute)
+        self.assertEqual(kwargs["agent_ids"].attr, "agent_ids")
+        self.assertIsInstance(kwargs["wave_budget_seconds"], ast.Attribute)
+        self.assertEqual(kwargs["wave_budget_seconds"].attr, "timeout_seconds")
+        self.assertIsInstance(kwargs["brief"], ast.Call)
+        self.assertEqual(kwargs["brief"].func.id, "next")
+        self.assertIsInstance(kwargs["brief"].args[0], ast.Call)
+        self.assertEqual(kwargs["brief"].args[0].func.id, "iter")
+
+    def test_worker_wave_context_guard_has_no_fail_open_branch(self):
+        helper = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_require_worker_wave_dispatch_context"
+        )
+        raised_codes = set()
+        for node in ast.walk(helper):
+            if not (
+                isinstance(node, ast.Raise)
+                and isinstance(node.exc, ast.Call)
+                and isinstance(node.exc.func, ast.Name)
+                and node.exc.func.id == "HTTPException"
+            ):
+                continue
+            for argument in node.exc.args:
+                if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                    raised_codes.add(argument.value)
+        self.assertIn("worker_wave_context_unavailable:phase4_not_deployed", raised_codes)
+        self.assertIn("worker_wave_context_unavailable:assembly_failed", raised_codes)
+        self.assertIn("worker_wave_context_unavailable:no_derivable_route", raised_codes)
+        self.assertFalse(any(
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "context"
+                for target in node.targets
+            )
+            and isinstance(node.value, ast.Constant)
+            and node.value.value is None
+            for node in ast.walk(helper)
+        ))
 
     def test_worker_wave_hydrates_only_bounded_persisted_editorial_inputs(self):
         route = next(
@@ -108,7 +178,7 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
         }
         self.assertIn("inputs_preview", constants)
-        for field in ("topic", "brief", "brand_name", "audience", "voice", "platform", "source_material"):
+        for field in ("topic", "brief", "brand_name", "brand_slug", "audience", "voice", "platform", "source_material"):
             self.assertIn(field, constants)
         self.assertIn("safe_preview", {
             node.id for node in ast.walk(route) if isinstance(node, ast.Name)
