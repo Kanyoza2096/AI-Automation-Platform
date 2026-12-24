@@ -1,9 +1,14 @@
 """Drop privileges before exec'ing the existing KDO web and worker processes.
 
-Honcho runs as root solely so the verifier launcher can read its dedicated
-Render secret file. Root-launched code is loaded from the immutable
-/opt/kdo-supervisor tree; ordinary app workloads return to /app only after
-privileges have been dropped.
+Honcho runs as root so this launcher can drop each workload to its dedicated
+UID/GID. Root-launched code is loaded from the immutable /opt/kdo-supervisor
+tree; ordinary app workloads return to /app only after privileges have been
+dropped.
+
+Verifier configuration is no longer read from a dedicated secret file. The web
+process hosts the verifier in-process and inherits ``KDO_VERIFICATION_*`` from
+the service environment exactly like the rest of the backend configuration. The
+worker process never receives those variables.
 """
 from __future__ import annotations
 
@@ -28,35 +33,8 @@ COMMANDS = {
 }
 
 
-def _verifier_environment() -> dict[str, str]:
-    """Read the dedicated verifier secret file as root for the web process.
-
-    The main web process now hosts the verifier in-process, so it needs the
-    verifier configuration that the separate verifier process used to receive.
-    Only the root supervisor reads the file; the values are handed to the web
-    process through its exec environment and never logged.
-
-    The worker process does not receive them. When the file is absent or
-    invalid the web process starts without verifier configuration and the
-    in-process verifier fails closed with 503 responses.
-    """
-    try:
-        from services.verification import process_launcher as verifier_launcher
-    except Exception as exc:
-        print(
-            f"kdo_verification_config_unavailable: import_error={type(exc).__name__}",
-            flush=True,
-        )
-        return {}
-
-    if not verifier_launcher.SECRET_FILE.is_file():
-        return {}
-    try:
-        return dict(verifier_launcher._load_config())
-    except Exception as exc:
-        reason = verifier_launcher._safe_validation_reason(exc)
-        print(f"kdo_verification_config_unavailable: {reason}", flush=True)
-        return {}
+def _has_verifier_configuration(env: dict[str, str]) -> bool:
+    return any(key.startswith(VERIFIER_ENV_PREFIX) for key in env)
 
 
 def _ensure_reviewer_caller(env: dict[str, str]) -> None:
@@ -88,19 +66,21 @@ def main() -> None:
     target = sys.argv[1]
     env = {
         key: value for key, value in os.environ.items()
-        if not key.startswith(VERIFIER_ENV_PREFIX)
-        and key not in {"PYTHONPATH", "PYTHONHOME"}
+        if key not in {"PYTHONPATH", "PYTHONHOME"}
     }
     if target == "web":
         port = str(env.get("PORT") or "10000").strip()
         if not port.isdigit() or not 1 <= int(port) <= 65535:
             raise SystemExit("kdo_web_port_invalid")
-        verifier_env = _verifier_environment()
-        if verifier_env:
-            env.update(verifier_env)
+        if _has_verifier_configuration(env):
             _ensure_reviewer_caller(env)
         command = [*COMMANDS[target], f"0.0.0.0:{port}"]
     else:
+        # Least privilege: the engineering worker never needs verifier keys.
+        env = {
+            key: value for key, value in env.items()
+            if not key.startswith(VERIFIER_ENV_PREFIX)
+        }
         command = COMMANDS[target]
 
     os.setgroups([])

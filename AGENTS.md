@@ -639,12 +639,12 @@ Render service. It is composed into `main:app` in the same interpreter.
   `InProcessVerificationReadinessProbe` (sync probes run via `asyncio.to_thread`).
   `services.verification.integration` is import-light: it does not load the
   verifier runtime or `ai.gateway` at module import.
-- `services/kdo_process_launcher.py` now reads `/etc/secrets/kdo-verification.json`
-  as root and injects it into the **web** process only; the worker still gets no
-  `KDO_VERIFICATION_*`. If the deployment overrides `LLM_ALLOWED_CALLERS`, the
-  launcher appends `verification_reviewer` for the web process while preserving
-  existing entries (`*`/`all` untouched), matching the former standalone
-  verifier caller policy.
+- `services/kdo_process_launcher.py` passes `KDO_VERIFICATION_*` through from
+  the service environment to the **web** process only (the worker still gets
+  none); it no longer reads `/etc/secrets/kdo-verification.json`. If the
+  deployment overrides `LLM_ALLOWED_CALLERS`, the launcher appends
+  `verification_reviewer` for the web process while preserving existing entries
+  (`*`/`all` untouched), matching the former standalone verifier caller policy.
 - `Procfile` no longer has a `verifier:` entry. Standalone verifier code remains
   for rollback / process-isolated deployments.
 - Security note: the web process now holds the verifier signing key (inherent to

@@ -1,33 +1,46 @@
-"""Root supervisor for the isolated in-container verifier process.
+"""Root supervisor for the optional standalone verifier process.
 
-The only code path that reads the verifier secret file is this supervisor.
-It passes a strict, minimal environment to a dedicated unprivileged UID.
-The supervisor and verifier code are loaded from the immutable root-owned
-/opt/kdo-supervisor source tree, never the botuser-writable /app tree.
+The verifier normally runs in-process on the main application. This supervisor
+remains for operators who want the verifier in its own process, but it no longer
+reads a dedicated secret file: configuration is inherited from the process
+environment exactly like the main backend, validated once, and handed to a
+dedicated unprivileged UID. The supervisor and verifier code are loaded from the
+immutable root-owned /opt/kdo-supervisor source tree, never the botuser-writable
+/app tree.
 """
 from __future__ import annotations
 
 import ctypes
-import hashlib
-import json
 import os
 import signal
 import sys
 import threading
-from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from services.verification.runtime import (
     DPOP_REDIS_TOKEN_ENV,
+    MAX_CHAIN_RECORDS_ENV,
     REQUIRED_ENVIRONMENT,
+    REVIEWER_CALLER_ENV,
+    REVIEWER_MAX_TOKENS_ENV,
+    REVIEWER_PROVIDERS_ENV,
     VerificationRuntimeConfig,
     VerificationRuntimeConfigurationError,
 )
 
-SECRET_FILE = Path("/etc/secrets/kdo-verification.json")
 VERIFIER_UID = 1001
 VERIFIER_GID = 1001
 PORT = "10001"
+BIND_HOST_ENV = "KDO_VERIFICATION_BIND_HOST"
+
+KNOWN_ENVIRONMENT = (
+    *REQUIRED_ENVIRONMENT,
+    DPOP_REDIS_TOKEN_ENV,
+    REVIEWER_CALLER_ENV,
+    REVIEWER_PROVIDERS_ENV,
+    REVIEWER_MAX_TOKENS_ENV,
+    MAX_CHAIN_RECORDS_ENV,
+)
 
 # Only provider credentials and harmless provider controls required by the
 # independent reviewer are inherited. No general platform environment passes.
@@ -42,77 +55,24 @@ REVIEWER_ENV_ALLOWLIST = frozenset({
 })
 
 
-def _load_config() -> dict[str, str]:
-    metadata = SECRET_FILE.stat()
-    mode = metadata.st_mode & 0o777
-    # Render Docker secret files can be group-owned by GID 1000 so the
-    # service user can access them. This root supervisor reads the file before
-    # launching the verifier, then clears supplementary groups and drops to
-    # UID/GID 1001; the verifier never receives filesystem access to the file.
-    # Accept only root ownership, the documented Render group, and restrictive
-    # modes with no permissions for "other".
-    if (
-        metadata.st_uid != 0
-        or metadata.st_gid not in {0, 1000}
-        or mode not in {0o400, 0o440, 0o600, 0o640}
-    ):
-        raise ValueError("verifier_secret_file_permissions_invalid")
-    if metadata.st_size > 65536:
-        raise ValueError("verifier_secret_file_too_large")
+def _load_config(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return the verifier variables present in the process environment.
 
-    # Read once so the fingerprint and parsed document always describe the
-    # same mounted bytes. The digest is diagnostic only; never log file data.
-    payload = SECRET_FILE.read_bytes()
-    fingerprint = hashlib.sha256(payload).hexdigest()
-    try:
-        document = payload.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError(
-            "verifier_secret_file_utf8_invalid "
-            f"bytes={len(payload)} sha256={fingerprint}"
-        ) from exc
-
-    def reject_duplicate_members(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("verifier_secret_file_duplicate_key")
-            result[key] = value
-        return result
-
-    try:
-        raw = json.loads(document, object_pairs_hook=reject_duplicate_members)
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            "verifier_secret_file_json_invalid "
-            f"line={exc.lineno} column={exc.colno} position={exc.pos} "
-            f"bytes={len(payload)} sha256={fingerprint}"
-        ) from exc
-
-    if not isinstance(raw, dict):
-        raise ValueError("verifier_secret_file_must_be_object")
-    allowed = set(REQUIRED_ENVIRONMENT) | {
-        "KDO_VERIFICATION_REVIEWER_CALLER",
-        "KDO_VERIFICATION_REVIEWER_ALLOWED_PROVIDERS",
-        "KDO_VERIFICATION_REVIEWER_MAX_TOKENS",
-        "KDO_VERIFICATION_MAX_CHAIN_RECORDS",
-        DPOP_REDIS_TOKEN_ENV,
+    ``VerificationRuntimeConfig.from_environment`` performs the strict typed
+    validation and raises when a required value is missing or malformed. Only
+    variable names, never values, appear in the raised error.
+    """
+    source = os.environ if environ is None else environ
+    VerificationRuntimeConfig.from_environment(source)
+    return {
+        name: str(source[name]).strip()
+        for name in KNOWN_ENVIRONMENT
+        if str(source.get(name) or "").strip()
     }
-    unknown = set(raw) - allowed
-    if unknown:
-        raise ValueError("verifier_secret_file_contains_unknown_keys")
-    if any(not isinstance(k, str) or not isinstance(v, str) for k, v in raw.items()):
-        raise ValueError("verifier_secret_file_values_must_be_strings")
-    missing = set(REQUIRED_ENVIRONMENT) - set(raw)
-    if missing:
-        raise ValueError("verifier_secret_file_missing_required_keys")
-    # Reuse the runtime's strict format and origin validation before exec.
-    VerificationRuntimeConfig.from_environment(raw)
-    return raw
 
 
 def _safe_validation_reason(exc: Exception) -> str:
-    """Return diagnostic categories only; never include secret-file values."""
+    """Return diagnostic categories only; never include configuration values."""
     if isinstance(exc, VerificationRuntimeConfigurationError):
         details = []
         if exc.missing:
@@ -120,19 +80,6 @@ def _safe_validation_reason(exc: Exception) -> str:
         if exc.invalid:
             details.append("invalid_keys=" + ",".join(sorted(exc.invalid)))
         return "runtime_config_invalid " + " ".join(details)
-    if isinstance(exc, json.JSONDecodeError):
-        # Position metadata helps distinguish a BOM/encoding issue from a
-        # truncated or malformed mounted secret file. Never log source text.
-        return (
-            "json_invalid "
-            f"line={exc.lineno} column={exc.colno} position={exc.pos}"
-        )
-    if isinstance(exc, OSError):
-        return f"file_io_error errno={exc.errno}"
-    if isinstance(exc, ValueError):
-        code = str(exc)
-        if code.startswith("verifier_secret_file_"):
-            return code
     return "configuration_invalid"
 
 
@@ -145,7 +92,7 @@ def _child_environment(config: dict[str, str]) -> dict[str, str]:
     # Never inherit a broad gateway caller allowlist into the verifier.
     env["LLM_ALLOWED_CALLERS"] = "verification_reviewer"
     env["PORT"] = PORT
-    env["KDO_VERIFICATION_BIND_HOST"] = "127.0.0.1"
+    env[BIND_HOST_ENV] = "127.0.0.1"
     env["PYTHONUNBUFFERED"] = "1"
     env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
     env["HOME"] = "/home/kdo-verifier"
@@ -191,29 +138,19 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _forward_signal)
     signal.signal(signal.SIGINT, _forward_signal)
 
-    disabled_reason: str | None = None
+    try:
+        config = _load_config()
+    except (VerificationRuntimeConfigurationError, ValueError) as exc:
+        # Configuration comes from the process environment, so a bad value will
+        # not fix itself. Fail closed instead of running without a verifier.
+        print(
+            f"kdo_verification_disabled: {_safe_validation_reason(exc)}",
+            flush=True,
+        )
+        raise SystemExit(1)
+    child_env = _child_environment(config)
+
     while not _stop_requested:
-        try:
-            if not SECRET_FILE.is_file():
-                if disabled_reason != "absent":
-                    print("kdo_verification_disabled: dedicated secret file absent", flush=True)
-                disabled_reason = "absent"
-                _stop_event.wait(30)
-                continue
-            config = _load_config()
-            child_env = _child_environment(config)
-            disabled_reason = None
-        except (OSError, ValueError, json.JSONDecodeError, VerificationRuntimeConfigurationError) as exc:
-            reason = _safe_validation_reason(exc)
-            if disabled_reason != reason:
-                print(f"kdo_verification_disabled: {reason}", flush=True)
-            disabled_reason = reason
-            _stop_event.wait(30)
-            continue
-
-        if _stop_requested:
-            break
-
         supervisor_pid = os.getpid()
         pid = os.fork()
         if pid == 0:

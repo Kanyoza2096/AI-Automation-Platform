@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import base64
-import json
 import sys
-from types import SimpleNamespace
-from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -12,8 +9,11 @@ from fastapi.testclient import TestClient
 
 from services import kdo_process_launcher
 from services.verification import process_launcher
-from services.verification.runtime import DPOP_REDIS_TOKEN_ENV
 from services.verification import proxy as verification_proxy
+from services.verification.runtime import (
+    DPOP_REDIS_TOKEN_ENV,
+    VerificationRuntimeConfigurationError,
+)
 
 
 def _valid_verifier_config() -> dict[str, str]:
@@ -36,72 +36,88 @@ def _valid_verifier_config() -> dict[str, str]:
     }
 
 
-def _mock_root_owned_secret_stat(monkeypatch, secret_file: Path, *, mode=0o600, uid=0, gid=0):
-    real_stat = Path.stat
-
-    def fake_stat(path, *args, **kwargs):
-        if path == secret_file:
-            return SimpleNamespace(
-                st_size=len(secret_file.read_bytes()),
-                st_mode=mode,
-                st_uid=uid,
-                st_gid=gid,
-            )
-        return real_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", fake_stat)
-
-
-def test_app_launcher_drops_verifier_environment_before_exec(monkeypatch):
-    captured = {}
-    monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
+def _capture_launch(monkeypatch):
+    captured: dict[str, object] = {}
     monkeypatch.setattr(kdo_process_launcher.os, "geteuid", lambda: 0)
     monkeypatch.setattr(kdo_process_launcher.os, "setgroups", lambda groups: captured.setdefault("groups", groups))
     monkeypatch.setattr(kdo_process_launcher.os, "setgid", lambda gid: captured.setdefault("gid", gid))
     monkeypatch.setattr(kdo_process_launcher.os, "setuid", lambda uid: captured.setdefault("uid", uid))
     monkeypatch.setattr(kdo_process_launcher.os, "chdir", lambda path: captured.setdefault("cwd", path))
-    monkeypatch.setattr(kdo_process_launcher.os, "execvpe", lambda executable, args, env: captured.update(executable=executable, args=args, env=env))
+    monkeypatch.setattr(
+        kdo_process_launcher.os,
+        "execvpe",
+        lambda executable, args, env: captured.update(executable=executable, args=args, env=env),
+    )
+    return captured
+
+
+def test_web_launcher_inherits_verifier_environment_from_process(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
+    captured = _capture_launch(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgresql://app/db")
-    monkeypatch.setenv("KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64", "must-not-reach-app")
-    monkeypatch.setenv("KDO_VERIFICATION_DATABASE_URL", "must-not-reach-app")
+    monkeypatch.setenv("PORT", "10000")
+    for key, value in _valid_verifier_config().items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setenv("PYTHONPATH", "/app/attacker-controlled")
     monkeypatch.setenv("PYTHONHOME", "/app/attacker-controlled")
 
     kdo_process_launcher.main()
 
+    env = captured["env"]
     assert captured["uid"] == 1000
     assert captured["gid"] == 1002
     assert captured["groups"] == []
     assert captured["cwd"] == "/app"
-    assert captured["env"]["DATABASE_URL"] == "postgresql://app/db"
-    assert "PYTHONPATH" not in captured["env"]
-    assert "PYTHONHOME" not in captured["env"]
-    assert not any(key.startswith("KDO_VERIFICATION_") for key in captured["env"])
+    assert env["DATABASE_URL"] == "postgresql://app/db"
+    # Verifier configuration now arrives exactly like the rest of the backend.
+    for key, value in _valid_verifier_config().items():
+        assert env[key] == value
+    assert "PYTHONPATH" not in env
+    assert "PYTHONHOME" not in env
 
 
-def test_verifier_secret_file_accepts_strict_complete_configuration(monkeypatch, tmp_path: Path):
-    secret_file = tmp_path / "kdo-verification.json"
-    secret_file.write_text(json.dumps(_valid_verifier_config()), encoding="utf-8")
-    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
-    _mock_root_owned_secret_stat(monkeypatch, secret_file)
+def test_web_launcher_adds_reviewer_caller_when_verifier_configured(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
+    captured = _capture_launch(monkeypatch)
+    monkeypatch.setenv("PORT", "10000")
+    monkeypatch.setenv("LLM_ALLOWED_CALLERS", "content,director")
+    monkeypatch.setenv("KDO_VERIFICATION_VERIFIER_ID", "kdo-verifier")
 
-    loaded = process_launcher._load_config()
+    kdo_process_launcher.main()
+
+    assert captured["env"]["LLM_ALLOWED_CALLERS"] == (
+        "content,director,verification_reviewer"
+    )
+
+
+def test_web_launcher_without_verifier_config_leaves_caller_policy(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "web"])
+    captured = _capture_launch(monkeypatch)
+    monkeypatch.setenv("PORT", "10000")
+    monkeypatch.setenv("LLM_ALLOWED_CALLERS", "content,director")
+    monkeypatch.delenv("KDO_VERIFICATION_VERIFIER_ID", raising=False)
+
+    kdo_process_launcher.main()
+
+    assert captured["env"]["LLM_ALLOWED_CALLERS"] == "content,director"
+
+
+def test_verifier_env_config_accepts_strict_complete_configuration():
+    loaded = process_launcher._load_config(_valid_verifier_config())
 
     assert set(loaded) == set(_valid_verifier_config())
     assert loaded["KDO_VERIFICATION_PUBLIC_ORIGIN"] == "https://kdo.example.com"
     assert loaded[DPOP_REDIS_TOKEN_ENV] == "upstash-test-token"
 
 
-def test_verifier_secret_file_rejects_unknown_keys(monkeypatch, tmp_path: Path):
+def test_verifier_env_config_rejects_missing_required_key():
     config = _valid_verifier_config()
-    config["SERVICE_ROLE_KEY"] = "must-not-be-accepted"
-    secret_file = tmp_path / "kdo-verification.json"
-    secret_file.write_text(json.dumps(config), encoding="utf-8")
-    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
-    _mock_root_owned_secret_stat(monkeypatch, secret_file)
+    config.pop("KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64")
 
-    with pytest.raises(ValueError, match="unknown_keys"):
-        process_launcher._load_config()
+    with pytest.raises(VerificationRuntimeConfigurationError) as excinfo:
+        process_launcher._load_config(config)
+
+    assert "KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64" in excinfo.value.missing
 
 
 def test_verifier_child_environment_is_minimal(monkeypatch):
@@ -176,41 +192,9 @@ def test_verification_proxy_forwards_only_dpop_credentials(monkeypatch):
     assert captured["client_options"]["trust_env"] is False
 
 
-@pytest.mark.parametrize(
-    "mode,uid,gid",
-    [
-        (0o644, 0, 0),
-        (0o600, 1000, 0),
-        (0o600, 0, 1002),
-        (0o660, 0, 0),
-    ],
-)
-def test_verifier_secret_file_rejects_app_readable_or_untrusted_ownership(
-    monkeypatch, tmp_path: Path, mode, uid, gid
-):
-    secret_file = tmp_path / "kdo-verification.json"
-    secret_file.write_text(json.dumps(_valid_verifier_config()), encoding="utf-8")
-    monkeypatch.setattr(process_launcher, "SECRET_FILE", secret_file)
-    _mock_root_owned_secret_stat(
-        monkeypatch, secret_file, mode=mode, uid=uid, gid=gid
-    )
-
-    with pytest.raises(ValueError, match="permissions_invalid"):
-        process_launcher._load_config()
-
-
 def test_engineering_worker_uses_its_own_uid_and_cannot_write_app_code(monkeypatch):
-    captured = {}
     monkeypatch.setattr(sys, "argv", ["kdo_process_launcher", "worker"])
-    monkeypatch.setattr(kdo_process_launcher.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(kdo_process_launcher.os, "setgroups", lambda groups: captured.setdefault("groups", groups))
-    monkeypatch.setattr(kdo_process_launcher.os, "setgid", lambda gid: captured.setdefault("gid", gid))
-    monkeypatch.setattr(kdo_process_launcher.os, "setuid", lambda uid: captured.setdefault("uid", uid))
-    monkeypatch.setattr(kdo_process_launcher.os, "chdir", lambda path: captured.setdefault("cwd", path))
-    monkeypatch.setattr(
-        kdo_process_launcher.os, "execvpe",
-        lambda executable, args, env: captured.update(executable=executable, args=args, env=env),
-    )
+    captured = _capture_launch(monkeypatch)
     monkeypatch.setenv("KDO_VERIFICATION_SIGNING_PRIVATE_KEY_B64", "must-not-reach-worker")
     monkeypatch.setenv("PYTHONPATH", "/app/attacker-controlled")
 
@@ -225,15 +209,11 @@ def test_engineering_worker_uses_its_own_uid_and_cannot_write_app_code(monkeypat
     assert not any(key.startswith("KDO_VERIFICATION_") for key in captured["env"])
 
 
-@pytest.mark.parametrize(
-    "error,expected",
-    [
-        (ValueError("verifier_secret_file_permissions_invalid"), "verifier_secret_file_permissions_invalid"),
-        (json.JSONDecodeError("bad json", "{}", 1), "json_invalid"),
-        (OSError(13, "permission denied"), "file_io_error errno=13"),
-    ],
-)
-def test_verifier_diagnostics_report_safe_validation_categories(error, expected):
-    reason = process_launcher._safe_validation_reason(error)
-    assert reason == expected
-    assert "postgresql://" not in reason
+def test_verifier_diagnostics_report_safe_validation_categories():
+    missing = VerificationRuntimeConfigurationError(missing=["KDO_VERIFICATION_VERIFIER_ID"])
+    reason = process_launcher._safe_validation_reason(missing)
+    assert reason == "runtime_config_invalid missing_keys=KDO_VERIFICATION_VERIFIER_ID"
+
+    generic = process_launcher._safe_validation_reason(ValueError("postgresql://user:pass@db"))
+    assert generic == "configuration_invalid"
+    assert "postgresql://" not in generic
