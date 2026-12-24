@@ -318,7 +318,6 @@ def test_operator_provider_verification_marks_cloudflare_as_fallback(monkeypatch
 def test_operator_provider_verification_bounds_slow_provider_and_preserves_other_check(monkeypatch):
     import asyncio
     import json
-    import time
     from types import SimpleNamespace
     import api.routers.ai_config as ai_config
 
@@ -326,7 +325,6 @@ def test_operator_provider_verification_bounds_slow_provider_and_preserves_other
 
     class FakeGateway:
         def complete_structured(self, prompt, **kwargs):
-            time.sleep(0.15)
             return SimpleNamespace(
                 ok=True,
                 provider="nvidia_nim",
@@ -354,14 +352,24 @@ def test_operator_provider_verification_bounds_slow_provider_and_preserves_other
                 reason="",
             )
 
-    monkeypatch.setattr("ai.gateway.get_llm_gateway", lambda: FakeGateway())
-    started = time.monotonic()
-    response = asyncio.run(
-        ai_config.run_ai_provider_verification(
+    gateway = FakeGateway()
+
+    async def slow_async_wrap(fn, *args, **kwargs):
+        if getattr(fn, "__name__", "") == "complete_structured":
+            await asyncio.sleep(0.15)
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(ai_config, "_async_wrap", slow_async_wrap)
+    monkeypatch.setattr("ai.gateway.get_llm_gateway", lambda: gateway)
+    async def run_check():
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        response = await ai_config.run_ai_provider_verification(
             ctx=SimpleNamespace(workspace_id="ws-verification-test")
         )
-    )
-    elapsed = time.monotonic() - started
+        return response, loop.time() - started
+
+    response, elapsed = asyncio.run(run_check())
     payload = json.loads(response.body)
 
     assert elapsed < 0.12
