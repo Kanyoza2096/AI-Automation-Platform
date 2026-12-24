@@ -338,6 +338,7 @@ async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin
     It does not read Gmail, persist messages, create ActionIntents, or dispatch
     Director missions.
     """
+    import asyncio
     import uuid
     from ai.gateway import get_llm_gateway
 
@@ -419,50 +420,68 @@ async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin
     routine_error = None
     director_error = None
 
-    try:
-        routine_result = await _async_wrap(
-            gateway.complete_structured,
-            (
-                "Classify this entirely synthetic email for its recipient. "
-                "The message is: 'Your weekly service summary is ready.' "
-                "Return category FYI, a confidence value from 0 to 1, and a short reason."
-            ),
-            schema_hint=(
-                'Return one JSON object with keys "category", "confidence", and "reason".'
-            ),
-            workspace_id=workspace_id,
-            temperature=0.0,
-            max_tokens=180,
-            required_keys=["category", "confidence", "reason"],
-            caller="email_triage",
-            correlation_id=f"kdo-ai-verify-{run_id}-routine",
-        )
-    except Exception as exc:
-        routine_error = f"gateway_exception:{type(exc).__name__}"
+    async def run_routine_check():
+        try:
+            return await _async_wrap(
+                gateway.complete_structured,
+                (
+                    "Classify this entirely synthetic email for its recipient. "
+                    "The message is: 'Your weekly service summary is ready.' "
+                    "Return category FYI, a confidence value from 0 to 1, and a short reason."
+                ),
+                schema_hint=(
+                    'Return one JSON object with keys "category", "confidence", and "reason".'
+                ),
+                workspace_id=workspace_id,
+                temperature=0.0,
+                max_tokens=180,
+                required_keys=["category", "confidence", "reason"],
+                caller="email_triage",
+                correlation_id=f"kdo-ai-verify-{run_id}-routine",
+            )
+        except Exception as exc:
+            return exc
 
-    try:
-        director_result = await gateway.complete_async_structured(
-            (
-                "Synthesize these fictional specialist observations. "
-                "Observer A reports the service is stable. Observer B reports "
-                "intermittent latency. Observer C says the available sample is "
-                "too small to establish a trend. Produce a cautious synthesis, "
-                "state the disagreement, and recommend the next evidence to collect. "
-                "This is advisory analysis only; do not execute or dispatch anything."
-            ),
-            schema_hint=(
-                'Return one JSON object with keys "executive_assessment", '
-                '"disagreements", and "recommendation".'
-            ),
-            workspace_id=workspace_id,
-            temperature=0.1,
-            max_tokens=480,
-            required_keys=["executive_assessment", "disagreements", "recommendation"],
-            caller="director",
-            correlation_id=f"kdo-ai-verify-{run_id}-director",
-        )
-    except Exception as exc:
-        director_error = f"gateway_exception:{type(exc).__name__}"
+    async def run_director_check():
+        try:
+            return await gateway.complete_async_structured(
+                (
+                    "Synthesize these fictional specialist observations. "
+                    "Observer A reports the service is stable. Observer B reports "
+                    "intermittent latency. Observer C says the available sample is "
+                    "too small to establish a trend. Produce a cautious synthesis, "
+                    "state the disagreement, and recommend the next evidence to collect. "
+                    "This is advisory analysis only; do not execute or dispatch anything."
+                ),
+                schema_hint=(
+                    'Return one JSON object with keys "executive_assessment", '
+                    '"disagreements", and "recommendation".'
+                ),
+                workspace_id=workspace_id,
+                temperature=0.1,
+                max_tokens=480,
+                required_keys=["executive_assessment", "disagreements", "recommendation"],
+                caller="director",
+                correlation_id=f"kdo-ai-verify-{run_id}-director",
+            )
+        except Exception as exc:
+            return exc
+
+    # These are independent synthetic checks. Run them concurrently so a slow
+    # routine classification cannot consume the gateway's entire HTTP budget
+    # before the Director model is even exercised.
+    routine_outcome, director_outcome = await asyncio.gather(
+        run_routine_check(),
+        run_director_check(),
+    )
+    if isinstance(routine_outcome, BaseException):
+        routine_error = f"gateway_exception:{type(routine_outcome).__name__}"
+    else:
+        routine_result = routine_outcome
+    if isinstance(director_outcome, BaseException):
+        director_error = f"gateway_exception:{type(director_outcome).__name__}"
+    else:
+        director_result = director_outcome
 
     routine = summarize(
         routine_result,
