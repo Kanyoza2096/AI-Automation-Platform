@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import time
 
-from core.redis_client import RedisConfig, UpstashRedisClient
+import pytest
+
+from core.redis_client import RedisConfig, RedisConnectionError, UpstashRedisClient
 
 
 class _Response:
@@ -105,3 +107,34 @@ def test_failed_recovery_probe_remains_unavailable_and_rate_limited(monkeypatch)
 
     assert client.is_available is False
     assert len(session.get_urls) == attempts_after_retry
+
+
+
+class _WriteFailureSession:
+    def __init__(self):
+        self.headers = {}
+        self.get_urls = []
+        self.post_urls = []
+
+    def get(self, url, timeout=None):
+        self.get_urls.append(url)
+        return _Response(status_code=200, payload={"result": "PONG"})
+
+    def post(self, url, json=None, timeout=None):
+        self.post_urls.append((url, json))
+        return _Response(status_code=400, payload={"error": "sanitized write rejection"})
+
+
+def test_distributed_set_logs_http_status_without_secrets_or_key_material(monkeypatch, caplog):
+    session = _WriteFailureSession()
+    monkeypatch.setattr("core.redis_client.requests.Session", lambda: session)
+
+    client = _client(enabled=True)
+
+    with pytest.raises(RedisConnectionError):
+        client.set_distributed("private-nonce-key", "private-nonce-value", ex=60, nx=True)
+
+    assert "reason_code=http_400" in caplog.text
+    assert "test-token" not in caplog.text
+    assert "private-nonce-key" not in caplog.text
+    assert "private-nonce-value" not in caplog.text
