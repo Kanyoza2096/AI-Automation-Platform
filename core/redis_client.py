@@ -235,21 +235,28 @@ class UpstashRedisClient:
             self._availability_probe_lock.release()
 
     def ping(self) -> bool:
-        """PING the Redis server."""
-        if self.mode == "traditional" and self._redis_client:
-            try:
-                return self._redis_client.ping()
-            except Exception:
-                self._available = False
-                raise RedisConnectionError("Traditional Redis ping failed")
-        
-        if self.mode == "upstash":
-            if not self._upstash_endpoint_valid:
-                raise RedisConnectionError("Invalid Upstash REST base endpoint")
-            result = self._request("GET", "/ping")
-            return result.get("result") == "PONG"
-        
-        return False
+        """PING Redis and refresh the cached availability state on every outcome."""
+        try:
+            if self.mode == "traditional" and self._redis_client:
+                self._available = bool(self._redis_client.ping())
+                return self._available
+
+            if self.mode == "upstash":
+                if not self._upstash_endpoint_valid:
+                    self._available = False
+                    raise RedisConnectionError("Invalid Upstash REST base endpoint")
+                result = self._request("GET", "/ping")
+                self._available = result.get("result") == "PONG"
+                return self._available
+
+            self._available = False
+            return False
+        except RedisConnectionError:
+            self._available = False
+            raise
+        except Exception as exc:
+            self._available = False
+            raise RedisConnectionError("Redis ping failed") from exc
 
     def health_check(self) -> dict:
         """Health status."""
