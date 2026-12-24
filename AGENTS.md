@@ -609,3 +609,46 @@ the effective budget (~170s for KB->draft) must be observed against the real
 adapter latency and the Render request/timeout budget; the persistence block
 must show `status: verified`; and `test_director_skill_wave_execution.py` plus
 the colony dispatch integration must be green in CI.
+
+## Verifier process topology (2026-12-20, branch `feat/verifier-in-process`)
+
+The verifier no longer runs as a second Python/Uvicorn process in the main KDO
+Render service. It is composed into `main:app` in the same interpreter.
+
+- `services/verification/service.py::configure_verification_app` registers the
+  verifier router + `kdo_verification_*` state on any FastAPI app;
+  `create_verification_app` is the standalone wrapper.
+- `services/verification/runtime.py::build_verification_components` builds the
+  adapters once (no connections) for either deployment; `VerificationRuntimeComponents.close()`
+  releases the single DPoP replay client.
+- The reviewer does not construct an `LLMGateway`. `CanonicalLLMGateway` lazily
+  resolves `ai.gateway.get_llm_gateway()` on first review/probe, so the verifier
+  reuses the process gateway and orchestrator. There is no second provider
+  client set. The shared gateway also shares its circuit breaker and token
+  budget with platform traffic; an open circuit makes review unavailable and
+  verification fails closed. Deployments needing independent verifier capacity
+  should use the standalone process.
+- `services/verification/integration.py::install_in_process_verification` is the
+  only wiring point used by `main.py`. Missing/invalid config -> routes return
+  503 and readiness says `not_configured`. `in_process_verification_client`
+  gives internal callers an ASGI transport that still enforces auth/DPoP/scope.
+  `close_in_process_verification` is idempotent.
+- `main.py` composes the verifier during `lifespan`, after `boot_infrastructure`
+  has booted the canonical gateway/orchestrator and before yielding to serve
+  traffic. It no longer uses `services/verification/proxy.py`. Health uses
+  `InProcessVerificationReadinessProbe` (sync probes run via `asyncio.to_thread`).
+  `services.verification.integration` is import-light: it does not load the
+  verifier runtime or `ai.gateway` at module import.
+- `services/kdo_process_launcher.py` now reads `/etc/secrets/kdo-verification.json`
+  as root and injects it into the **web** process only; the worker still gets no
+  `KDO_VERIFICATION_*`. If the deployment overrides `LLM_ALLOWED_CALLERS`, the
+  launcher appends `verification_reviewer` for the web process while preserving
+  existing entries (`*`/`all` untouched), matching the former standalone
+  verifier caller policy.
+- `Procfile` no longer has a `verifier:` entry. Standalone verifier code remains
+  for rollback / process-isolated deployments.
+- Security note: the web process now holds the verifier signing key (inherent to
+  same-process). Verification semantics are unchanged; see
+  `docs/VERIFIER_IN_PROCESS_TOPOLOGY.md`.
+
+Known baseline failure (pre-existing, unrelated): `tests/test_kdo_in_container_verifier_isolation.py::test_verifier_diagnostics_report_safe_validation_categories[error1-json_invalid]` expects `json_invalid` but `_safe_validation_reason` returns `json_invalid line=... column=... position=...`.

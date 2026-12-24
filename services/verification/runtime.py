@@ -25,7 +25,7 @@ import base64
 import binascii
 import os
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -513,12 +513,98 @@ def _reviewer_probe(gateway: Any, caller: str) -> Any:
     return probe
 
 
-def create_app_from_environment(
+class CanonicalLLMGateway:
+    """Lazy handle to the process-wide ``LLMGateway`` singleton.
+
+    The verifier must not build a second gateway or a second orchestrator: that
+    would duplicate provider clients and defeat the single-process memory goal.
+    Resolution is deferred until the first review or readiness probe, so
+    composition itself imports no provider stack and never constructs a
+    gateway. ``ai.gateway.get_llm_gateway`` is the canonical owner; the
+    Director container binds the same object to its orchestrator during boot.
+    """
+
+    def __init__(self, resolver: Callable[[], Any] | None = None) -> None:
+        self._resolver = resolver
+        self._gateway: Any = None
+
+    def resolve(self) -> Any:
+        if self._gateway is None:
+            gateway = self._resolver() if self._resolver is not None else None
+            if gateway is None:
+                from ai.gateway import get_llm_gateway
+
+                gateway = get_llm_gateway()
+            if gateway is None:
+                raise RuntimeError("verification_canonical_gateway_unavailable")
+            self._gateway = gateway
+        return self._gateway
+
+    @property
+    def resolved(self) -> bool:
+        return self._gateway is not None
+
+    async def complete_async_structured(self, prompt: str, **kwargs: Any) -> Any:
+        return await self.resolve().complete_async_structured(prompt, **kwargs)
+
+    def health(self) -> dict[str, Any]:
+        return self.resolve().health()
+
+    def caller_allowed(self, caller: str) -> bool:
+        return self.resolve().caller_allowed(caller)
+
+
+@dataclass
+class VerificationRuntimeComponents:
+    """Fully wired verifier adapters for one process.
+
+    The same object can be registered onto the standalone app or the main KDO
+    app. Construction opens no connection. ``close`` releases the single
+    process-lifetime DPoP replay client; per-request database connections are
+    opened and closed inside their adapters. The reviewer gateway is owned by
+    the application process (``ai.gateway.get_llm_gateway``), so it is not
+    closed here.
+    """
+
+    signing_key: VerificationSigningKey
+    evidence_source: Any
+    reviewer: Any
+    record_store: Any
+    workload_authenticator: Any
+    canonical_task_source: Any
+    expected_director_service_id: str
+    readiness_probes: dict[str, Any]
+    dpop_client: Any = field(default=None, repr=False)
+    gateway: Any = field(default=None, repr=False)
+
+    def register_kwargs(self) -> dict[str, Any]:
+        return {
+            "signing_key": self.signing_key,
+            "evidence_source": self.evidence_source,
+            "reviewer": self.reviewer,
+            "record_store": self.record_store,
+            "workload_authenticator": self.workload_authenticator,
+            "canonical_task_source": self.canonical_task_source,
+            "expected_director_service_id": self.expected_director_service_id,
+            "readiness_probes": self.readiness_probes,
+        }
+
+    def close(self) -> None:
+        closer = getattr(self.dpop_client, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:
+                # Closing process-lifetime resources must never mask shutdown.
+                pass
+
+
+def build_verification_components(
     config: VerificationRuntimeConfig | None = None,
     *,
     gateway: Any = None,
-) -> Any:
-    """Compose the standalone verifier app. Opens no connection at import time."""
+) -> VerificationRuntimeComponents:
+    """Compose verifier adapters. Opens no connection and starts no server."""
     settings = config or VerificationRuntimeConfig.from_environment()
     signing_key = settings.signing_key()
 
@@ -533,8 +619,7 @@ def create_app_from_environment(
     )
 
     if gateway is None:
-        from ai.gateway import LLMGateway
-        gateway = LLMGateway()
+        gateway = CanonicalLLMGateway()
     reviewer = KdoIndependentReviewer(
         structured_completer=gateway.complete_async_structured,
         caller=settings.reviewer_caller,
@@ -560,8 +645,9 @@ def create_app_from_environment(
             )
         )
     )
+    dpop_client = _redis_client(settings.dpop_redis_url, settings.dpop_redis_token)
     dpop_verifier = DPoPVerifier(
-        RedisDPoPReplayStore(_redis_client(settings.dpop_redis_url, settings.dpop_redis_token)),
+        RedisDPoPReplayStore(dpop_client),
         token_verifier=token_verifier,
     )
     authenticator = DirectorVerificationWorkloadAuthenticator(
@@ -577,7 +663,7 @@ def create_app_from_environment(
     probes["dpop_redis"] = _redis_probe(settings.dpop_redis_url, settings.dpop_redis_token)
     probes["reviewer"] = _reviewer_probe(gateway, settings.reviewer_caller)
 
-    return create_verification_app(
+    return VerificationRuntimeComponents(
         signing_key=signing_key,
         evidence_source=evidence_source,
         reviewer=reviewer,
@@ -586,7 +672,19 @@ def create_app_from_environment(
         canonical_task_source=DirectorCanonicalTaskSource(task_reader),
         expected_director_service_id=settings.expected_director_service_id,
         readiness_probes=probes,
+        dpop_client=dpop_client,
+        gateway=gateway,
     )
+
+
+def create_app_from_environment(
+    config: VerificationRuntimeConfig | None = None,
+    *,
+    gateway: Any = None,
+) -> Any:
+    """Compose the standalone verifier app. Opens no connection at import time."""
+    components = build_verification_components(config, gateway=gateway)
+    return create_verification_app(**components.register_kwargs())
 
 
 def main() -> None:
@@ -606,6 +704,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "CanonicalLLMGateway",
     "DATABASE_URL_ENV",
     "DIRECTOR_AUDIENCE_ENV",
     "DIRECTOR_ISSUER_ENV",
@@ -629,6 +728,8 @@ __all__ = [
     "VerificationRuntimeConfig",
     "VerificationRuntimeConfigurationError",
     "UpstashRESTDPoPClient",
+    "VerificationRuntimeComponents",
+    "build_verification_components",
     "create_app_from_environment",
     "main",
 ]
