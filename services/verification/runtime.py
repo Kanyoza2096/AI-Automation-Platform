@@ -328,7 +328,7 @@ class DPoPRedisHTTPError(RuntimeError):
 
     def __init__(self, status_code: int):
         self.status_code = int(status_code)
-        super().__init__("Upstash REST HTTP request failed")
+        super().__init__("Upstash REST request failed")
 
 
 class UpstashRESTDPoPClient:
