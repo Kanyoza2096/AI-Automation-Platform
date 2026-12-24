@@ -307,6 +307,7 @@ async def assess_swarm_roster(
     }
     seen: set[tuple[str, str, str]] = set()
     candidates: list[SwarmCandidate] = []
+    covered_assignments = 0
     for index, item in enumerate(assignments):
         if not isinstance(item, Mapping) or set(item) != {
             "task_id", "engine_id", "capability", "role", "priority", "estimated_tokens"
@@ -344,7 +345,10 @@ async def assess_swarm_roster(
         if key in seen:
             raise SwarmAssessmentError("director_swarm_duplicate_specialist_assignment")
         if key in existing_assignments:
-            raise SwarmAssessmentError("director_swarm_assignment_already_covered")
+            # Model output can repeat a specialist despite the existing-agent snapshot.
+            # Treat this as a no-op so valid new assignments can still proceed.
+            covered_assignments += 1
+            continue
         seen.add(key)
         candidates.append(SwarmCandidate(
             agent_id=_agent_id(idempotency_prefix, index, item),
@@ -357,7 +361,11 @@ async def assess_swarm_roster(
         ))
 
     if recommended and not candidates:
-        raise SwarmAssessmentError("director_swarm_recommended_empty_roster")
+        if assignments and covered_assignments == len(assignments):
+            recommended = False
+            rationale = (rationale.strip() + " Existing specialist assignments already cover the proposed work; no duplicate agents were created.")[:500]
+        else:
+            raise SwarmAssessmentError("director_swarm_recommended_empty_roster")
 
     return SwarmAssessment(
         complexity_score=float(score),
