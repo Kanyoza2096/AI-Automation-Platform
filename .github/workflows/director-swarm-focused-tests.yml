@@ -77,6 +77,8 @@ on:
       - "migrations/202_director_strategic_plan_revision.sql"
       - "services/director/core.py"
       - "services/director/cognition/engine.py"
+      - "services/director/cognition/advisory_calibration.py"
+      - "tests/test_director_advisory_calibration.py"
       - "services/director/cognition/world_model.py"
       - "services/director/cognition/trace.py"
       - "services/director/cognition/memory.py"
@@ -113,6 +115,8 @@ on:
       - "tests/test_director_colony_blackboard_integration.py"
       - "services/director/core.py"
       - "services/director/cognition/engine.py"
+      - "services/director/cognition/advisory_calibration.py"
+      - "tests/test_director_advisory_calibration.py"
       - "services/director/cognition/world_model.py"
       - "services/director/cognition/trace.py"
       - "services/director/cognition/memory.py"
@@ -243,6 +247,7 @@ jobs:
           python -m pytest -q tests/test_director_workspace_cognition_runtime.py
           python -m pytest -q tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py
           python -m pytest -q tests/test_director_adaptive_allocation.py tests/test_director_adaptive_allocation_runtime.py
+          python -m pytest -q tests/test_director_advisory_calibration.py
           python -m pytest -q tests/test_director_adaptive_dispatch_integration.py
           python -m pytest -q tests/test_platform_automation_job_diagnostics_adapter.py tests/test_event_consumer_platform_recovery.py
           python -m pytest -q tests/test_director_mission_state_machine.py -k "agent or swarm or worker_wave"

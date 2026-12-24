@@ -55,6 +55,9 @@ class DecisionCandidate:
     target: Optional[str] = None
     calibrated_confidence: float = 0.0
     confidence_calibration_state: str = "uncalibrated"
+    advisory_calibrated_confidence: float | None = None
+    advisory_calibration_state: str = "uncalibrated"
+    advisory_calibration_applied: bool = False
     memory_success_rate: Optional[float] = None
     memory_sample_count: int = 0
     world_confidence: float = 0.0
@@ -102,6 +105,12 @@ class DecisionCandidate:
             "target": self.target,
             "calibrated_confidence": round(float(self.calibrated_confidence), 6),
             "confidence_calibration_state": self.confidence_calibration_state,
+            "advisory_calibrated_confidence": (
+                round(float(self.advisory_calibrated_confidence), 6)
+                if self.advisory_calibrated_confidence is not None else None
+            ),
+            "advisory_calibration_state": self.advisory_calibration_state,
+            "advisory_calibration_applied": bool(self.advisory_calibration_applied),
             "memory_success_rate": (
                 round(float(self.memory_success_rate), 6)
                 if self.memory_success_rate is not None else None
@@ -160,6 +169,12 @@ class DecisionCandidate:
             target=raw.get("target"),
             calibrated_confidence=float(raw.get("calibrated_confidence") or 0.0),
             confidence_calibration_state=str(raw.get("confidence_calibration_state") or "uncalibrated"),
+            advisory_calibrated_confidence=(
+                float(raw["advisory_calibrated_confidence"])
+                if raw.get("advisory_calibrated_confidence") is not None else None
+            ),
+            advisory_calibration_state=str(raw.get("advisory_calibration_state") or "uncalibrated"),
+            advisory_calibration_applied=bool(raw.get("advisory_calibration_applied")),
             memory_success_rate=(
                 float(raw["memory_success_rate"])
                 if raw.get("memory_success_rate") is not None else None

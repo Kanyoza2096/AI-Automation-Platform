@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 from ..models import Authority, Observation, Risk, Status, Task
+from .advisory_calibration import AdvisoryCalibrationSeries
 from .authority import AUTHORITY_VERSION, AuthorityDecision, AuthorityGovernor
 from .calibration import (
     CALIBRATION_VERSION,
@@ -90,6 +91,7 @@ class CognitionCycle:
     plan: Optional[PlanReport] = None
     meta: Optional[DecisionQualityReport] = None
     scoped_calibration: Dict[str, Any] = field(default_factory=dict)
+    advisory_calibration: Dict[str, Any] = field(default_factory=dict)
     learned_weights: Dict[str, Any] = field(default_factory=dict)
     exploration: Dict[str, Any] = field(default_factory=dict)
 
@@ -110,6 +112,7 @@ class CognitionCycle:
             "plan": self.plan.to_dict() if self.plan else {},
             "meta": self.meta.to_dict() if self.meta else {},
             "scoped_calibration": dict(self.scoped_calibration),
+            "advisory_calibration": dict(self.advisory_calibration),
             "learned_weights": dict(self.learned_weights),
             "exploration": dict(self.exploration),
         }
@@ -132,6 +135,7 @@ class CognitionCycle:
             "plan": self.plan.to_dict() if self.plan else {},
             "meta": self.meta.to_dict() if self.meta else {},
             "scoped_calibration": dict(self.scoped_calibration),
+            "advisory_calibration": dict(self.advisory_calibration),
             "learned_weights": dict(self.learned_weights),
             "exploration": dict(self.exploration),
         }
@@ -158,6 +162,10 @@ class DirectorCognitionEngine:
         self.memory = memory or DecisionMemory()
         self.calibrator = calibrator or ConfidenceCalibrator()
         self.scoped_calibrator = ScopedConfidenceCalibrator(self.calibrator)
+        # Advisory series: graded labels only, never written to the verified
+        # calibrator above. It annotates and tie-breaks candidates; it grants no
+        # execution or publish authority.
+        self.advisory_calibration = AdvisoryCalibrationSeries()
         self.utility_model = utility_model or UtilityModel()
         self.weight_learner = UtilityWeightLearner(self.utility_model.weights)
         self.authority_governor = AuthorityGovernor()
@@ -336,6 +344,7 @@ class DirectorCognitionEngine:
         )
         calibration = self.calibrator.evaluate()
         scoped_calibration = self.scoped_calibrator.summary()
+        advisory_calibration = self.advisory_calibration.summary()
         attribution = self.attributor.analyze(self.memory.records)
         if record_runtime_state:
             self.last_attribution = attribution
@@ -378,7 +387,7 @@ class DirectorCognitionEngine:
         if authoritative:
             actionable = [candidate for candidate in eligible if candidate.admission == "admitted"]
             suppressed = [candidate for candidate in eligible if candidate.admission == "rejected"]
-            actionable.sort(key=lambda candidate: (-candidate.selection_score, candidate.candidate_id))
+            actionable.sort(key=self._rank_sort_key)
             plan_report = self.plan_evaluator.build(
                 task_candidates,
                 task_map,
@@ -418,7 +427,7 @@ class DirectorCognitionEngine:
             eligible = [candidate for candidate in task_candidates if candidate.eligible]
             actionable = [candidate for candidate in eligible if candidate.admission == "admitted"]
             suppressed = [candidate for candidate in eligible if candidate.admission == "rejected"]
-            actionable.sort(key=lambda candidate: (-candidate.selection_score, candidate.candidate_id))
+            actionable.sort(key=self._rank_sort_key)
             chosen_ids = list(plan_report.chosen_task_ids)
             if not chosen_ids:
                 chosen_ids = self._chosen_candidate_ids(actionable, evidence_state)
@@ -457,7 +466,7 @@ class DirectorCognitionEngine:
             )
         else:
             selected_tasks.sort(
-                key=lambda candidate: (-candidate.selection_score, candidate.candidate_id)
+                key=self._rank_sort_key
             )
 
         advisory_ranked = sorted(
@@ -560,6 +569,7 @@ class DirectorCognitionEngine:
             plan=plan_report,
             meta=meta,
             scoped_calibration=scoped_calibration,
+            advisory_calibration=advisory_calibration,
             learned_weights=learned_weights.to_dict(),
             exploration=exploration,
         )
@@ -599,6 +609,14 @@ class DirectorCognitionEngine:
         base_priority = float(priority_fn(task))
         raw_confidence = float(getattr(task, "confidence", 0.0) or 0.0)
         calibrated = self.scoped_calibrator.calibrate(
+            raw_confidence,
+            capability=capability,
+            sector=sector,
+            risk=risk_value,
+        )
+        # Advisory calibration is consulted separately and never replaces the
+        # verified value above. It only annotates and tie-breaks candidates.
+        advisory = self.advisory_calibration.calibrate(
             raw_confidence,
             capability=capability,
             sector=sector,
@@ -678,6 +696,9 @@ class DirectorCognitionEngine:
             target=target,
             calibrated_confidence=calibrated.value,
             confidence_calibration_state=calibrated.state,
+            advisory_calibrated_confidence=(advisory.value if advisory.applied else None),
+            advisory_calibration_state=advisory.state,
+            advisory_calibration_applied=advisory.applied,
             memory_success_rate=match.success_rate,
             memory_sample_count=match.sample_count,
             world_confidence=world.confidence,
@@ -923,6 +944,23 @@ class DirectorCognitionEngine:
         return alternatives
 
     @staticmethod
+    def _rank_sort_key(candidate: DecisionCandidate):
+        """Rank by selection score, then advisory confidence, then id.
+
+        Advisory confidence is a *tie-break only* and only when the advisory
+        series cleared its sample threshold (``applied``). Without it the key is
+        exactly ``(-selection_score, candidate_id)``, so default behaviour is
+        unchanged.
+        """
+        advisory = 0.0
+        if (
+            candidate.advisory_calibration_applied
+            and candidate.advisory_calibrated_confidence is not None
+        ):
+            advisory = -float(candidate.advisory_calibrated_confidence)
+        return (-candidate.selection_score, advisory, candidate.candidate_id)
+
+    @staticmethod
     def _chosen_candidate_ids(
         actionable: Sequence[DecisionCandidate],
         evidence_state: str,
@@ -1138,6 +1176,60 @@ class DirectorCognitionEngine:
             self._calibrated_task_ids.add(task.id)
         return record
 
+    def record_advisory_label(
+        self,
+        label: Any,
+        *,
+        capability: str = "",
+        sector: str = "",
+        risk: str = "",
+    ) -> bool:
+        """Feed one graded learning label into the advisory series.
+
+        Advisory only: this never writes verified calibration, never marks a
+        task verified and never grants execution or publish authority.
+        """
+        return self.advisory_calibration.record_label(
+            label, capability=capability, sector=sector, risk=risk,
+        )
+
+    def record_graded_signals(
+        self,
+        task: Task,
+        signals: Iterable[Any],
+        *,
+        mission_id: str,
+    ) -> bool:
+        """Grade deterministic checks and feed the result into the advisory series.
+
+        Convenience join of ``learning_signals.grade_learning_signal`` and the
+        advisory series. Advisory only: a graded label is never verification.
+        """
+        from .learning_signals import grade_learning_signal
+
+        label = grade_learning_signal(
+            mission_id=mission_id,
+            task_id=str(task.id),
+            signals=signals,
+        )
+        return self.record_task_advisory_label(task, label)
+
+    def record_task_advisory_label(self, task: Task, label: Any) -> bool:
+        """Record a graded label for ``task`` using the task's own scope."""
+        workspace_id = str(getattr(task, "workspace_id", "") or "").strip() or None
+        scope_type = (
+            "workspace" if workspace_id
+            else str(getattr(task, "scope_type", "platform") or "legacy_unclassified")
+        )
+        if scope_type != self.scope_type or workspace_id != self.workspace_id:
+            return False
+        return self.record_advisory_label(
+            label,
+            capability=str(getattr(task, "capability", "") or ""),
+            sector=_enum_value(getattr(task, "sector", "unknown")),
+            risk=_enum_value(getattr(task, "risk", "medium")),
+        )
+
     def load_memory(self, records: Iterable[Mapping[str, Any]]) -> Dict[str, int]:
         # Restore only records owned by this engine's immutable scope.
         # Missing scope metadata remains legacy-unclassified, never platform.
@@ -1149,6 +1241,7 @@ class DirectorCognitionEngine:
         ]
         self.memory.clear()
         self.scoped_calibrator.reset()
+        self.advisory_calibration.reset()
         self.weight_learner.reset()
         self.forecaster.reset()
         self.authority_governor.reset()
@@ -1174,6 +1267,7 @@ class DirectorCognitionEngine:
                 "world_model": None,
                 "calibration": self.calibrator.evaluate().to_dict(),
                 "scoped_calibration": self.scoped_calibrator.summary(),
+                "advisory_calibration": self.advisory_calibration.summary(),
                 "goal_gap_count": 0,
                 "memory_record_count": len(self.memory),
                 "forecast": self.last_forecast.to_dict() if self.last_forecast else {},
