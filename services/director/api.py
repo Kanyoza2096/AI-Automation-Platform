@@ -1191,6 +1191,9 @@ def create_app(director: Director, *, redis_client=None):
     def _colony_observability_enabled() -> bool:
         return (os.getenv("KDO_DIRECTOR_COLONY_OBSERVABILITY_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
 
+    def _dispatch_slo_enabled() -> bool:
+        return (os.getenv("KDO_DIRECTOR_DISPATCH_SLO_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
     def _safe_evidence_refs(value):
         if not isinstance(value, list):
             return []
@@ -2529,6 +2532,49 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             log.warning("Director workspace mission index read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission index is temporarily unavailable") from exc
+
+    @app.get("/dispatch/slo")
+    async def get_dispatch_slo(
+        request: Request,
+        mission_limit: int = 100,
+        wave_limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Bounded, read-only dispatch SLO projection; never dispatches or retries."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if not _dispatch_slo_enabled():
+            raise HTTPException(404, "Director dispatch SLO projection is disabled")
+        if mission_limit < 1 or mission_limit > 100:
+            raise HTTPException(422, "mission_limit must be between 1 and 100")
+        if wave_limit < 1 or wave_limit > 200:
+            raise HTTPException(422, "wave_limit must be between 1 and 200")
+        runtime = _get_mission_runtime()
+        from .orchestration.dispatch_slo import build_dispatch_slo_report
+        try:
+            mission_result = await runtime.store.list_workspace_missions(
+                workspace_id=workspace_id, limit=mission_limit, offset=0
+            )
+            wave_result = await runtime.store.list_workspace_worker_waves(
+                workspace_id=workspace_id, limit=wave_limit
+            )
+            report = build_dispatch_slo_report(
+                missions=mission_result.get("missions", []),
+                waves=wave_result.get("waves", []),
+                missions_truncated=bool(mission_result.get("has_more")),
+                waves_truncated=bool(wave_result.get("has_more")),
+            )
+            return {
+                "workspace_id": workspace_id,
+                "mission_limit": mission_limit,
+                "wave_limit": wave_limit,
+                **report.to_dict(),
+            }
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            log.warning("Director dispatch SLO read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Dispatch SLO projection is temporarily unavailable") from exc
 
     @app.get("/missions/{mission_id}/plan")
     async def get_workspace_mission_plan(

@@ -734,3 +734,34 @@ Ops notes: PostgREST's image is distroless (no shell) so it cannot run a Docker
 healthcheck; reachability is proven via `rest-shim`. Add
 `NOTIFY pgrst, 'reload schema'` after DDL or PostgREST won't see new tables.
 `deploy/local/.env.local` is gitignored; `.env.local.example` is the template.
+
+## Dispatch SLOs and alerting (2026-12-24, gap P1-5)
+
+Branch `auto/gap-1-20261224` (rebased onto `staging` @ `4866b92`). Additive;
+no migration, no env/flag change in any environment, no dispatch/retry change.
+
+Problem: health reporting is capability/sector shaped, so a stalled or blocked
+mission raised no alarm. Added a bounded, read-only dispatch SLO read path.
+
+- `services/director/orchestration/dispatch_slo.py`: pure
+  `build_dispatch_slo_report` over already-read mission and wave rows. Reports
+  mission age (oldest active, stalled/stuck counts), blocked mission count +
+  ids, wave duration (slow/stuck counts, max), and `outcome_unknown` count +
+  wave ids. Emits one `status` (`healthy`/`degraded`/`blocked`) plus `degraded`
+  and `blocked` booleans, `reason_codes`, and the exact `thresholds` used, so
+  an operator can alert on it. It never reads stores and always reports
+  `read_only=True`, `automatic_retry_permitted=False`,
+  `execution_authority_granted=False`, `publish_authority_granted=False`.
+- `needs_reconciliation` missions are counted as blocked; `needs_reconciliation`
+  waves (and waves with an `outcome_unknown` result/agent) count as
+  `outcome_unknown`. These are never relabelled success.
+- `MissionRuntimeStore.list_workspace_worker_waves`: bounded (1..200) workspace
+  wave metadata read (no payloads/agent bodies) with an honest `has_more`.
+- `GET /dispatch/slo` (`services/director/api.py`): workspace-scoped, gated by
+  `KDO_DIRECTOR_DISPATCH_SLO_ENABLED` (default off), bounded `mission_limit`
+  (1..100) and `wave_limit` (1..200); never dispatches or retries.
+
+Tests: `tests/test_director_dispatch_slo.py` (17) and
+`tests/test_director_dispatch_slo_api.py` (7); both added to the `swarm-focused`
+job of `director-swarm-focused-tests.yml`. 157 focused Director tests pass
+locally with no new failures.

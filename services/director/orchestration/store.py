@@ -573,6 +573,41 @@ class MissionRuntimeStore:
         )
         return [dict(row) for row in (getattr(response, "data", None) or [])]
 
+    async def list_workspace_worker_waves(
+        self, *, workspace_id: str, limit: int = 100,
+    ) -> dict[str, Any]:
+        """Bounded, workspace-scoped wave rows for dispatch SLO projection.
+
+        Returns metadata only (no request payloads or agent bodies), newest
+        first. One extra row is read so truncation is reported honestly.
+        """
+        if not str(workspace_id or "").strip():
+            raise ValueError("workspace_id_required_for_worker_wave_read")
+        if not 1 <= int(limit) <= 200:
+            raise ValueError("worker_wave_read_limit_out_of_range")
+        query = (
+            self._store.supabase.table("director_worker_waves")
+            .select(
+                "wave_id,mission_id,status,result_summary,stop_reason,"
+                "created_at,updated_at,lease_expires_at"
+            )
+            .eq("workspace_id", workspace_id)
+            .order("created_at", desc=True)
+            .order("wave_id", desc=True)
+            .range(0, int(limit))
+        )
+        response = await self._execute(
+            "list scoped Director worker waves for dispatch SLO",
+            lambda: query.execute(),
+        )
+        rows = [dict(row) for row in (getattr(response, "data", None) or [])]
+        has_more = len(rows) > int(limit)
+        return {
+            "waves": rows[:int(limit)],
+            "limit": int(limit),
+            "has_more": has_more,
+        }
+
     async def get_worker_wave(
         self, *, workspace_id: str, mission_id: str, wave_id: str,
     ) -> dict[str, Any] | None:
