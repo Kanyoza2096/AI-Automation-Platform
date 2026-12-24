@@ -1805,6 +1805,52 @@ def test_dispatch_mission_calls_publish_handoff_only_after_advisory_finalization
     assert result["publish_handoff"]["status"] == "queued_for_publication"
     assert result["external_actions_permitted"] is False
 
+def test_dispatch_holds_when_advisory_finalization_reports_active_agents(monkeypatch):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example", workspace_id="workspace-a",
+        agent_id="director-agent-a", private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_authorized_post(path, body):
+        calls.append(path)
+        if path.endswith("/swarm/assess"):
+            return {
+                "spawned_agents": ["agent-a"],
+                "agents": {"agent-a": {"task_id": "task-a", "status": "spawned"}},
+            }
+        if path.endswith("/worker-wave"):
+            return {
+                "status": "completed",
+                "results": [{"agent_id": "agent-a", "status": "completed"}],
+            }
+        if path.endswith("/advisory/finalize"):
+            raise DirectorWorkloadDispatchError(
+                "director_workload_http_rejected:/director/missions/{mission_id}/orchestration/advisory/finalize:409:advisory_mission_has_active_agents"
+            )
+        raise AssertionError(path)
+
+    def forbidden_handoff(*, mission_id, correlation_id):
+        raise AssertionError("publish handoff must remain blocked")
+
+    monkeypatch.setattr(client, "_authorized_post", fake_authorized_post)
+    monkeypatch.setattr(client, "handoff_publish", forbidden_handoff)
+    result = client.dispatch_mission(
+        mission_id="mission-a", task_ids=["task-a"], correlation_id="corr-a",
+        request_id="request-a", task_dependencies={"task-a": []},
+        candidate_assignments=[{"agent_id": "agent-a", "task_id": "task-a",
+            "engine_id": "content_drafting", "capability": "content.draft_text",
+            "role": "Drafter", "priority": 1, "estimated_tokens": 100}],
+        publish_handoff=True,
+    )
+    assert result["status"] == "blocked_active_agents"
+    assert result["stop_reason"] == "active_agents_pending_completion"
+    assert result["mission_finalization"] is None
+    assert result["publish_handoff"]["status"] == "blocked"
+    assert result["publish_handoff"]["reason"] == "mission_finalization_blocked_active_agents"
+    assert not any(path.endswith("/publish/handoff") for path in calls)
+
+
 def test_director_workload_client_renews_with_separately_granted_publish_scope():
     client = DirectorWorkloadClient(
         origin="https://kdo.example", workspace_id="workspace-a",
