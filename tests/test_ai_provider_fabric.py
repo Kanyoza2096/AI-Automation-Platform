@@ -1325,14 +1325,14 @@ def test_nvidia_policy_routes_laguna_for_routine_and_nemotron_for_director_reaso
 
     director = select_ai_route("director_synthesis")
     assert [(r.provider, r.model) for r in director] == [
-        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
         ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
 
     engineering = select_ai_route("chat", caller="code_intelligence")
     assert [(r.provider, r.model) for r in engineering] == [
         ("nvidia_nim", "poolside/laguna-xs-2.1"),
-        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
         ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
     ]
 
@@ -1376,7 +1376,7 @@ def test_gateway_uses_nvidia_as_primary_and_cloudflare_as_fallback(monkeypatch):
     assert result.provider == "cloudflare_ai"
     assert result.text == "Cloudflare fallback"
     assert attempted == [
-        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
         ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
 
