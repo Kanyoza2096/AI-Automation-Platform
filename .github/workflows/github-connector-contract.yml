@@ -19,11 +19,13 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install focused test dependencies
-        run: python -m pip install --disable-pip-version-check pytest requests
+        run: python -m pip install --disable-pip-version-check pytest requests httpx
       - name: Run Redis REST availability regression tests
         run: python -m pytest -q tests/test_redis_client_availability_recovery.py
       - name: Run RenderQueue Redis recovery regression tests
         run: python -m pytest -q tests/test_render_queue_redis_recovery.py
+      - name: Run verifier readiness diagnostic regressions
+        run: python -m pytest -q tests/test_verification_readiness_diagnostics.py
       - name: Compile GitHub Connector routes
         run: python -m py_compile plugins/github_connector/routes/admin.py plugins/github_connector/routes/contracts.py
       - name: Install OpenRouter provider test dependency

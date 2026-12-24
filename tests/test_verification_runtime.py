@@ -416,7 +416,12 @@ def test_readiness_route_reports_probe_failures_without_details():
     assert response.json() == {
         "status": "not_ready",
         "checks": {"database": "ok", "reviewer": "unavailable"},
-        "check_reasons": {"reviewer": {"reason_code": "unexpected"}},
+        "check_reasons": {
+            "reviewer": {
+                "reason_code": "unexpected",
+                "error_class": "RuntimeError",
+            }
+        },
     }
     assert "secret" not in response.text
 
@@ -449,6 +454,7 @@ def test_readiness_route_reports_a_sanitized_reason_code_without_secrets():
         "check_reasons": {
             "database": {
                 "reason_code": "authentication_failed",
+                "error_class": "DatabaseAuthenticationError",
                 "sqlstate_class": "28",
                 "sqlstate_code": "28P01",
             }

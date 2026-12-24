@@ -323,6 +323,14 @@ def _psycopg_factory(database_url: str, *, application_name: str):
     return connect
 
 
+class DPoPRedisHTTPError(RuntimeError):
+    """HTTP failure with a safe, machine-readable status code."""
+
+    def __init__(self, status_code: int):
+        self.status_code = int(status_code)
+        super().__init__("Upstash REST request failed")
+
+
 class UpstashRESTDPoPClient:
     """Strict Upstash REST transport for the shared atomic DPoP replay store.
 
@@ -357,7 +365,7 @@ class UpstashRESTDPoPClient:
 
     def _response_json(self, response: Any) -> dict[str, Any]:
         if response.status_code != 200:
-            raise RuntimeError("Upstash REST request failed")
+            raise DPoPRedisHTTPError(response.status_code)
         payload = response.json()
         if not isinstance(payload, dict) or payload.get("error"):
             raise RuntimeError("Upstash REST command failed")
