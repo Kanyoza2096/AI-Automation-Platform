@@ -449,12 +449,10 @@ async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin
         try:
             return await gateway.complete_async_structured(
                 (
-                    "Synthesize these fictional specialist observations. "
-                    "Observer A reports the service is stable. Observer B reports "
-                    "intermittent latency. Observer C says the available sample is "
-                    "too small to establish a trend. Produce a cautious synthesis, "
-                    "state the disagreement, and recommend the next evidence to collect. "
-                    "This is advisory analysis only; do not execute or dispatch anything."
+                    "Briefly synthesize these fictional observations: A says stable; "
+                    "B reports intermittent latency; C says the sample is too small "
+                    "to establish a trend. Return concise assessment, disagreement, "
+                    "and next evidence to collect. Advisory only; do not execute."
                 ),
                 schema_hint=(
                     'Return one JSON object with keys "executive_assessment", '
@@ -462,7 +460,7 @@ async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin
                 ),
                 workspace_id=workspace_id,
                 temperature=0.1,
-                max_tokens=480,
+                max_tokens=1400,
                 required_keys=["executive_assessment", "disagreements", "recommendation"],
                 caller="director",
                 correlation_id=f"kdo-ai-verify-{run_id}-director",
