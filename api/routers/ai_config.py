@@ -8,6 +8,9 @@ from api.v1_stores import *
 
 router = APIRouter()
 
+# Keep this diagnostic inside the KCPG gateway's 30-second upstream budget.
+AI_PROVIDER_VERIFICATION_CHECK_TIMEOUT_SECONDS = 22.0
+
 # ═══════════════════════════════════════════════════════════════════════════
 # AI CONFIG & PERSONA
 # ═══════════════════════════════════════════════════════════════════════════
@@ -467,12 +470,23 @@ async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin
         except Exception as exc:
             return exc
 
-    # These are independent synthetic checks. Run them concurrently so a slow
-    # routine classification cannot consume the gateway's entire HTTP budget
-    # before the Director model is even exercised.
+    # These are independent synthetic checks. Run them concurrently and put a
+    # hard deadline on each check. The KCPG gateway has a 30-second upstream
+    # timeout; without this bound a slow provider can keep this request open
+    # after the gateway has already returned 502. A timeout is reported as a
+    # per-check failure, while the other check's result is preserved.
+    async def run_bounded_check(check):
+        try:
+            return await asyncio.wait_for(
+                check(),
+                timeout=AI_PROVIDER_VERIFICATION_CHECK_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            return TimeoutError("provider_verification_deadline_exceeded")
+
     routine_outcome, director_outcome = await asyncio.gather(
-        run_routine_check(),
-        run_director_check(),
+        run_bounded_check(run_routine_check),
+        run_bounded_check(run_director_check),
     )
     if isinstance(routine_outcome, BaseException):
         routine_error = f"gateway_exception:{type(routine_outcome).__name__}"
