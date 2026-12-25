@@ -237,8 +237,51 @@ class DirectorNativeVerificationClient:
         )
 
 
+def build_in_process_native_verification_client(
+    app: Any,
+    *,
+    verification_components: Any,
+    base_url: str,
+    authority: VerificationAuthority | None = None,
+    credential_provider: VerificationCredentialProvider | None = None,
+    timeout_seconds: float = 30.0,
+) -> tuple[VerificationAuthority, DirectorNativeVerificationClient]:
+    """Build Director trust from the in-process verifier's public key.
+
+    The verifier private key remains inside its server-side signing component.
+    Only the derived raw Ed25519 public key is given to VerificationAuthority.
+    The ASGI client preserves the configured public HTTPS origin for DPoP while
+    avoiding a network round-trip through the same application.
+    """
+    signing_key = getattr(verification_components, "signing_key", None)
+    verifier_id = str(getattr(signing_key, "verifier_id", "") or "").strip()
+    public_key = getattr(signing_key, "public_key_b64url", None)
+    if not verifier_id or not callable(public_key):
+        raise ValueError("in_process_verifier_signing_identity_unavailable")
+    trusted_authority = authority or VerificationAuthority(
+        trusted_verifiers={verifier_id: public_key()}
+    )
+    if verifier_id not in set(trusted_authority.trusted_verifier_ids):
+        raise ValueError("in_process_verifier_not_in_director_trust_set")
+    from services.verification.integration import in_process_verification_client
+
+    http_client = in_process_verification_client(
+        app, base_url=base_url, timeout=timeout_seconds
+    )
+    client = DirectorNativeVerificationClient(
+        base_url=base_url,
+        credential_provider=credential_provider or DirectorWorkloadVerificationCredentialProvider(),
+        authority=trusted_authority,
+        expected_verifier_id=verifier_id,
+        http_client=http_client,
+        timeout_seconds=timeout_seconds,
+    )
+    return trusted_authority, client
+
+
 __all__ = [
     "DirectorNativeVerificationClient",
+    "build_in_process_native_verification_client",
     "DirectorWorkloadVerificationCredentialProvider",
     "VerificationClientError",
     "VerificationCredentialProvider",
