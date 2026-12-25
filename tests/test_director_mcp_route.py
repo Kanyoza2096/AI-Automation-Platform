@@ -21,6 +21,8 @@ from middleware.request_context_middleware import (
     RequestContextMiddleware,
     _is_director_mcp_transport,
 )
+from services.director.mcp_readonly import MAX_REQUEST_BYTES
+from services.director.mcp_routes import _read_bounded_body
 
 SECRET = "test-only-kcpg-signing-secret-at-least-32-bytes"
 TOKEN = "test-only-director-mcp-bridge-token"
@@ -189,3 +191,101 @@ def test_mounted_director_mcp_bypasses_human_middleware(monkeypatch):
     # The sibling human path is still protected by the middleware.
     sibling = client.get("/director/missions", headers=signed_headers())
     assert sibling.status_code == 401
+
+
+# --------------------------------------------------------------------------
+# Request body size: declared length and chunked (no Content-Length)
+# --------------------------------------------------------------------------
+class _FakeStreamRequest:
+    def __init__(self, chunks, headers=None):
+        self.headers = dict(headers or {})
+        self._chunks = list(chunks)
+        self.consumed = False
+
+    async def stream(self):
+        self.consumed = True
+        for chunk in self._chunks:
+            yield chunk
+
+
+async def test_read_bounded_body_rejects_oversized_declared_length():
+    request = _FakeStreamRequest([b"{}"], headers={"content-length": "999999"})
+    body, error = await _read_bounded_body(request, 100)
+    assert body is None
+    assert error.status_code == 413
+    # The declared length is rejected before the body is read.
+    assert request.consumed is False
+
+
+async def test_read_bounded_body_rejects_oversized_chunks_without_content_length():
+    request = _FakeStreamRequest([b"x" * 60, b"y" * 60])
+    body, error = await _read_bounded_body(request, 100)
+    assert body is None
+    assert error.status_code == 413
+
+
+async def test_read_bounded_body_accepts_small_chunked_body():
+    request = _FakeStreamRequest([b'{"a"', b":1}"], headers={})
+    body, error = await _read_bounded_body(request, 100)
+    assert error is None
+    assert body == b'{"a":1}'
+
+
+async def test_read_bounded_body_rejects_invalid_content_length():
+    request = _FakeStreamRequest([b"{}"], headers={"content-length": "not-a-number"})
+    body, error = await _read_bounded_body(request, 100)
+    assert body is None
+    assert error.status_code == 400
+
+
+def test_declared_length_oversized_body_returns_413(monkeypatch):
+    runtime = FakeRuntime(FakeStore())
+    client = TestClient(_director_app(monkeypatch, runtime))
+
+    response = client.post(
+        "/mcp",
+        content=b"x" * (MAX_REQUEST_BYTES + 1),
+        headers={**signed_headers(), "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 413
+    assert response.json()["error"]["message"] == "request_too_large"
+    assert runtime.store.calls == []
+
+
+def test_chunked_oversized_body_without_content_length_returns_413(monkeypatch):
+    runtime = FakeRuntime(FakeStore())
+    client = TestClient(_director_app(monkeypatch, runtime))
+
+    def oversized_stream():
+        for _ in range(4):
+            yield b"x" * (MAX_REQUEST_BYTES // 2)
+
+    response = client.post(
+        "/mcp",
+        content=oversized_stream(),
+        headers={**signed_headers(), "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 413
+    assert response.json()["error"]["message"] == "request_too_large"
+    assert runtime.store.calls == []
+
+
+def test_chunked_body_at_limit_is_parsed(monkeypatch):
+    runtime = FakeRuntime(FakeStore())
+    client = TestClient(_director_app(monkeypatch, runtime))
+
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}).encode()
+
+    def stream():
+        yield body
+
+    response = client.post(
+        "/mcp",
+        content=stream(),
+        headers={**signed_headers(), "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["result"]["serverInfo"]["name"] == "kdo-director"

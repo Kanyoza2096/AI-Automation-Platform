@@ -14,6 +14,8 @@ renamed or relabelled, and no testing result is reported as a Director fact.
 | Source (adapter, route, middleware skip) | Implemented on this branch. |
 | Feature flag `KDO_DIRECTOR_MCP_ENABLED` | Default **off**. A disabled bridge returns `404`. |
 | Deployment / environment configuration | **Not done.** No production env change, no deploy. |
+| Replay/rate-limit store | **Process-local.** Single-instance only; multi-worker config fails closed. |
+| KCPG forwarding route | **Not done.** The bridge is a backend adapter only. |
 | External ChatGPT OAuth / client connection | **Not done.** KCPG must front the endpoint and hold the secrets. |
 
 This document describes implemented behaviour. It is not evidence of a live
@@ -35,7 +37,16 @@ One JSON-RPC 2.0 object per request, one response. Supported methods:
 | `notifications/*` | No response (HTTP 202). |
 
 Unknown methods return JSON-RPC `-32601`. Malformed JSON returns HTTP 400 with
-`-32700`. A body larger than `MAX_REQUEST_BYTES` returns HTTP 413.
+`-32700`.
+
+### Request size limit
+
+`MAX_REQUEST_BYTES` is enforced by a bounded streaming read, not only by
+`Content-Length`. A declared `Content-Length` over the limit is rejected before
+the body is read, and the streamed byte count is authoritative afterwards, so a
+chunked request (no `Content-Length`) or a request that lies about its length
+still gets HTTP 413 `request_too_large`. A body that cannot be read (disconnect)
+returns HTTP 400 `parse_error`.
 
 ## Trust boundary
 
@@ -169,6 +180,26 @@ The envelope is duplicated as `structuredContent` and as a text content block.
   tokens, bodies and values are never logged.
 * Replayed `request_id` values are rejected for the signature window.
 
+## Concurrency and multi-instance constraint
+
+Replay rejection (`_used_nonces`) and the rate-limit window (`_rate_windows`)
+are **process-local**. They are correct only while exactly one process serves
+the bridge.
+
+* The adapter reports `replay_rate_limit_scope="process_local"` and
+  `single_instance_only=True`.
+* When a multi-worker configuration is detected (`WEB_CONCURRENCY`,
+  `GUNICORN_WORKERS` or `UVICORN_WORKERS` > 1), the adapter **fails closed**:
+  authenticated calls return `-32001 multi_worker_not_supported_process_local_state`.
+  A warning is logged at construction.
+* Horizontal scaling (multiple service instances/replicas) cannot be detected
+  from inside a process. It is therefore an operational constraint: run the
+  bridge on exactly one instance. Multi-instance deployment requires a shared
+  fail-closed replay/rate-limit store, which this bridge deliberately does not
+  implement (that would need a new store abstraction and configuration).
+* The default deployment (`gunicorn --workers 1`, single Render service) meets
+  this constraint today.
+
 ## Configuration
 
 | Variable | Required | Meaning |
@@ -198,11 +229,14 @@ Testing MCP transport.
 * `tests/test_director_mcp_readonly.py` — adapter and gateway: tool surface,
   initialize/ping/tools/list, missing/invalid token, missing/incomplete/expired
   envelope, bad signature, unmapped workspace, invalid role, workload target,
-  replay, rate limit, cross-workspace not-found, redaction, upstream error and
-  timeout, notifications.
+  replay, rate limit, process-local scope declaration, multi-worker fail-closed,
+  cross-workspace not-found, redaction, upstream error and timeout,
+  notifications.
 * `tests/test_director_mcp_route.py` — HTTP transport: flag default-off 404,
   initialize, missing auth, tools/call happy path, non-POST 405, malformed JSON,
-  202 notification, exact middleware skip, and mounted-app bypass proof.
+  202 notification, declared-length oversized body, chunked oversized body with
+  no `Content-Length`, bounded reader unit tests, exact middleware skip, and
+  mounted-app bypass proof.
 
 ## Remaining blockers to a live ChatGPT connection
 
@@ -210,9 +244,13 @@ These are operational, not code:
 
 1. KCPG must front `POST /director/mcp`, hold `KDO_DIRECTOR_MCP_TOKEN` and
    `KCPG_CONTEXT_SIGNING_SECRET`, authenticate the ChatGPT OAuth session, and
-   sign the KCPG envelope from the server-resolved workspace.
+   sign the KCPG envelope from the server-resolved workspace. This PR adds the
+   backend adapter only; it does not add the KCPG route or the OAuth client.
 2. The workspace allowlist must be provisioned per tenant.
 3. The Director mission runtime must be enabled in the target environment.
+4. The bridge must run on exactly one instance while replay/rate-limit state is
+   process-local. Multi-instance deployment requires a shared fail-closed store
+   first.
 
 No production environment, secret, migration, deploy or Director authority
 change is part of this work.

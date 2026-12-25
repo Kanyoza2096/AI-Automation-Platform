@@ -30,6 +30,11 @@ Design boundaries, all enforced here:
 Runtime activation is separate from this module: the route is gated by
 ``KDO_DIRECTOR_MCP_ENABLED`` (default off). Nothing here enables the feature,
 mints identity, or changes Director authority.
+
+Replay rejection and rate limiting use in-process state, so the bridge is
+single-instance-only. When a multi-worker configuration is detected the adapter
+fails closed; horizontal scaling requires a shared fail-closed store that this
+bridge does not implement.
 """
 from __future__ import annotations
 
@@ -62,6 +67,13 @@ WORKSPACES_ENV = "KDO_DIRECTOR_MCP_WORKSPACES"
 RATE_LIMIT_ENV = "KDO_DIRECTOR_MCP_RATE_LIMIT_PER_MINUTE"
 TIMEOUT_ENV = "KDO_DIRECTOR_MCP_TIMEOUT_SECONDS"
 KCPG_SIGNING_SECRET_ENV = "KCPG_CONTEXT_SIGNING_SECRET"
+
+# Replay rejection and rate limiting use in-process dictionaries. They are
+# correct only while exactly one process serves the bridge, so the adapter
+# refuses to serve when a multi-worker configuration is detected. Horizontal
+# scaling needs a shared fail-closed store, which this bridge does not have.
+REPLAY_RATE_LIMIT_SCOPE = "process_local"
+WORKER_COUNT_ENV_VARS = ("WEB_CONCURRENCY", "GUNICORN_WORKERS", "UVICORN_WORKERS")
 
 VALID_WORKSPACE_ROLES = frozenset({"viewer", "operator", "admin", "owner"})
 VALID_PLATFORM_ROLES = frozenset({"", "super_admin"})
@@ -481,6 +493,7 @@ class DirectorMcpAdapter:
         rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         max_limit: int = DEFAULT_MAX_LIMIT,
+        worker_count: int = 1,
     ) -> None:
         self.gateway = gateway
         self.token = str(token or "").strip()
@@ -489,9 +502,19 @@ class DirectorMcpAdapter:
         self.rate_limit_per_minute = max(1, int(rate_limit_per_minute))
         self.timeout_seconds = max(0.5, float(timeout_seconds))
         self.max_limit = max(1, int(max_limit))
+        self.worker_count = max(1, int(worker_count))
+        self.replay_rate_limit_scope = REPLAY_RATE_LIMIT_SCOPE
+        self.single_instance_only = True
         self._lock = asyncio.Lock()
         self._used_nonces: dict[str, float] = {}
         self._rate_windows: dict[str, list[float]] = {}
+        if self.worker_count > 1:
+            logger.warning(
+                "director_mcp_process_local_state unsupported worker_count=%s "
+                "replay_rate_limit_scope=%s single_instance_only=true",
+                self.worker_count,
+                self.replay_rate_limit_scope,
+            )
 
     # -- authentication -----------------------------------------------------
     def _verify_identity(self, headers: Mapping[str, Any] | None) -> DirectorMcpPrincipal:
@@ -767,6 +790,9 @@ class DirectorMcpAdapter:
 
         try:
             principal = self._verify_identity(headers or {})
+            if self.worker_count > 1:
+                # Process-local replay/rate-limit state is unsafe across workers.
+                raise McpError(-32001, "multi_worker_not_supported_process_local_state")
             await self._admit(principal)
             if method.startswith("notifications/"):
                 return None
@@ -843,6 +869,25 @@ def _load_workspace_tenants(raw: str) -> dict[str, str]:
     return result
 
 
+def _detected_worker_count() -> int:
+    """Best-effort worker count from standard server env. Defaults to 1.
+
+    This cannot see horizontal replicas. It catches the common in-process
+    multi-worker case so a bridge that relies on process-local replay state
+    fails closed instead of silently allowing replay across workers.
+    """
+    counts: list[int] = []
+    for name in WORKER_COUNT_ENV_VARS:
+        raw = str(os.getenv(name, "")).strip()
+        if not raw:
+            continue
+        try:
+            counts.append(int(raw))
+        except ValueError:
+            continue
+    return max(counts) if counts else 1
+
+
 def build_director_mcp_adapter(*, get_runtime: Callable[[], Any], director: Any) -> DirectorMcpAdapter:
     """Build the adapter from environment. Missing config fails closed per call."""
     try:
@@ -853,6 +898,12 @@ def build_director_mcp_adapter(*, get_runtime: Callable[[], Any], director: Any)
         timeout_seconds = float(str(os.getenv(TIMEOUT_ENV, "")).strip() or DEFAULT_TIMEOUT_SECONDS)
     except ValueError:
         timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+    worker_count = _detected_worker_count()
+    logger.info(
+        "director_mcp_adapter_built replay_rate_limit_scope=%s single_instance_only=true worker_count=%s",
+        REPLAY_RATE_LIMIT_SCOPE,
+        worker_count,
+    )
     gateway = DirectorReadGateway(get_runtime=get_runtime, director=director)
     return DirectorMcpAdapter(
         gateway=gateway,
@@ -861,6 +912,7 @@ def build_director_mcp_adapter(*, get_runtime: Callable[[], Any], director: Any)
         workspace_tenants=_load_workspace_tenants(os.getenv(WORKSPACES_ENV, "")),
         rate_limit_per_minute=rate_limit,
         timeout_seconds=timeout_seconds,
+        worker_count=worker_count,
     )
 
 
@@ -874,6 +926,7 @@ __all__ = [
     "MCP_PROTOCOL_VERSION",
     "MCP_TOOLS",
     "McpError",
+    "REPLAY_RATE_LIMIT_SCOPE",
     "SERVER_NAME",
     "TOKEN_ENV",
     "TOOL_BY_NAME",

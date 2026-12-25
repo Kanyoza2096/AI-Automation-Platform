@@ -7,6 +7,7 @@ a disabled bridge is indistinguishable from a route that does not exist.
 """
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any, Callable
 
@@ -28,6 +29,49 @@ def _parse_error() -> JSONResponse:
     )
 
 
+def _too_large() -> JSONResponse:
+    return JSONResponse(
+        status_code=413,
+        content={
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "request_too_large"},
+        },
+    )
+
+
+async def _read_bounded_body(request: Request, limit: int) -> tuple[bytes | None, Response | None]:
+    """Read the request body with a hard byte cap, independent of Content-Length.
+
+    A declared Content-Length over the limit is rejected before reading. The
+    streamed byte count is authoritative afterwards, so a chunked request (no
+    Content-Length) or a request that lies about its length cannot exceed
+    ``limit``.
+    """
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > limit:
+                return None, _too_large()
+        except ValueError:
+            return None, _parse_error()
+
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > limit:
+                return None, _too_large()
+            chunks.append(chunk)
+    except Exception:
+        # A disconnect or a body that cannot be read is a client-side error.
+        return None, _parse_error()
+    return b"".join(chunks), None
+
+
 def register_director_mcp_routes(
     app: Any,
     *,
@@ -46,24 +90,12 @@ def register_director_mcp_routes(
         if not director_mcp_enabled():
             raise HTTPException(status_code=404, detail="Director MCP bridge is disabled")
 
-        declared_length = request.headers.get("content-length")
-        if declared_length is not None:
-            try:
-                too_large = int(declared_length) > MAX_REQUEST_BYTES
-            except ValueError:
-                return _parse_error()
-            if too_large:
-                return JSONResponse(
-                    status_code=413,
-                    content={
-                        "jsonrpc": "2.0",
-                        "id": None,
-                        "error": {"code": -32600, "message": "request_too_large"},
-                    },
-                )
+        body, error = await _read_bounded_body(request, MAX_REQUEST_BYTES)
+        if error is not None:
+            return error
 
         try:
-            payload = await request.json()
+            payload = json.loads(body.decode("utf-8"))
         except Exception:
             return _parse_error()
 

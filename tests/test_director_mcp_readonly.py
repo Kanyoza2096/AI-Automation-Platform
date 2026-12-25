@@ -19,9 +19,11 @@ from types import SimpleNamespace
 
 from services.director.mcp_readonly import (
     MCP_TOOLS,
+    REPLAY_RATE_LIMIT_SCOPE,
     TOOL_BY_NAME,
     DirectorMcpAdapter,
     DirectorReadGateway,
+    _detected_worker_count,
     _sanitize,
 )
 from services.director.orchestration.mission_health import MissionHealthAssessment
@@ -584,3 +586,38 @@ async def test_notifications_return_no_body():
     adapter = _adapter(_gateway(FakeRuntime(FakeStore())))
     payload = {"jsonrpc": "2.0", "method": "notifications/initialized"}
     assert await adapter.handle(payload, signed_headers()) is None
+
+
+# --------------------------------------------------------------------------
+# Process-local replay/rate-limit state: single-instance-only enforcement
+# --------------------------------------------------------------------------
+def test_adapter_declares_process_local_single_instance_scope():
+    adapter = _adapter(_gateway(FakeRuntime(FakeStore())))
+    assert REPLAY_RATE_LIMIT_SCOPE == "process_local"
+    assert adapter.replay_rate_limit_scope == "process_local"
+    assert adapter.single_instance_only is True
+    assert adapter.worker_count == 1
+
+
+async def test_multi_worker_configuration_fails_closed():
+    adapter = DirectorMcpAdapter(
+        gateway=_gateway(FakeRuntime(FakeStore())),
+        token=TOKEN,
+        signing_secret=SECRET,
+        workspace_tenants=WORKSPACE_TENANTS,
+        worker_count=2,
+    )
+    result = await call(adapter, "initialize")
+    assert result["error"]["message"] == "multi_worker_not_supported_process_local_state"
+
+
+def test_detected_worker_count_reads_standard_env(monkeypatch):
+    for name in ("WEB_CONCURRENCY", "GUNICORN_WORKERS", "UVICORN_WORKERS"):
+        monkeypatch.delenv(name, raising=False)
+    assert _detected_worker_count() == 1
+    monkeypatch.setenv("WEB_CONCURRENCY", "4")
+    assert _detected_worker_count() == 4
+    monkeypatch.setenv("GUNICORN_WORKERS", "not-a-number")
+    assert _detected_worker_count() == 4
+    monkeypatch.setenv("UVICORN_WORKERS", "2")
+    assert _detected_worker_count() == 4
