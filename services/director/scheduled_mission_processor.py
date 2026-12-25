@@ -365,6 +365,77 @@ def _validate_plan(
     return normalized, public_plan
 
 
+
+def _build_baseline_task_execution_assignments(
+    *,
+    mission_id: str,
+    tasks: Sequence[Mapping[str, Any]],
+    proposal_to_runtime: Mapping[str, str],
+    existing_assignments: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Create one bounded, task-scoped executor for every uncovered admitted task.
+
+    The swarm model recommends *additional collaboration*. An empty optional
+    roster must not leave canonical planned tasks without any executor. These
+    baseline assignments are derived only from each admitted task's own
+    engine/capability pair and exact allowed_specialists declaration; they do
+    not infer or widen workspace authority.
+    """
+    covered = {
+        str(item.get("task_id") or "").strip()
+        for item in existing_assignments
+        if isinstance(item, Mapping)
+    }
+    assignments: list[dict[str, Any]] = []
+    for index, task in enumerate(tasks):
+        if not isinstance(task, Mapping):
+            raise ScheduledProposalValidationError("baseline_task_assignment_invalid")
+        proposal_task_id = str(task.get("task_id") or "").strip()
+        runtime_task_id = str(proposal_to_runtime.get(proposal_task_id) or "").strip()
+        if not proposal_task_id or not runtime_task_id:
+            raise ScheduledProposalValidationError("baseline_task_identity_missing")
+        if runtime_task_id in covered:
+            continue
+        engine_id = str(task.get("engine_id") or "").strip()
+        capability = str(task.get("capability") or "").strip()
+        if not engine_id or not capability:
+            raise ScheduledProposalValidationError("baseline_task_capability_missing")
+        allowed = task.get("allowed_specialists")
+        exact_pair_allowed = (
+            isinstance(allowed, (list, tuple))
+            and any(
+                isinstance(pair, Mapping)
+                and str(pair.get("engine_id") or "").strip() == engine_id
+                and str(pair.get("capability") or "").strip() == capability
+                for pair in allowed
+            )
+        )
+        if not exact_pair_allowed:
+            raise ScheduledProposalValidationError("baseline_task_specialist_scope_mismatch")
+        estimated_tokens = task.get("estimated_tokens")
+        if (
+            isinstance(estimated_tokens, bool)
+            or not isinstance(estimated_tokens, int)
+            or not 100 <= estimated_tokens <= 3000
+        ):
+            raise ScheduledProposalValidationError("baseline_task_estimate_invalid")
+        title = str(task.get("title") or task.get("description") or capability).strip()
+        role = (title[:100] + " specialist")[:120]
+        identity = "|".join((mission_id, runtime_task_id, engine_id, capability))
+        agent_id = "swarm-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+        assignments.append({
+            "agent_id": agent_id,
+            "task_id": runtime_task_id,
+            "engine_id": engine_id,
+            "capability": capability,
+            "role": role,
+            "priority": max(-100, min(100, 100 - index)),
+            "estimated_tokens": estimated_tokens,
+        })
+        covered.add(runtime_task_id)
+    return assignments
+
+
 class ScheduledMissionProposalProcessor:
     """Claims durable scheduled requests and persists review-only proposals."""
 
@@ -655,6 +726,7 @@ class ScheduledMissionProposalProcessor:
                 mapped_dependencies.append(mapped)
             task_dependencies[runtime_task_id] = mapped_dependencies
 
+        proposal_tasks = proposal.get("tasks") if isinstance(proposal.get("tasks"), list) else []
         from .workforce import adaptive_dispatch_enabled
 
         # Adaptive dispatch lets the Director compose the advisory roster from
@@ -669,8 +741,8 @@ class ScheduledMissionProposalProcessor:
             raw_candidates = (
                 preview.get("candidates") if isinstance(preview, Mapping) else None
             )
-            if not isinstance(raw_candidates, list) or not raw_candidates:
-                log.error("Director workload dispatch held: persisted specialist roster missing mission_id=%s", mission)
+            if not isinstance(raw_candidates, list):
+                log.error("Director workload persisted specialist roster invalid mission_id=%s", mission)
                 return False
             candidate_assignments = []
             for item in raw_candidates:
@@ -690,7 +762,30 @@ class ScheduledMissionProposalProcessor:
                     "priority": int(item["priority"]),
                     "estimated_tokens": int(item["estimated_tokens"]),
                 })
-        proposal_tasks = proposal.get("tasks") if isinstance(proposal.get("tasks"), list) else []
+            # The model roster is for optional collaboration, not the minimum
+            # execution coverage of canonical mission tasks. Fill only uncovered
+            # tasks from their own persisted, policy-approved specialist pair.
+            try:
+                baseline_assignments = _build_baseline_task_execution_assignments(
+                    mission_id=mission,
+                    tasks=proposal_tasks,
+                    proposal_to_runtime=proposal_to_runtime,
+                    existing_assignments=candidate_assignments,
+                )
+            except ScheduledProposalValidationError as exc:
+                log.error(
+                    "Director baseline task execution roster rejected mission_id=%s reason=%s",
+                    mission,
+                    str(exc)[:100],
+                )
+                return False
+            candidate_assignments.extend(baseline_assignments)
+            if baseline_assignments:
+                log.info(
+                    "Director baseline task execution roster composed mission_id=%s assignments=%d",
+                    mission,
+                    len(baseline_assignments),
+                )
         has_kb_content_path = (
             any(isinstance(item, Mapping) and item.get("engine_id") == "knowledge_base"
                 and item.get("capability") == "knowledge.retrieve_brand_material" for item in proposal_tasks)

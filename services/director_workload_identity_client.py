@@ -1064,10 +1064,32 @@ class DirectorWorkloadClient:
                 for item in (assessment.get("spawned_agents") or [])
                 if isinstance(item, str) and item.strip()
             ]
+            # A follow-up assessment may omit an already-persisted agent from
+            # its "newly spawned" list even though that agent is still only
+            # spawned and has never entered a worker wave. Recover those
+            # durable, unclaimed agents from the mission snapshot so dependent
+            # tasks can run after their prerequisites complete.
+            persisted_unstarted_agents = [
+                str(agent_id).strip()
+                for agent_id, record in agent_records.items()
+                if isinstance(record, Mapping)
+                and str(record.get("status") or "").strip().lower() == "spawned"
+                and str(record.get("task_id") or "").strip() in ordered_tasks
+            ]
+            reported_agents = list(dict.fromkeys(
+                reported_agents + persisted_unstarted_agents
+            ))
             # Never replay an agent that has already been submitted to a wave.
             # This includes uncertain outcomes; reconciliation is a separate,
             # explicit operation and is not performed by scheduled dispatch.
-            agents = [item for item in reported_agents if item not in dispatched_agent_ids]
+            agents = [
+                item for item in reported_agents
+                if item not in dispatched_agent_ids
+                or (
+                    isinstance(agent_records.get(item), Mapping)
+                    and str(agent_records[item].get("status") or "").strip().lower() == "spawned"
+                )
+            ]
             if not agents:
                 incomplete_tasks = [
                     task for task in ordered_tasks if task not in completed_task_ids

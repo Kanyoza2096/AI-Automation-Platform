@@ -112,3 +112,99 @@ async def test_manual_content_dispatch_uses_workspace_scoped_active_brand(
     if expected_dispatches:
         assert dispatch_calls[0]["mission_id"] == "mission-generated-at-runtime"
         assert dispatch_calls[0]["task_ids"] == ["runtime-task-a"]
+
+
+
+def test_baseline_task_execution_roster_covers_unassigned_tasks_deterministically():
+    from services.director.scheduled_mission_processor import (
+        _build_baseline_task_execution_assignments,
+    )
+
+    tasks = [
+        {
+            "task_id": "runtime-kb",
+            "title": "Retrieve Brand Material",
+            "engine_id": "knowledge_base",
+            "capability": "knowledge.retrieve_brand_material",
+            "allowed_specialists": [{
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
+            }],
+            "estimated_tokens": 500,
+        },
+        {
+            "task_id": "runtime-draft",
+            "title": "Draft Text-Only Post",
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+            "allowed_specialists": [{
+                "engine_id": "content_drafting",
+                "capability": "content.draft_text",
+            }],
+            "estimated_tokens": 1800,
+        },
+    ]
+    mapping = {"runtime-kb": "runtime-kb", "runtime-draft": "runtime-draft"}
+    first = _build_baseline_task_execution_assignments(
+        mission_id="mission-a",
+        tasks=tasks,
+        proposal_to_runtime=mapping,
+        existing_assignments=[],
+    )
+    second = _build_baseline_task_execution_assignments(
+        mission_id="mission-a",
+        tasks=tasks,
+        proposal_to_runtime=mapping,
+        existing_assignments=[],
+    )
+
+    assert first == second
+    assert [item["task_id"] for item in first] == ["runtime-kb", "runtime-draft"]
+    assert first[0]["engine_id"] == "knowledge_base"
+    assert first[1]["engine_id"] == "content_drafting"
+    assert first[0]["agent_id"] != first[1]["agent_id"]
+    assert all(item["role"].endswith("specialist") for item in first)
+
+
+def test_baseline_task_execution_roster_preserves_existing_coverage_and_scope():
+    from services.director.scheduled_mission_processor import (
+        ScheduledProposalValidationError,
+        _build_baseline_task_execution_assignments,
+    )
+
+    task = {
+        "task_id": "runtime-kb",
+        "title": "Retrieve Brand Material",
+        "engine_id": "knowledge_base",
+        "capability": "knowledge.retrieve_brand_material",
+        "allowed_specialists": [{
+            "engine_id": "knowledge_base",
+            "capability": "knowledge.retrieve_brand_material",
+        }],
+        "estimated_tokens": 500,
+    }
+    existing = [{
+        "agent_id": "existing-agent",
+        "task_id": "runtime-kb",
+        "engine_id": "knowledge_base",
+        "capability": "knowledge.retrieve_brand_material",
+    }]
+    result = _build_baseline_task_execution_assignments(
+        mission_id="mission-a",
+        tasks=[task],
+        proposal_to_runtime={"runtime-kb": "runtime-kb"},
+        existing_assignments=existing,
+    )
+    assert result == []
+
+    task["allowed_specialists"] = [{
+        "engine_id": "content_drafting",
+        "capability": "content.draft_text",
+    }]
+    with pytest.raises(ScheduledProposalValidationError, match="baseline_task_specialist_scope_mismatch"):
+        _build_baseline_task_execution_assignments(
+            mission_id="mission-a",
+            tasks=[task],
+            proposal_to_runtime={"runtime-kb": "runtime-kb"},
+            existing_assignments=[],
+        )
