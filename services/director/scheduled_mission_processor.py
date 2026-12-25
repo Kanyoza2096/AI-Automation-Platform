@@ -33,6 +33,7 @@ from services.content_routing import (
     evaluate_brand_content_eligibility,
     record_content_route_decision,
 )
+from ..telemetry.tracing import boundary_span
 
 log = logging.getLogger("kanyoza.director.scheduled_mission_processor")
 
@@ -838,10 +839,24 @@ class ScheduledMissionProposalProcessor:
                     and not isinstance(preview.get("complexity_score"), bool)
                     else None
                 )
-            dispatch = await asyncio.to_thread(
-                manager.client.dispatch_mission,
-                **dispatch_kwargs,
-            )
+            # Scheduler dispatch boundary. The span is the parent of the Director
+            # server span: the workload client injects traceparent on the request.
+            # `asyncio.to_thread` copies the context, so the sync client sees it.
+            with boundary_span(
+                "scheduler.mission_dispatch",
+                boundary="scheduler.dispatch",
+                component="scheduler",
+                attributes={"kdo.correlation_id": str(proposal.get("correlation_id") or "")},
+            ) as dispatch_span:
+                try:
+                    dispatch = await asyncio.to_thread(
+                        manager.client.dispatch_mission,
+                        **dispatch_kwargs,
+                    )
+                except BaseException as exc:  # noqa: BLE001 - re-raised unchanged
+                    dispatch_span.outcome_from_exception(exc)
+                    raise
+                dispatch_span.outcome("ok")
             worker_waves = dispatch.get("worker_waves") if isinstance(dispatch, Mapping) else None
             dispatch_status = str(dispatch.get("status") or "unknown") if isinstance(dispatch, Mapping) else "unknown"
             if (

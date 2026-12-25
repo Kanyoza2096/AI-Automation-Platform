@@ -18,9 +18,19 @@ from ..specialist_manifest import (
     transition_manifest as transition_specialist_manifest,
     validate_specialist_manifest,
 )
+from ...telemetry.tracing import boundary_span
 
 
 logger = logging.getLogger("kdo.director.engine_capacity")
+
+
+_CONTRIBUTION_OUTCOMES = frozenset({"completed", "partial", "failed"})
+
+
+def contribution_outcome_code(contribution: Any) -> str:
+    """Bounded span outcome for an engine contribution. Never free text."""
+    status = str(getattr(contribution, "status", "") or "").strip().lower()
+    return status if status in _CONTRIBUTION_OUTCOMES else "unknown"
 
 
 def _utcnow() -> datetime:
@@ -458,18 +468,31 @@ class AdapterRegistry:
         )
         semaphore = self._semaphores[engine_id]
         lease = capacity_lease
-        try:
-            async with semaphore:
-                if lease is None:
-                    lease = await self.reserve_capacity(engine_id, context)
-                try:
-                    result = await asyncio.wait_for(adapter.invoke(context), timeout=timeout)
-                except asyncio.TimeoutError as exc:
-                    raise AdapterInvocationTimeout(f"native_engine_timeout:{engine_id}:{context.task_id}") from exc
-        finally:
-            # Also release a pre-reserved lease if this coroutine is cancelled
-            # while waiting for the process-local semaphore.
-            await self.release_capacity(lease)
+        # One span per real native-engine call. It is a child of whatever agent
+        # execution span is active; when telemetry is off it is a no-op.
+        with boundary_span(
+            "director.adapter.invoke",
+            boundary="adapter.invoke",
+            component="engine",
+            attributes={
+                "kdo.engine_id": engine_id,
+                "kdo.capability": context.capability,
+                "kdo.correlation_id": context.correlation_id,
+            },
+        ) as adapter_span:
+            try:
+                async with semaphore:
+                    if lease is None:
+                        lease = await self.reserve_capacity(engine_id, context)
+                    try:
+                        result = await asyncio.wait_for(adapter.invoke(context), timeout=timeout)
+                    except asyncio.TimeoutError as exc:
+                        raise AdapterInvocationTimeout(f"native_engine_timeout:{engine_id}:{context.task_id}") from exc
+            finally:
+                # Also release a pre-reserved lease if this coroutine is cancelled
+                # while waiting for the process-local semaphore.
+                await self.release_capacity(lease)
+            adapter_span.outcome(contribution_outcome_code(result))
 
         if not isinstance(result, EngineContribution):
             raise TypeError("native_adapter_must_return_engine_contribution")

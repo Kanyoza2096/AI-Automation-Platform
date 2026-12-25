@@ -301,9 +301,14 @@ buffered. That is intentional — buffering to disk would need a second store.
   Capturing them externally means either adding span events at those boundaries
   (a code change in `ai/gateway.py` / Director code, deliberately out of scope
   here) or a Render log drain into the collector (an infrastructure change).
-- **One span per request.** No child spans, so a request's internal fan-out is
-  still opaque. Adding framework instrumentation libraries would break the "no
-  parallel telemetry framework" constraint and is not done.
+- **One server span per request; a bounded set of child spans.** The HTTP
+  server span is still the only span this pipeline creates per request, but the
+  real execution spine now adds child spans at the scheduler dispatch, Director
+  wave, agent execution, native adapter call and durable outcome write
+  boundaries. See [`docs/DISTRIBUTED_TRACING_GAP_MAP.md`](DISTRIBUTED_TRACING_GAP_MAP.md)
+  for the exact list, the boundaries still uncovered, and the evidence. Adding
+  framework instrumentation libraries would break the "no parallel telemetry
+  framework" constraint and is not done.
 - **Sampling is head-based.** A 0.05 ratio means 95% of requests are invisible
   end to end, including their errors in traces. Errors are still grouped by
   Sentry, which is cheaper per event.

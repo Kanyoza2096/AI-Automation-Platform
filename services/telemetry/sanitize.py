@@ -62,6 +62,8 @@ ATTRIBUTE_ALLOWLIST: Final[frozenset[str]] = frozenset(
         "kdo.correlation_id",
         "kdo.trace_id",
         "kdo.component",
+        "kdo.engine_id",
+        "kdo.capability",
         "kdo.outcome",
         "kdo.reason_code",
         "kdo.retryable",
@@ -147,6 +149,34 @@ def is_sensitive_key(name: str) -> bool:
     return any(part in lowered for part in SENSITIVE_KEY_PARTS)
 
 
+# Declarative KDO identifier keys. Their values are codes from a closed,
+# code-declared set (engine ids, capability names, boundary/outcome codes), so a
+# strict machine-code shape is enforced instead of trusting the caller. This is
+# what stops `kdo.reason_code="adapter_timeout:<engine>:<task_id>"` from becoming
+# a high-cardinality attribute.
+_MACHINE_CODE_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "kdo.boundary",
+        "kdo.component",
+        "kdo.engine_id",
+        "kdo.capability",
+        "kdo.outcome",
+        "kdo.reason_code",
+    }
+)
+_MACHINE_CODE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{0,63}$")
+
+
+def is_safe_machine_code(value: Any) -> bool:
+    """True for a bounded declarative code or exception class name (no ids).
+
+    No spaces, colons or hyphens: composed codes such as
+    ``adapter_timeout:<engine>:<task_id>`` are refused, which is what keeps a
+    task id out of an exported attribute.
+    """
+    return isinstance(value, str) and bool(_MACHINE_CODE_RE.match(value))
+
+
 def is_valid_trace_id(value: Any) -> bool:
     """True for a 32-hex-character, non-zero W3C trace id."""
     if not isinstance(value, str) or len(value) != 32:
@@ -196,6 +226,8 @@ def sanitize_attributes(attributes: Mapping[str, Any] | None) -> dict[str, Any]:
         if name not in ATTRIBUTE_ALLOWLIST:
             continue
         if is_sensitive_key(name):
+            continue
+        if name in _MACHINE_CODE_KEYS and not is_safe_machine_code(value):
             continue
         if isinstance(value, bool):
             clean[name] = value
