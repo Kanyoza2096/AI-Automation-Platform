@@ -133,9 +133,11 @@ def is_lightweight_web_scripture_passage(
     ):
         return False
 
-    # The source archive names chapter files with a two-digit number,
-    # including leading zeroes for chapters 1-9 (for example, JHN03.htm).
-    expected_file = f"{book_code}{chapter:02d}.htm"
+    # eBible uses three-digit chapter filenames for Psalms (PSA001.htm),
+    # while the other books use two digits (for example, JHN03.htm).
+    # Keep the exact archive naming convention for both cases.
+    chapter_width = 3 if book_code == "PSA" else 2
+    expected_file = f"{book_code}{chapter:0{chapter_width}d}.htm"
     expected_source_id = (
         f"ebible:web-classic-2020:{expected_file}:{book_code}:{chapter}:{verse}"
     )

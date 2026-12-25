@@ -1001,7 +1001,8 @@ def _new_nature_web_entry(
         2: "The same came to him by night, and said to him, Rabbi, we know that you are a teacher come from God.",
         3: "Jesus answered him, Most certainly, I tell you, unless one is born anew, he can't see God's Kingdom.",
     }[verse]
-    archive_file = f"{book_code}{chapter:02d}.htm"
+    chapter_width = 3 if book_code == "PSA" else 2
+    archive_file = f"{book_code}{chapter:0{chapter_width}d}.htm"
     source_id = (
         f"ebible:web-classic-2020:{archive_file}:{book_code}:{chapter}:{verse}"
     )
@@ -1092,6 +1093,26 @@ def test_lightweight_web_scripture_accepts_only_exact_unverified_import_provenan
             workspace_id="workspace-new-nature",
             brand_id="brand-new-nature-test",
         )
+
+
+def test_lightweight_web_scripture_accepts_three_digit_psalm_archive_paths():
+    from services.new_nature_scripture_context import (
+        is_lightweight_web_scripture_passage,
+    )
+
+    entry = _new_nature_web_entry(
+        verse=1,
+        chapter=1,
+        book_code="PSA",
+        book_name="Psalms",
+    )
+
+    assert entry.metadata["source_archive_file"] == "PSA001.htm"
+    assert is_lightweight_web_scripture_passage(
+        entry,
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+    )
 
 
 def test_lightweight_web_range_requires_complete_distinct_same_provenance_verses():
