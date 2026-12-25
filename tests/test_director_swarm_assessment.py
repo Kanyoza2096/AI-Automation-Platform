@@ -279,3 +279,29 @@ async def test_director_never_reassigns_an_uncertain_specialist_outcome():
     )
     assert result.spawn_recommended is False
     assert result.candidates == ()
+
+
+@pytest.mark.asyncio
+async def test_director_prompt_emphasizes_each_tasks_exact_specialist_allowlist():
+    gateway = FakeGateway(_response())
+    task = {
+        **_task(),
+        "allowed_specialists": [{
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+        }],
+    }
+    await assess_swarm_roster(
+        gateway=gateway,
+        workspace_id="workspace-1",
+        mission_id="mission-task-scope",
+        idempotency_prefix="task-scope-prompt",
+        tasks=[task],
+        adapter_catalogue=_catalogue(),
+    )
+
+    assert '"allowed_specialists"' in gateway.prompt
+    assert '"content_intelligence"' in gateway.prompt
+    assert '"research.analyze"' in gateway.prompt
+    assert "Never move a specialist capability from one task to another." in gateway.prompt
+    assert "spawn_recommended=false with an empty assignments array" in gateway.prompt
