@@ -724,6 +724,7 @@ class ScheduledMissionProposalProcessor:
                 mapped_dependencies.append(mapped)
             task_dependencies[runtime_task_id] = mapped_dependencies
 
+        proposal_tasks = proposal.get("tasks") if isinstance(proposal.get("tasks"), list) else []
         from .workforce import adaptive_dispatch_enabled
 
         # Adaptive dispatch lets the Director compose the advisory roster from
@@ -783,7 +784,6 @@ class ScheduledMissionProposalProcessor:
                     mission,
                     len(baseline_assignments),
                 )
-        proposal_tasks = proposal.get("tasks") if isinstance(proposal.get("tasks"), list) else []
         has_kb_content_path = (
             any(isinstance(item, Mapping) and item.get("engine_id") == "knowledge_base"
                 and item.get("capability") == "knowledge.retrieve_brand_material" for item in proposal_tasks)
