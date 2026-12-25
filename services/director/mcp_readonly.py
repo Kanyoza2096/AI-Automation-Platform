@@ -17,8 +17,15 @@ Design boundaries, all enforced here:
   request id, workspace, actor, role and platform role) verified against
   ``KCPG_CONTEXT_SIGNING_SECRET``. The bearer token authenticates transport
   only. Caller-supplied headers never become authority: the workspace must be
-  in the operator-owned ``KDO_DIRECTOR_MCP_WORKSPACES`` map, and the tenant is
-  taken from that map, not from the request.
+  in the operator-owned ``KDO_DIRECTOR_MCP_WORKSPACES`` allowlist.
+* Tenant scope follows KDO's single-level identity model: the workspace *is*
+  the tenant (``models/workspace.py`` "Top-level tenant entity"; the engineering
+  workload authorization and worker bootstrap reject any other pairing). The
+  bridge therefore binds ``tenant_id`` to the verified signed workspace under
+  ``TENANT_BINDING_CONVENTION``. The allowlist authorizes a workspace; it can
+  never assert a *different* tenant, and every non-identity entry is rejected.
+  No tenant is read from the request, from ``DEFAULT_WORKSPACE_ID``, from an
+  engineering worker scope, or from any resource row.
 * Fail closed on missing configuration, an unmapped workspace, an expired or
   replayed envelope, an unknown tool or any upstream error. Upstream exception
   text is never returned.
@@ -77,6 +84,15 @@ WORKER_COUNT_ENV_VARS = ("WEB_CONCURRENCY", "GUNICORN_WORKERS", "UVICORN_WORKERS
 
 VALID_WORKSPACE_ROLES = frozenset({"viewer", "operator", "admin", "owner"})
 VALID_PLATFORM_ROLES = frozenset({"", "super_admin"})
+
+# KDO identity model: a workspace is the tenant root, so the tenant identifier
+# of a workspace is the workspace identifier. This is encoded in the platform's
+# live identity paths (engineering workload authorization, worker bootstrap,
+# console provider, system-testing scope) and is what this bridge binds to.
+TENANT_BINDING_CONVENTION = "workspace_identity"
+# Scopes that exist in the Director for platform-wide or unbound work. They are
+# not tenant workspaces and are never serveable through this bridge.
+RESERVED_NON_WORKSPACE_SCOPES = frozenset({"platform", "unbound", "legacy_unclassified"})
 
 # Codes that are transport/authorization/argument failures and therefore stay
 # JSON-RPC errors. Everything else raised while serving a tool becomes an
@@ -498,7 +514,11 @@ class DirectorMcpAdapter:
         self.gateway = gateway
         self.token = str(token or "").strip()
         self.signing_secret = str(signing_secret or "")
-        self.workspace_tenants = {str(k): str(v) for k, v in dict(workspace_tenants or {}).items()}
+        allowed, rejected = _validated_identity_bindings(workspace_tenants)
+        self.workspace_tenants = allowed
+        self.rejected_workspace_bindings = rejected
+        self.tenant_binding_convention = TENANT_BINDING_CONVENTION
+        self.tenant_binding_source = "signed_kcpg_workspace"
         self.rate_limit_per_minute = max(1, int(rate_limit_per_minute))
         self.timeout_seconds = max(0.5, float(timeout_seconds))
         self.max_limit = max(1, int(max_limit))
@@ -508,6 +528,12 @@ class DirectorMcpAdapter:
         self._lock = asyncio.Lock()
         self._used_nonces: dict[str, float] = {}
         self._rate_windows: dict[str, list[float]] = {}
+        if rejected:
+            logger.warning(
+                "director_mcp_tenant_binding_rejected convention=%s bindings=%s",
+                TENANT_BINDING_CONVENTION,
+                ",".join(f"{workspace}:{reason}" for workspace, reason in sorted(rejected.items())),
+            )
         if self.worker_count > 1:
             logger.warning(
                 "director_mcp_process_local_state unsupported worker_count=%s "
@@ -576,9 +602,17 @@ class DirectorMcpAdapter:
         if platform_role is not None and str(platform_role).strip().lower() not in VALID_PLATFORM_ROLES:
             raise McpError(-32002, "invalid_platform_role")
 
+        if _workspace_binding_rejection(workspace_id) is not None:
+            # "platform", "unbound" and "legacy_unclassified" are Director
+            # scopes, not tenant workspaces, and must never be served here.
+            raise McpError(-32002, "workspace_scope_not_permitted")
         tenant_id = self.workspace_tenants.get(workspace_id)
         if not tenant_id:
             raise McpError(-32002, "workspace_not_authorized_for_mcp")
+        if tenant_id != workspace_id:
+            # Defense in depth: the binding is derived from the workspace, so a
+            # mutated map must not let the bridge assert a foreign tenant.
+            raise McpError(-32002, "workspace_tenant_identity_mismatch")
 
         canonical_parts = (
             str(values["timestamp"]),
@@ -688,6 +722,7 @@ class DirectorMcpAdapter:
             "source_route": _SOURCE_ROUTES[tool],
             "workspace_id": principal.workspace_id,
             "tenant_id": principal.tenant_id,
+            "tenant_binding": self.tenant_binding_convention,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "read_only": True,
             "execution_authority_granted": False,
@@ -760,12 +795,14 @@ class DirectorMcpAdapter:
     ) -> None:
         # Structured, payload-free. Never log header values, tokens or bodies.
         logger.info(
-            "director_mcp_tool_call tool=%s actor=%s workspace=%s tenant=%s outcome=%s "
-            "arguments_sha256=%s argument_keys=%s error_code=%s",
+            "director_mcp_tool_call tool=%s actor=%s workspace=%s tenant=%s "
+            "tenant_binding=%s outcome=%s arguments_sha256=%s argument_keys=%s "
+            "error_code=%s",
             tool,
             principal.actor_id,
             principal.workspace_id,
             principal.tenant_id,
+            self.tenant_binding_convention,
             outcome,
             _args_digest(arguments),
             ",".join(sorted(str(key) for key in arguments))[:200],
@@ -869,6 +906,45 @@ def _load_workspace_tenants(raw: str) -> dict[str, str]:
     return result
 
 
+def _workspace_binding_rejection(workspace_id: str) -> str | None:
+    """Return a reason code when a scope may not carry a tenant binding."""
+    if not workspace_id:
+        return "workspace_id_required"
+    if len(workspace_id) > 256:
+        return "workspace_id_too_long"
+    if workspace_id.lower() in RESERVED_NON_WORKSPACE_SCOPES:
+        return "reserved_non_workspace_scope"
+    return None
+
+
+def _validated_identity_bindings(
+    allowlist: Mapping[str, str] | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Reduce an operator allowlist to identity tenant bindings.
+
+    An entry authorizes its workspace only when the configured tenant is that
+    same workspace, per ``TENANT_BINDING_CONVENTION``. The retained value is
+    derived from the workspace, never copied from the configuration, so a
+    configuration mistake cannot make the bridge assert a tenant that is not
+    the KDO identity of the workspace.
+    """
+    allowed: dict[str, str] = {}
+    rejected: dict[str, str] = {}
+    for raw_workspace, raw_tenant in dict(allowlist or {}).items():
+        workspace_id = str(raw_workspace or "").strip()
+        configured_tenant = str(raw_tenant or "").strip()
+        reason = _workspace_binding_rejection(workspace_id)
+        if reason is None and not configured_tenant:
+            reason = "tenant_id_required"
+        if reason is None and configured_tenant != workspace_id:
+            reason = "workspace_tenant_identity_mismatch"
+        if reason is not None:
+            rejected[workspace_id or "<empty>"] = reason
+            continue
+        allowed[workspace_id] = workspace_id
+    return allowed, rejected
+
+
 def _detected_worker_count() -> int:
     """Best-effort worker count from standard server env. Defaults to 1.
 
@@ -927,7 +1003,9 @@ __all__ = [
     "MCP_TOOLS",
     "McpError",
     "REPLAY_RATE_LIMIT_SCOPE",
+    "RESERVED_NON_WORKSPACE_SCOPES",
     "SERVER_NAME",
+    "TENANT_BINDING_CONVENTION",
     "TOKEN_ENV",
     "TOOL_BY_NAME",
     "WORKSPACES_ENV",

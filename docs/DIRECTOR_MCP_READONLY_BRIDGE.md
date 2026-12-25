@@ -75,9 +75,10 @@ Three independent checks must all pass:
 2. The KCPG envelope must be signed, unexpired (±300 s), unreplayed (per
    `request_id`) and carry a valid workspace role.
 3. The signed workspace must appear in the operator-owned allowlist
-   `KDO_DIRECTOR_MCP_WORKSPACES` (`{"workspace_id": "tenant_id"}`). The tenant
-   used for the response and audit is taken from that map, never from the
-   request.
+   `KDO_DIRECTOR_MCP_WORKSPACES`, and its entry must be the identity mapping
+   (`{"workspace_id": "workspace_id"}`). The tenant is then the verified signed
+   workspace under KDO's workspace-as-tenant identity convention
+   (`tenant_binding: "workspace_identity"`), never a separate configured value.
 
 Consequences:
 
@@ -90,6 +91,25 @@ Consequences:
 * Missing configuration fails closed: `mcp_not_configured` when the token is
   absent, `kcpg_signing_not_configured` when the signing secret is short or
   absent.
+* `platform`, `unbound` and `legacy_unclassified` are Director scopes, not
+  tenant workspaces: they fail with `workspace_scope_not_permitted` even if
+  someone lists them.
+* A non-identity allowlist entry is discarded at construction
+  (`workspace_tenant_identity_mismatch`, logged without its value), so the
+  bridge can never assert a tenant that is not the workspace's KDO identity.
+
+### Why the tenant is the workspace
+
+KDO's identity model is single-level: `models/workspace.py` calls `Workspace`
+the "Top-level tenant entity" and the `workspaces` table is the isolation root.
+The live identity paths enforce the same pairing — engineering workload
+authorization (`body.tenant_id != principal.workspace_id` → 403), the
+production worker bootstrap (`tenant_id != workspace_id` → reject), the
+engineering console audit writer, and the System Testing worker scope. There is
+no production-wired workspace → distinct-tenant registry. The full audit, the
+rejected candidates and the durable registration plan for a future
+distinct-tenant model are in
+[`docs/DIRECTOR_MCP_TENANT_BINDING.md`](DIRECTOR_MCP_TENANT_BINDING.md).
 
 ### Why not the DPoP workload identity?
 
@@ -144,7 +164,8 @@ Successful tool results carry the Director's authority posture explicitly:
   "tool": "director_list_missions",
   "source_route": "GET /director/missions",
   "workspace_id": "ws-1",
-  "tenant_id": "tenant-1",
+  "tenant_id": "ws-1",
+  "tenant_binding": "workspace_identity",
   "generated_at": "2026-12-25T13:55:00+00:00",
   "read_only": true,
   "execution_authority_granted": false,
@@ -207,7 +228,7 @@ the bridge.
 | `KDO_DIRECTOR_MCP_ENABLED` | yes (default off) | Feature flag. Accepts `1/true/yes/on`. |
 | `KDO_DIRECTOR_MCP_TOKEN` | when enabled | Bearer token for the transport. |
 | `KCPG_CONTEXT_SIGNING_SECRET` | when enabled | HMAC key (≥32 bytes) held by KCPG and the backend. |
-| `KDO_DIRECTOR_MCP_WORKSPACES` | when enabled | JSON `{"workspace_id": "tenant_id"}` allowlist. |
+| `KDO_DIRECTOR_MCP_WORKSPACES` | when enabled | JSON identity allowlist `{"workspace_id": "workspace_id"}`. A non-identity entry is discarded and logged. |
 | `KDO_DIRECTOR_MCP_RATE_LIMIT_PER_MINUTE` | no | Default `60`. |
 | `KDO_DIRECTOR_MCP_TIMEOUT_SECONDS` | optional | Default `10`. |
 
@@ -232,6 +253,11 @@ Testing MCP transport.
   replay, rate limit, process-local scope declaration, multi-worker fail-closed,
   cross-workspace not-found, redaction, upstream error and timeout,
   notifications.
+* `tests/test_director_mcp_tenant_binding.py` — tenant identity: binding derived
+  from the signed workspace, non-identity and empty configured tenants rejected,
+  no fallback to any environment default or engineering scope, no caller-supplied
+  tenant, no cross-workspace substitution, reserved scopes refused, mutated
+  binding map fails closed, gateway/backend single-identifier consistency.
 * `tests/test_director_mcp_route.py` — HTTP transport: flag default-off 404,
   initialize, missing auth, tools/call happy path, non-POST 405, malformed JSON,
   202 notification, declared-length oversized body, chunked oversized body with
@@ -246,7 +272,9 @@ These are operational, not code:
    `KCPG_CONTEXT_SIGNING_SECRET`, authenticate the ChatGPT OAuth session, and
    sign the KCPG envelope from the server-resolved workspace. This PR adds the
    backend adapter only; it does not add the KCPG route or the OAuth client.
-2. The workspace allowlist must be provisioned per tenant.
+2. The workspace allowlist must be provisioned per workspace and must be the
+   identity mapping (`workspace -> workspace`); the gateway must sign that same
+   workspace and must not send a tenant.
 3. The Director mission runtime must be enabled in the target environment.
 4. The bridge must run on exactly one instance while replay/rate-limit state is
    process-local. Multi-instance deployment requires a shared fail-closed store

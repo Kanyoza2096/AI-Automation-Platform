@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from services.director.mcp_readonly import (
     MCP_TOOLS,
     REPLAY_RATE_LIMIT_SCOPE,
+    TENANT_BINDING_CONVENTION,
     TOOL_BY_NAME,
     DirectorMcpAdapter,
     DirectorReadGateway,
@@ -31,7 +32,7 @@ from services.director.orchestration.runtime import MissionRuntimeConflict, Miss
 
 SECRET = "test-only-kcpg-signing-secret-at-least-32-bytes"
 TOKEN = "test-only-director-mcp-bridge-token"
-WORKSPACE_TENANTS = {"ws-a": "tenant-a", "ws-b": "tenant-b"}
+WORKSPACE_TENANTS = {"ws-a": "ws-a", "ws-b": "ws-b"}
 
 
 # --------------------------------------------------------------------------
@@ -335,7 +336,8 @@ async def test_list_missions_uses_verified_workspace_and_envelope():
     structured = result["result"]["structuredContent"]
     assert structured["source_route"] == "GET /director/missions"
     assert structured["workspace_id"] == "ws-a"
-    assert structured["tenant_id"] == "tenant-a"
+    assert structured["tenant_id"] == "ws-a"
+    assert structured["tenant_binding"] == TENANT_BINDING_CONVENTION
     assert structured["read_only"] is True
     assert structured["execution_authority_granted"] is False
     assert structured["publish_authority_granted"] is False
