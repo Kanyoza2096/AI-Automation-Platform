@@ -1386,21 +1386,21 @@ async def lifespan(app: FastAPI):
             _mount_director_routes_directly(app)
             app.openapi_schema = None
 
-    # ── IN-PROCESS VERIFIER ──
-    # Compose after the canonical AI gateway/orchestrator is booted so the
-    # verifier reuses that single provider stack. Routes are registered here,
-    # before the application starts serving traffic. Missing or invalid
-    # configuration still registers the fail-closed 503 route.
-    try:
-        app.state.verification_integration = install_in_process_verification(app)
-    except Exception:
-        reason = "in_process_verification_install_failed"
-        logger.exception("In-process verification install failed")
-        register_unavailable_verification_route(app, reason=reason)
-        app.state.verification_readiness_probe = UnconfiguredVerificationProbe(reason=reason)
-        app.state.verification_integration = VerificationIntegrationStatus(
-            configured=False, reason=reason
-        )
+        # ── IN-PROCESS VERIFIER ──
+        # Compose after the canonical AI gateway/orchestrator is booted so the
+        # verifier reuses that single provider stack. Routes are registered here,
+        # before the application starts serving traffic. Missing or invalid
+        # configuration still registers the fail-closed 503 route.
+        try:
+            app.state.verification_integration = install_in_process_verification(app)
+        except Exception:
+            reason = "in_process_verification_install_failed"
+            logger.exception("In-process verification install failed")
+            register_unavailable_verification_route(app, reason=reason)
+            app.state.verification_readiness_probe = UnconfiguredVerificationProbe(reason=reason)
+            app.state.verification_integration = VerificationIntegrationStatus(
+                configured=False, reason=reason
+            )
 
         await _start_dream_system(app, container)
         await _start_ooda_consumers(app, container)
