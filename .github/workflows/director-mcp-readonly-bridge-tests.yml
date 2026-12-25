@@ -1,0 +1,55 @@
+name: Director MCP Read-Only Bridge Tests
+
+on:
+  pull_request:
+    branches:
+      - staging
+    paths:
+      - "services/director/mcp_readonly.py"
+      - "services/director/mcp_routes.py"
+      - "services/director/api.py"
+      - "middleware/request_context_middleware.py"
+      - "tests/test_director_mcp_readonly.py"
+      - "tests/test_director_mcp_route.py"
+      - "docs/DIRECTOR_MCP_READONLY_BRIDGE.md"
+      - ".github/workflows/director-mcp-readonly-bridge-tests.yml"
+  push:
+    branches:
+      - staging
+    paths:
+      - "services/director/mcp_readonly.py"
+      - "services/director/mcp_routes.py"
+      - "tests/test_director_mcp_readonly.py"
+      - "tests/test_director_mcp_route.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  director-mcp-readonly-bridge:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+      - name: Compile bridge modules
+        run: |
+          python -m py_compile services/director/mcp_readonly.py
+          python -m py_compile services/director/mcp_routes.py
+          python -m py_compile middleware/request_context_middleware.py
+      - name: Adapter, identity, scoping and redaction tests
+        run: python -m pytest -q tests/test_director_mcp_readonly.py
+      - name: HTTP transport and middleware skip tests
+        run: python -m pytest -q tests/test_director_mcp_route.py
+      - name: Related Director read-path regressions
+        run: |
+          python -m pytest -q tests/test_director_dispatch_slo_api.py
+          python -m pytest -q tests/test_director_mission_health_api.py
+          python -m pytest -q tests/test_kdo_system_testing_mcp_transport_auth.py

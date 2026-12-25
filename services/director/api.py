@@ -8641,6 +8641,13 @@ def create_app(director: Director, *, redis_client=None):
         get_runtime=_get_mission_runtime,
     )
 
+    from .mcp_routes import register_director_mcp_routes
+    register_director_mcp_routes(
+        app,
+        director=director,
+        get_runtime=_get_mission_runtime,
+    )
+
     return app
 
 
