@@ -53,3 +53,17 @@ These are target behaviors; they must not be treated as already shipped merely b
 ## Compatibility and limits
 
 The first milestone is intentionally incremental: it adds validated task-specific prompt assembly and an audit manifest while retaining the current gateway and coordinator. The current coordinator's fixed planner → implementer → test engineer → reviewer sequence is not yet a general dependency-graph scheduler. Full platform parity requires subsequent work on dynamic DAG planning, isolated worktrees/sandboxes, task-board UI, resumable background jobs, patch/checkpoint management, and live staging integration tests.
+
+## OpenHands Cloud provider adapter (not activated)
+
+`services/kdo_engineering_openhands_cloud.py` adds a bounded, async provider
+adapter for the OpenHands Cloud control plane, behind the existing task
+contract. It creates an app conversation for an already approved plan, reads
+start-task and execution status, and reports non-mutating readiness.
+
+It is **not** a live coding workflow. The feature flag
+(`KDO_OPENHANDS_CLOUD_ENABLED`) is off by default, no host wires the provider,
+and there is no durable store for the task-to-conversation association, so every
+dispatch fails closed. Provider output is untrusted evidence and never
+authorization. See `KDO_OPENHANDS_CLOUD_PROVIDER.md` for the verified API
+contract, security boundaries, and the remaining activation gaps.
