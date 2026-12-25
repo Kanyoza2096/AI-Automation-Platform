@@ -2431,7 +2431,7 @@ def test_resource_nonce_expiry_detail_maps_to_the_bounded_session_renewal_code(m
 
 
 
-def test_director_workload_dispatch_recovers_persisted_spawned_agent_on_follow_up():
+def test_director_workload_dispatch_recovers_persisted_spawned_agent_omitted_from_new_list():
     client = DirectorWorkloadClient(
         origin="https://kdo.example",
         workspace_id="workspace-a",
@@ -2439,32 +2439,19 @@ def test_director_workload_dispatch_recovers_persisted_spawned_agent_on_follow_u
         private_key_b64=_seed_b64(),
     )
     calls = []
-    assessments = [
-        {
-            "spawned_agents": ["agent-kb"],
-            "agents": {
-                "agent-kb": {"task_id": "task-kb", "status": "spawned"},
-            },
-        },
-        {
-            # The API reports no newly spawned agents on replay, but the
-            # persisted drafter remains spawned and has not entered a wave.
-            "spawned_agents": [],
-            "agents": {
-                "agent-kb": {
-                    "task_id": "task-kb",
-                    "status": "completed",
-                    "contribution": {"status": "completed"},
-                },
-                "agent-draft": {"task_id": "task-draft", "status": "spawned"},
-            },
-        },
-    ]
 
     def fake_authorized_post(path, body):
         calls.append((path, body))
         if path.endswith("/swarm/assess"):
-            return assessments.pop(0)
+            return {
+                # The API only lists newly spawned IDs, but the durable agent
+                # snapshot also contains the dependent specialist.
+                "spawned_agents": ["agent-kb"],
+                "agents": {
+                    "agent-kb": {"task_id": "task-kb", "status": "spawned"},
+                    "agent-draft": {"task_id": "task-draft", "status": "spawned"},
+                },
+            }
         if path.endswith("/worker-wave"):
             agent_id = body["agent_ids"][0]
             return {
@@ -2494,7 +2481,7 @@ def test_director_workload_dispatch_recovers_persisted_spawned_agent_on_follow_u
         ["agent-kb"],
         ["agent-draft"],
     ]
-    assert result["follow_up_rounds"] == 1
+    assert result["follow_up_rounds"] == 0
     assert result["status"] == "dispatched"
     assert result["stop_reason"] == "all_canonical_tasks_completed"
 
