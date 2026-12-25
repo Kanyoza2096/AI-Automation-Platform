@@ -31,7 +31,9 @@ from typing import Any, Iterable
 
 from services.telemetry.propagation import (
     CORRELATION_HEADER,
+    bind_route_template,
     extract_context,
+    set_route_template,
 )
 from services.telemetry.sanitize import sanitize_attributes
 
@@ -77,8 +79,16 @@ class TelemetrySpanMiddleware:
             return
 
         tracer = self._tracer_getter()
+        # Bound before the app runs and before the tracer check: the resolved
+        # route template is what Sentry may export as a path, and that must work
+        # when OTLP is off and only Sentry is enabled.
+        route_holder = bind_route_template()
+
         if tracer is None:
-            await self.app(scope, receive, send)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                set_route_template(route_holder, scope.get("route"))
             return
 
         headers = {}
@@ -113,7 +123,10 @@ class TelemetrySpanMiddleware:
                 attributes=attributes,
             )
         except Exception:  # noqa: BLE001 - a broken tracer must not fail the request
-            await self.app(scope, receive, send)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                set_route_template(route_holder, scope.get("route"))
             return
 
         with span_cm as span:
@@ -123,7 +136,8 @@ class TelemetrySpanMiddleware:
                 _record_error(span, exc)
                 raise
             finally:
-                _finish_span(span, scope, status_holder.get("status"))
+                set_route_template(route_holder, scope.get("route"))
+                _finish_span(span, route_holder.get("template", ""), status_holder.get("status"))
 
 
 def _default_tracer_getter():
@@ -162,11 +176,9 @@ def _record_error(span: Any, exc: BaseException) -> None:
         pass
 
 
-def _finish_span(span: Any, scope: dict, status: int | None) -> None:
+def _finish_span(span: Any, template: str, status: int | None) -> None:
     try:
-        route = scope.get("route")
-        template = getattr(route, "path", "") or ""
-        method = str(scope.get("method", "") or "")
+        method = str(span.attributes.get("http.request.method", "") or "")
         if template:
             span.update_name(f"{method} {template}"[:120])
         attributes = sanitize_attributes(

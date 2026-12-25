@@ -156,6 +156,31 @@ def is_valid_trace_id(value: Any) -> bool:
     return value.strip("0") != ""
 
 
+MAX_ROUTE_TEMPLATE_LEN: Final[int] = 120
+
+# A route template is a *declared* router path (``/api/v1/missions/{mission_id}``),
+# never a request URL. This charset covers what FastAPI/Starlette can declare and
+# excludes anything a caller could inject: no query string, no fragment, no
+# spaces, no host, no user info.
+_ROUTE_TEMPLATE_RE: Final[re.Pattern[str]] = re.compile(r"^/[A-Za-z0-9._~%{}/\-]*$")
+
+
+def is_safe_route_template(value: Any) -> bool:
+    """True when ``value`` can only be a declared route template.
+
+    The only trusted source is the router object attached to the ASGI scope as
+    ``scope["route"].path``. This check makes a caller mistake (passing a raw
+    path) detectable rather than silently exported.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    if len(value) > MAX_ROUTE_TEMPLATE_LEN:
+        return False
+    if "?" in value or "#" in value or "//" in value:
+        return False
+    return bool(_ROUTE_TEMPLATE_RE.match(value))
+
+
 def sanitize_attributes(attributes: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return only allowlisted, non-sensitive, scalar attributes.
 

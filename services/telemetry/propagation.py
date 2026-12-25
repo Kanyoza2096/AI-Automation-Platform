@@ -12,13 +12,68 @@ to "no trace id", which is the honest answer.
 
 from __future__ import annotations
 
-from typing import Mapping, Optional
+from contextvars import ContextVar
+from typing import Any, Mapping, Optional
 
-from services.telemetry.sanitize import is_valid_trace_id
+from services.telemetry.sanitize import is_safe_route_template, is_valid_trace_id
 
 TRACEPARENT_HEADER = "traceparent"
 TRACESTATE_HEADER = "tracestate"
 CORRELATION_HEADER = "x-correlation-id"
+
+# Request-scoped route template. Populated by ``TelemetrySpanMiddleware`` from
+# ``scope["route"].path`` — the router's *declared* path — never from the URL.
+# This is the only trusted source for a path that may leave the process, because
+# every other source (request URL, transaction name, breadcrumb, log line)
+# carries resource identifiers.
+#
+# A per-request holder is created at the start of each request and mutated once
+# routing completes. It is not reset: the context belongs to the request task,
+# so there is no cross-request lifetime, and resetting would remove the value
+# before an outer exception hook (Sentry) reads it.
+_ROUTE_TEMPLATE: ContextVar[Optional[dict]] = ContextVar("kdo_route_template", default=None)
+
+
+def bind_route_template() -> dict:
+    """Start a fresh route-template holder for this request. Returns the holder."""
+    holder: dict = {"template": ""}
+    _ROUTE_TEMPLATE.set(holder)
+    return holder
+
+
+def set_route_template(holder: Optional[Mapping], route: Any) -> None:
+    """Record the route template from a router object.
+
+    Takes the *route object*, not a string, and reads ``.path`` from it. That is
+    the provenance guarantee: a template can only come from the router's
+    declaration. A caller that passes a raw path (``request.url.path``) is
+    passing a ``str``, which has no ``matches`` callable, and is refused — no
+    shape heuristic is involved, because a raw path and a declared static route
+    are textually indistinguishable.
+
+    ``is_safe_route_template`` is applied afterwards as a cheap net against a
+    query string, fragment or absolute URL arriving some other way.
+    """
+    if not isinstance(holder, dict):
+        return
+    if not callable(getattr(route, "matches", None)):
+        return
+    template = getattr(route, "path", None)
+    if is_safe_route_template(template):
+        holder["template"] = template
+
+
+def current_route_template() -> str:
+    """Resolved route template for the current request, or ``""``.
+
+    ``""`` means "unknown". Callers must treat it as "omit the path", never as
+    "fall back to the request path".
+    """
+    holder = _ROUTE_TEMPLATE.get()
+    if not holder:
+        return ""
+    template = str(holder.get("template") or "")
+    return template if is_safe_route_template(template) else ""
 
 
 def extract_context(headers: Mapping[str, str]):

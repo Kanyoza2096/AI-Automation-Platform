@@ -7,6 +7,7 @@ middleware contract is what is under test, not the framework.
 from __future__ import annotations
 
 import pytest
+from starlette.routing import Route
 
 pytest.importorskip("opentelemetry.sdk")
 
@@ -43,10 +44,23 @@ class _Harness:
         return self.exporter.get_finished_spans()
 
 
-def _make_app(*, status=200, route="/api/v1/missions/{mission_id}", raises=None):
+def _real_route(path):
+    """The router object Starlette attaches, which is the only template source."""
+
+    async def _endpoint(request):  # pragma: no cover - never called
+        return None
+
+    return Route(path, endpoint=_endpoint)
+
+
+def _make_app(*, status=200, route="/api/v1/missions/{mission_id}", raises=None, raw_route=False):
     async def app(scope, receive, send):
         if route:
-            scope["route"] = SimpleNamespace(path=route)
+            # ``raw_route`` models a future bug: a plain object carrying the raw
+            # request path, with no router provenance.
+            scope["route"] = (
+                SimpleNamespace(path=route) if raw_route else _real_route(route)
+            )
         if raises is not None:
             raise raises
         await send({"type": "http.response.start", "status": status, "headers": []})
@@ -256,3 +270,48 @@ def test_extract_context_returns_none_for_absent_headers():
 def test_inject_trace_headers_is_a_noop_without_active_span():
     out = inject_trace_headers({"X-Test": "1"})
     assert out == {"X-Test": "1"}
+
+
+
+@pytest.mark.asyncio
+async def test_route_template_is_published_for_sentry_even_without_a_tracer(monkeypatch):
+    """Sentry-only deployments must still get a template, and only a template.
+
+    The value is read after the middleware returns, because that is when an
+    outer exception hook (Sentry's ``before_send``) reads it.
+    """
+    from services.telemetry.propagation import current_route_template
+
+    monkeypatch.setattr(otel, "get_tracer", lambda: None)
+    await _call(
+        TelemetrySpanMiddleware(_make_app()),
+        path="/api/v1/missions/msn_01HZX9K4T7Q2V8N5R3B6C1D0EF",
+    )
+    assert current_route_template() == "/api/v1/missions/{mission_id}"
+
+
+@pytest.mark.asyncio
+async def test_no_route_means_no_template(monkeypatch):
+    """A 404 or a failure before routing leaves the template empty."""
+    from services.telemetry.propagation import current_route_template
+
+    monkeypatch.setattr(otel, "get_tracer", lambda: None)
+    await _call(
+        TelemetrySpanMiddleware(_make_app(route=None, status=404)),
+        path="/api/v1/missions/msn_01HZX9K4T7Q2V8N5R3B6C1D0EF",
+    )
+    assert current_route_template() == ""
+
+
+@pytest.mark.asyncio
+async def test_raw_path_on_the_scope_cannot_become_a_template(monkeypatch):
+    """Provenance guard: a non-router scope["route"] publishes nothing."""
+    from services.telemetry.propagation import current_route_template
+
+    monkeypatch.setattr(otel, "get_tracer", lambda: None)
+    raw = "/api/v1/missions/msn_01HZX9K4T7Q2V8N5R3B6C1D0EF"
+    await _call(
+        TelemetrySpanMiddleware(_make_app(route=raw, raw_route=True)),
+        path=raw,
+    )
+    assert current_route_template() == ""

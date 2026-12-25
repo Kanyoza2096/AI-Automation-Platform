@@ -169,11 +169,38 @@ error log: native Render logs remain the complete record.
 
 ### What a Sentry event contains here
 
-- exception type, scrubbed message, stacktrace;
-- request **method and path only** — no query string, no headers, no body;
+- exception **type**, scrubbed **message**, and a **code-only stacktrace**:
+  `filename` (last two path components), `module`, `function`, `lineno`,
+  `colno`, `in_app`. Frame `vars` (locals), `context_line`, `pre_context`,
+  `post_context` and `source` are dropped unconditionally;
+- request **method**, plus a **route template** — `/api/v1/missions/{mission_id}`
+  — when one was resolved. Never the request URL, never a path with an
+  identifier in it;
 - allowlisted contexts (`runtime`, `os`, `device`, `trace`) and scrubbed `extra`/`tags`;
-- at most 10 breadcrumbs, and only from the `exception`, `sentry.event` and
-  `navigation` categories, with scalar-only data.
+- at most 10 breadcrumbs, and only from the `exception` and `sentry.event`
+  categories, with integer/boolean data only.
+
+### Route templates are the only path that leaves the process
+
+`_safe_path()` used to strip the URL to a path and export it. A path is not a
+route: `/api/v1/missions/msn_01HZX9K4T7Q2V8N5R3B6C1D0EF/tasks` carries
+mission, task, workspace, email and user identifiers, and a shape check cannot
+tell it apart from a declared static route. The fix is **provenance, not
+pattern matching**:
+
+1. `propagation.set_route_template(holder, route)` takes the *router object* and
+   reads `.path` from it. It refuses anything without a `matches` callable, so a
+   raw path string (`request.url.path`) can never become a template;
+2. only **FastAPI** attaches `scope["route"]` (`fastapi/routing.py:424`,
+   `:591`). The middleware reads that object in its `finally`;
+3. a shape check (`is_safe_route_template`) then rejects a query string,
+   fragment, absolute URL or over-long value as a second net;
+4. when no template was resolved — a 404, a failure before routing, a
+   Starlette-only sub-app, a background task — **the path is omitted entirely**.
+   `request` then carries the method alone.
+
+`transaction` follows the same rule: the SDK sometimes sets it to the raw
+request path, so it is replaced by the trusted template or dropped.
 
 Everything else is switched off at the SDK level
 (`default_integrations=False`, `send_default_pii=False`,
@@ -230,8 +257,10 @@ new attribute by naming it.
    within one batch interval (~5s plus export time).
 4. Confirm a span's `http.route` is a template (`/api/v1/missions/{mission_id}`),
    not a raw path, and that no attribute outside the allowlist is present.
-5. For Sentry, trigger one handled test path that raises (a 500) and confirm the
-   event has `request.method` and `request.url` path only.
+5. For Sentry, trigger one test route that raises (a 500) and confirm the event
+   has `request.method`, `request.url` = the **route template**, and frames with
+   only `filename`/`function`/`lineno`. Then request a 404 and confirm no `url`
+   field is present at all.
 
 ## 7. Rollback / disable
 
