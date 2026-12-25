@@ -14,7 +14,7 @@ contract it rides, and what is still missing.
 | `services/action_kernel.py` | governed execution boundary, unchanged |
 | `core/decision_gate.py` | Director decision authority, unchanged |
 | `services/kdo_engineering_governed_actions.py` | Director -> Action Kernel bridge, unchanged |
-| `tests/engineering_vertical/test_openhands_dispatch_authority.py` | 49 offline tests |
+| `tests/engineering_vertical/test_openhands_dispatch_authority.py` | 57 offline tests |
 
 No new provider client, queue, worker, store, migration or HTTP route was added.
 The single existing dispatch route is untouched and remains operator-only; the
@@ -27,12 +27,12 @@ Two entry points, both additive:
 ### 1.1 Intake: a Director engineering need becomes a scoped task
 
 `intake_engineering_need_from_mission(store=..., tasks_repo=..., mission_id=...,
-task_id=..., workspace_id=..., actor_id=...)`
+task_id=..., workspace_id=..., actor_id=..., tenant_id=None)`
 
 - Reads the mission task through the Director's own store
   (`MissionRuntimeStore.get_workspace_task`, the same call site the Director API
-  uses), so tenant/workspace scope comes from the store query and the persisted
-  row, never from a caller field.
+  uses), so scope comes from the store query and the persisted row, never from a
+  caller field. The single identifier rule in section 2 applies here first.
 - Re-asserts the scope the store already enforced: `row.workspace_id`,
   `row.scope_type == "workspace"`, `payload.workspace_id`,
   `payload.scope_type`, `payload.mission_id`.
@@ -62,6 +62,7 @@ The chain is the existing canonical one, reused rather than re-implemented:
 | Step | Existing contract |
 | --- | --- |
 | Caller is not advisory intelligence | `authority_source` must be `director_authorization`; the advisory set is refused before any read |
+| One scope identifier | `_resolve_tenant_scope`: `tenant_id is workspace_id`; a missing workspace or a differing tenant is refused before any read (section 2) |
 | Caller identity | `workflow._require(actor, "dispatch_openhands_task", tenant, workspace)` (`Phase162Error` on denial) |
 | Task scope | `workflow.tasks.get(task_id, tenant_id=..., workspace_id=...)` |
 | Approved plan digest/reviewer, verified GitHub binding, immutable base revision | `trusted_scope_from_task(..., dispatchable=True)` (PR #939) |
@@ -108,7 +109,30 @@ Nothing here completes a task, approves a plan, marks verification PASS, merges,
 deploys, publishes or grants authority. The task row is asserted unchanged after
 a successful handoff. Provider output stays untrusted evidence.
 
-## 2. `queued` is refused
+## 2. One scope identifier: `tenant_id` is `workspace_id`
+
+KDO has a single scope identifier and no separate tenant id or tenant registry.
+This module preserves that:
+
+- `authorize_and_dispatch` and `intake_engineering_need_from_mission` accept
+  `tenant_id=None` and then use the workspace id. Supplying a `tenant_id` that
+  differs from `workspace_id` is refused **before any store read** with
+  `openhands_dispatch_tenant_workspace_mismatch`; a missing or blank workspace is
+  refused with `openhands_dispatch_scope_required` (`missing_contract: workspace
+  scope`).
+- The persisted task is re-checked: a row whose `tenant_id` and `workspace_id`
+  disagree is refused with `openhands_dispatch_tenant_workspace_invariant_violated`
+  before the plan or repository binding is examined.
+- The derived dispatch scope (`trusted_scope_from_task`) is re-checked the same
+  way, and the Action Kernel envelope (`tenant_id`, `workspace_id`) plus the
+  DecisionGate metadata carry the same single value.
+- The merged dispatch facade also fails closed, because it resolves the task by
+  the exact tenant/workspace pair; a mismatched envelope simply finds no task.
+
+A test asserts the mismatch path performs zero task-store reads, mints no
+decision, and calls no provider.
+
+## 3. `queued` is refused
 
 `trusted_scope_from_task` accepts `planned` and `queued`, but the merged dispatch
 service only dispatches `planned`. This module mirrors that pre-flight: a
@@ -116,7 +140,7 @@ service only dispatches `planned`. This module mirrors that pre-flight: a
 execution of the same revision would duplicate work. The pre-flight runs before
 any decision is minted, so a refusal consumes no authority.
 
-## 3. Blocked states (stable reason codes)
+## 4. Blocked states (stable reason codes)
 
 Every refusal returns `status="blocked"`, `dispatched=false`,
 `provider_called=false`, and the exact `blocked_reason` plus a
@@ -126,7 +150,9 @@ Every refusal returns `status="blocked"`, `dispatched=false`,
 | --- | --- |
 | `openhands_dispatch_advisory_authority_rejected` | an advisory/AI Brain/model/Council source tried to authorize a handoff |
 | `openhands_dispatch_authority_source_required` | missing or unrecognized `authority_source` |
-| `openhands_dispatch_scope_required` | anonymous actor, or blank/oversized tenant/workspace/task scope |
+| `openhands_dispatch_scope_required` | anonymous actor, or blank/oversized workspace/task/mission scope |
+| `openhands_dispatch_tenant_workspace_mismatch` | a supplied `tenant_id` differs from `workspace_id` |
+| `openhands_dispatch_tenant_workspace_invariant_violated` | a persisted task or derived scope has `tenant_id != workspace_id` |
 | `openhands_dispatch_service_unavailable` | no dispatch service composed |
 | `openhands_cloud_provider_disabled` | `KDO_OPENHANDS_CLOUD_ENABLED` is off |
 | `openhands_dispatch_workflow_authorization_denied` | the workflow gate refused this actor for this scope |
@@ -148,7 +174,7 @@ Every refusal returns `status="blocked"`, `dispatched=false`,
 | `openhands_dispatch_authority_claim_rejected` | a provider projection claimed authority; surfaced as uncertainty |
 | `director_mission_task_not_found` / `director_mission_task_scope_mismatch` / `director_mission_task_objective_required` / `director_mission_task_acceptance_criteria_required` / `director_need_intake_conflict` | intake refusals |
 
-## 4. Exactly-once and replay
+## 5. Exactly-once and replay
 
 Three independent layers, all exercised by tests:
 
@@ -171,7 +197,7 @@ but the same durable link store, performs **no** second provider POST. The test
 `test_replay_after_restart_reuses_the_durable_link` asserts exactly one POST
 across both processes.
 
-## 5. Why the Director may authorize this
+## 6. Why the Director may authorize this
 
 The prompt asks for KDO-internal Director authorization rather than an operator
 manually calling the merged route. The authority is not a model opinion:
@@ -188,7 +214,7 @@ Intelligence (AI Brain, cognition, model proposals, Council) can inform the
 decision but never authorizes it: those sources are refused before any store
 read, and the Council bridge itself already refuses Council-only authority.
 
-## 6. Not implemented in this phase
+## 7. Not implemented in this phase
 
 - **Provider result ingestion.** A finished conversation produces no KDO
   evidence record. The status route still reports provider state only.
@@ -204,7 +230,7 @@ read, and the Council bridge itself already refuses Council-only authority.
   until an operator composes it. That is deliberate: the integration must not be
   activated before the auth-header question is settled.
 
-## 7. Pre-activation blockers (unchanged)
+## 8. Pre-activation blockers (unchanged)
 
 1. `KDO_OPENHANDS_CLOUD_ENABLED` is off everywhere.
 2. Migration 243 is not applied, so the durable link store has no table and every
@@ -215,11 +241,13 @@ read, and the Council bridge itself already refuses Council-only authority.
    settles it with a real key; no key is guessed or added here.
 4. A production composition of the contract is still required (section 6).
 
-## 8. Test coverage
+## 9. Test coverage
 
-`tests/engineering_vertical/test_openhands_dispatch_authority.py`, 49 offline
+`tests/engineering_vertical/test_openhands_dispatch_authority.py`, 57 offline
 tests: advisory/unknown authority sources, anonymous and out-of-scope callers,
-cross-tenant and cross-workspace tasks, missing/mismatched durable plan reviews,
+the tenant/workspace single-identifier invariant (mismatch before any read,
+missing workspace, tenant defaulting, an invariant-violating persisted row),
+cross-workspace tasks, missing/mismatched durable plan reviews,
 unapproved plans, digest mismatches, unverified repository bindings, missing
 contract/decision gate/receipt verifier/service, disabled provider, `queued`
 refusal, exactly-once dispatch, in-process replay, restart replay, autorun
@@ -231,7 +259,7 @@ Local run:
 
 ```
 python -m pytest -q tests/engineering_vertical/test_openhands_dispatch_authority.py
-# 49 passed
+# 57 passed
 ```
 
 Full `tests/engineering_vertical` run: 786 passed, 30 skipped, 9 failed - the

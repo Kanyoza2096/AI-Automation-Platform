@@ -29,6 +29,12 @@ Preserved invariants: provider output is untrusted evidence. Nothing here
 completes a task, approves a plan, verifies work, publishes, merges, deploys or
 grants authority, and no configuration is activated - ``KDO_OPENHANDS_CLOUD_ENABLED``
 stays off unless an operator turns it on elsewhere.
+
+Scope is KDO's single identifier: ``tenant_id`` *is* ``workspace_id``. There is no
+separate tenant id and no tenant registry. Every entry point resolves one value,
+fails closed on a missing workspace, refuses a supplied tenant that differs from
+it, and re-checks the invariant on the persisted task and on the derived dispatch
+scope before any provider call.
 """
 from __future__ import annotations
 
@@ -91,6 +97,10 @@ DECISION_BINDING_FAILED = "openhands_dispatch_decision_binding_failed"
 DIRECTOR_AUTHORIZATION_NOT_ACCEPTED = "openhands_dispatch_director_authorization_not_accepted"
 RECEIPT_NOT_VERIFIED = "openhands_dispatch_receipt_not_verified"
 SCOPE_MISMATCH = "openhands_dispatch_scope_mismatch"
+TENANT_WORKSPACE_MISMATCH = "openhands_dispatch_tenant_workspace_mismatch"
+TENANT_WORKSPACE_INVARIANT_VIOLATED = (
+    "openhands_dispatch_tenant_workspace_invariant_violated"
+)
 TASK_STATE_NOT_DISPATCHABLE = "openhands_dispatch_task_state_not_dispatchable"
 DISPATCH_FAILED = "openhands_dispatch_failed_before_provider_mutation"
 AUTHORITY_CLAIM_REJECTED = "openhands_dispatch_authority_claim_rejected"
@@ -105,7 +115,6 @@ _MAX_SCOPE_CHARS = 256
 _MAX_OBJECTIVE_CHARS = 4000
 _MAX_CRITERIA = 20
 _SENTINEL_ACTOR = "authenticated_user"
-_MISSION_TASK_PAYLOAD_KEYS = ("description", "title", "success_criteria", "capability", "sector")
 
 
 def _blocked(reason: str, *, missing_contract: str | None = None, **extra: Any) -> dict[str, Any]:
@@ -135,6 +144,45 @@ def _valid_identity(value: Any) -> bool:
     )
 
 
+def _valid_scope(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and len(value.strip()) <= _MAX_SCOPE_CHARS
+    )
+
+
+def _resolve_tenant_scope(
+    *, tenant_id: Any, workspace_id: Any
+) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    """Resolve KDO's single scope identifier: ``tenant_id`` *is* ``workspace_id``.
+
+    KDO has one identifier and no separate tenant registry, so a missing
+    workspace fails closed and any supplied tenant that differs from it fails
+    closed too. A caller may omit ``tenant_id``; it is then the workspace id.
+    """
+    if not _valid_scope(workspace_id):
+        return None, None, _blocked(SCOPE_REQUIRED, missing_contract="workspace scope")
+    resolved_workspace = workspace_id.strip()
+    if tenant_id is None:
+        return resolved_workspace, resolved_workspace, None
+    if not _valid_scope(tenant_id):
+        return None, None, _blocked(SCOPE_REQUIRED, missing_contract="tenant scope")
+    resolved_tenant = tenant_id.strip()
+    if resolved_tenant != resolved_workspace:
+        return (
+            None,
+            None,
+            _blocked(
+                TENANT_WORKSPACE_MISMATCH,
+                missing_contract="tenant_id == workspace_id (KDO has one scope identifier)",
+                tenant_id=resolved_tenant,
+                workspace_id=resolved_workspace,
+            ),
+        )
+    return resolved_tenant, resolved_workspace, None
+
+
 # ---------------------------------------------------------------------------
 # 1. Intake: Director engineering need -> scoped Engineering Vertical task
 # ---------------------------------------------------------------------------
@@ -162,7 +210,7 @@ def engineering_task_from_mission_task(
     *,
     mission_task: Mapping[str, Any],
     mission_id: str,
-    tenant_id: str,
+    tenant_id: str | None,
     workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
@@ -174,9 +222,13 @@ def engineering_task_from_mission_task(
     """
     if not _valid_identity(actor_id):
         return _blocked(SCOPE_REQUIRED, missing_contract="authenticated Director intake actor")
-    for value in (mission_id, tenant_id, workspace_id):
-        if not isinstance(value, str) or not value.strip() or len(value.strip()) > _MAX_SCOPE_CHARS:
-            return _blocked(SCOPE_REQUIRED, missing_contract="mission/tenant/workspace scope")
+    if not _valid_scope(mission_id):
+        return _blocked(SCOPE_REQUIRED, missing_contract="mission scope")
+    resolved_tenant, resolved_workspace, blocked = _resolve_tenant_scope(
+        tenant_id=tenant_id, workspace_id=workspace_id
+    )
+    if blocked is not None:
+        return blocked
     row = mission_task if isinstance(mission_task, Mapping) else {}
     payload = row.get("payload")
     if not isinstance(payload, Mapping):
@@ -184,9 +236,9 @@ def engineering_task_from_mission_task(
     # Re-assert the scope the store already enforced, so a caller that bypassed
     # the canonical loader cannot widen it.
     if (
-        str(row.get("workspace_id") or "") != workspace_id.strip()
+        str(row.get("workspace_id") or "") != resolved_workspace
         or str(row.get("scope_type") or "") != "workspace"
-        or str(payload.get("workspace_id") or "") != workspace_id.strip()
+        or str(payload.get("workspace_id") or "") != resolved_workspace
         or str(payload.get("scope_type") or "") != "workspace"
         or str(payload.get("mission_id") or "") != mission_id.strip()
     ):
@@ -224,17 +276,18 @@ def engineering_task_from_mission_task(
     # existing row only when the whole contract fingerprint matches.
     task_uuid = uuid.uuid5(
         uuid.NAMESPACE_URL,
-        f"kdo:engineering:director-need:{tenant_id.strip()}:{workspace_id.strip()}:"
+        f"kdo:engineering:director-need:{resolved_tenant}:{resolved_workspace}:"
         f"{mission_id.strip()}:{mission_task_id}",
     )
     task = EngineeringTaskContract(
         task_id=task_uuid.hex,
-        tenant_id=tenant_id.strip(),
-        workspace_id=workspace_id.strip(),
+        # KDO has one scope identifier: the persisted task keeps them equal.
+        tenant_id=resolved_tenant,
+        workspace_id=resolved_workspace,
         objective=objective[:_MAX_OBJECTIVE_CHARS],
         acceptance_criteria=criteria,
         idempotency_key=(
-            f"director-engineering-need:{tenant_id.strip()}:{workspace_id.strip()}:"
+            f"director-engineering-need:{resolved_tenant}:{resolved_workspace}:"
             f"{mission_id.strip()}:{mission_task_id}"
         ),
         status=EngineeringTaskStatus.PROPOSED,
@@ -270,12 +323,13 @@ async def intake_engineering_need_from_mission(
     """
     if not _valid_identity(actor_id):
         return _blocked(SCOPE_REQUIRED, missing_contract="authenticated Director intake actor")
-    for value in (mission_id, task_id, workspace_id):
-        if not isinstance(value, str) or not value.strip() or len(value.strip()) > _MAX_SCOPE_CHARS:
-            return _blocked(SCOPE_REQUIRED, missing_contract="mission/workspace/task scope")
-    resolved_tenant = (tenant_id or workspace_id).strip()
-    if len(resolved_tenant) > _MAX_SCOPE_CHARS:
-        return _blocked(SCOPE_REQUIRED, missing_contract="tenant scope")
+    if not _valid_scope(mission_id) or not _valid_scope(task_id):
+        return _blocked(SCOPE_REQUIRED, missing_contract="mission/task scope")
+    resolved_tenant, resolved_workspace, blocked = _resolve_tenant_scope(
+        tenant_id=tenant_id, workspace_id=workspace_id
+    )
+    if blocked is not None:
+        return blocked
     if not callable(getattr(store, "get_workspace_task", None)):
         return _blocked(
             MISSION_TASK_NOT_FOUND,
@@ -289,7 +343,7 @@ async def intake_engineering_need_from_mission(
     try:
         row = await store.get_workspace_task(
             task_id=task_id.strip(),
-            workspace_id=workspace_id.strip(),
+            workspace_id=resolved_workspace,
             mission_id=mission_id.strip(),
         )
     except Exception:
@@ -302,7 +356,7 @@ async def intake_engineering_need_from_mission(
         mission_task=row,
         mission_id=mission_id,
         tenant_id=resolved_tenant,
-        workspace_id=workspace_id,
+        workspace_id=resolved_workspace,
         actor_id=actor_id,
     )
     if built.get("status") != "proposed":
@@ -556,7 +610,7 @@ async def authorize_and_dispatch(
     action_kernel: Any,
     openhands_service: Any,
     task_id: str,
-    tenant_id: str,
+    tenant_id: str | None,
     workspace_id: str,
     actor_id: str,
     authority_source: str = AUTHORITY_SOURCE_DIRECTOR,
@@ -590,13 +644,19 @@ async def authorize_and_dispatch(
             authority_source=source,
         )
 
-    # 2. Scope and identity.
+    # 2. Scope and identity. KDO has one scope identifier: tenant_id IS
+    #    workspace_id. A missing workspace, or any supplied tenant that differs
+    #    from it, fails closed before anything is read.
     if not _valid_identity(actor_id):
         return _blocked(SCOPE_REQUIRED, missing_contract="authenticated Director actor")
-    for value in (task_id, tenant_id, workspace_id):
-        if not isinstance(value, str) or not value.strip() or len(value.strip()) > _MAX_SCOPE_CHARS:
-            return _blocked(SCOPE_REQUIRED, missing_contract="task/tenant/workspace scope")
-    task_id, tenant_id, workspace_id = task_id.strip(), tenant_id.strip(), workspace_id.strip()
+    if not _valid_scope(task_id):
+        return _blocked(SCOPE_REQUIRED, missing_contract="task scope")
+    tenant_id, workspace_id, blocked = _resolve_tenant_scope(
+        tenant_id=tenant_id, workspace_id=workspace_id
+    )
+    if blocked is not None:
+        return blocked
+    task_id = task_id.strip()
     actor_id = actor_id.strip()
 
     # 3. The merged dispatch service, enabled and contract-bound.
@@ -629,7 +689,17 @@ async def authorize_and_dispatch(
     except Exception:
         return _blocked(TASK_NOT_FOUND, missing_contract="readable engineering task store")
 
-    # 6. Only a plan-approved task may be handed over. ``queued`` is refused for
+    # 6. The persisted task must itself honour the single-identifier invariant.
+    #    A row whose tenant and workspace disagree was never valid KDO state.
+    if str(task.tenant_id) != str(task.workspace_id):
+        return _blocked(
+            TENANT_WORKSPACE_INVARIANT_VIOLATED,
+            missing_contract="persisted task with tenant_id == workspace_id",
+            task_tenant_id=str(task.tenant_id),
+            task_workspace_id=str(task.workspace_id),
+        )
+
+    # 7. Only a plan-approved task may be handed over. ``queued`` is refused for
     #    the same reason the merged service refuses it: that revision has already
     #    entered the internal build lane, so a second external execution would
     #    duplicate work.
@@ -640,7 +710,7 @@ async def authorize_and_dispatch(
             task_status=task.status.value,
         )
 
-    # 7. Trusted scope: approved plan digest/reviewer + verified GitHub binding +
+    # 8. Trusted scope: approved plan digest/reviewer + verified GitHub binding +
     #    immutable base revision, all derived from persisted records.
     try:
         scope = trusted_scope_from_task(
@@ -648,8 +718,15 @@ async def authorize_and_dispatch(
         )
     except OpenHandsCloudError as exc:
         return _blocked(exc.reason, missing_contract="approved plan and verified repository binding")
+    if str(scope.tenant_id) != str(scope.workspace_id):
+        return _blocked(
+            TENANT_WORKSPACE_INVARIANT_VIOLATED,
+            missing_contract="derived scope with tenant_id == workspace_id",
+            task_tenant_id=str(scope.tenant_id),
+            task_workspace_id=str(scope.workspace_id),
+        )
 
-    # 8. The durable plan review must agree with the task evidence.
+    # 9. The durable plan review must agree with the task evidence.
     try:
         approval = workflow.workspaces.get_plan_review(
             task_id, tenant_id=tenant_id, workspace_id=workspace_id
@@ -676,7 +753,7 @@ async def authorize_and_dispatch(
             missing_contract="durable plan approval matching the task's approved plan",
         )
 
-    # 9. The governed execution boundary must exist and be bound to this service.
+    # 10. The governed execution boundary must exist and be bound to this service.
     contract = (
         action_kernel.get_contract_metadata(OPENHANDS_DISPATCH_ACTION_TYPE)
         if action_kernel is not None
@@ -712,7 +789,7 @@ async def authorize_and_dispatch(
             missing_contract="authoritative Action Kernel receipt verifier",
         )
 
-    # 10. Mint (or reuse) the Director decision for exactly this revision.
+    # 11. Mint (or reuse) the Director decision for exactly this revision.
     from core.decision_gate import DecisionGate, DecisionSource
     from services.governed_decision_binding import resolve_or_mint_director_decision
 
@@ -783,7 +860,7 @@ async def authorize_and_dispatch(
             return _blocked(DECISION_BINDING_FAILED, missing_contract="Director decision binding")
         decision = existing
 
-    # 11. Execute through the existing Action Kernel boundary.
+    # 12. Execute through the existing Action Kernel boundary.
     from services.kdo_engineering_governed_actions import (
         execute_council_governed_engineering_action,
     )
@@ -866,7 +943,7 @@ async def authorize_and_dispatch(
             dispatch_error=str(kernel_output.get("error") or "")[:140] or None,
         )
 
-    # 12. Report provider evidence, never authority.
+    # 13. Report provider evidence, never authority.
     replayed = kernel_result.get("replayed") is True
     evidence = (
         kernel_output.get("provider_evidence")

@@ -40,6 +40,8 @@ from services.kdo_engineering_openhands_dispatch_authority import (
     SERVICE_UNAVAILABLE,
     TASK_NOT_FOUND,
     TASK_STATE_NOT_DISPATCHABLE,
+    TENANT_WORKSPACE_INVARIANT_VIOLATED,
+    TENANT_WORKSPACE_MISMATCH,
     WORKFLOW_AUTHORIZATION_DENIED,
     authorize_and_dispatch,
     engineering_task_from_mission_task,
@@ -429,29 +431,110 @@ async def test_replay_after_restart_reuses_the_durable_link(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Scope: cross-tenant / cross-workspace cannot dispatch
+# Scope: KDO has one identifier, so tenant_id must equal workspace_id
 # ---------------------------------------------------------------------------
 
 
-async def test_task_outside_the_requested_tenant_cannot_dispatch():
-    harness = _harness()
-    harness.tasks.create(_task())
+class ReadCountingRepo:
+    """Counts reads so a refusal can prove it happened before any store access."""
 
-    result = await harness.dispatch(tenant_id="ws-other")
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.reads = 0
+        self.creates = 0
+
+    def get(self, *args, **kwargs):
+        self.reads += 1
+        return self.inner.get(*args, **kwargs)
+
+    def create(self, *args, **kwargs):
+        self.creates += 1
+        return self.inner.create(*args, **kwargs)
+
+    def list_scope(self, *args, **kwargs):
+        return self.inner.list_scope(*args, **kwargs)
+
+
+async def test_tenant_workspace_mismatch_is_refused_before_any_read():
+    tasks = ReadCountingRepo(SQLiteEngineeringTaskRepository())
+    harness = Harness(tasks=tasks)
+    harness.tasks.create(_task())
+    harness.approve_plan(_task())
+    reads_before = tasks.reads
+
+    result = await harness.dispatch(tenant_id="tenant-other")
 
     assert result["status"] == "blocked"
-    assert result["blocked_reason"] == TASK_NOT_FOUND
+    assert result["blocked_reason"] == TENANT_WORKSPACE_MISMATCH
+    assert result["missing_contract"] == "tenant_id == workspace_id (KDO has one scope identifier)"
+    assert result["tenant_id"] == "tenant-other"
+    assert result["workspace_id"] == TENANT
+    assert result["provider_called"] is False
+    assert result["dispatched"] is False
+    # No store read, no decision, no provider call.
+    assert tasks.reads == reads_before
+    assert harness.kernel._memory_intents == {}
     assert harness.recorder.methods == []
+
+
+@pytest.mark.parametrize("workspace", ["", "   ", None])
+async def test_missing_workspace_fails_closed(workspace):
+    harness = _harness()
+    harness.tasks.create(_task())
+    harness.approve_plan(_task())
+
+    result = await harness.dispatch(workspace_id=workspace)
+
+    assert result["status"] == "blocked"
+    assert result["blocked_reason"] == "openhands_dispatch_scope_required"
+    assert result["missing_contract"] == "workspace scope"
+    assert harness.recorder.methods == []
+
+
+async def test_tenant_defaults_to_the_single_workspace_identifier():
+    harness = _harness()
+    task = harness.tasks.create(_task())
+    harness.approve_plan(task)
+
+    result = await harness.dispatch(tenant_id=None)
+
+    assert result["status"] == "dispatched"
+    assert result["tenant_id"] == result["workspace_id"] == TENANT
+    decision = harness.gate.get(next(iter(harness.gate._decisions)))
+    # The authorization envelope keeps the single identifier equal too.
+    assert decision.workspace_id == TENANT
+    assert decision.metadata["tenant_id"] == decision.workspace_id == TENANT
+    assert decision.metadata["decision_binding"]["workspace_id"] == TENANT
 
 
 async def test_task_in_another_workspace_cannot_dispatch():
     harness = _harness()
     harness.tasks.create(_task())
 
-    result = await harness.dispatch(workspace_id="ws-other")
+    # One identifier: the tenant is the requested workspace, so the lookup is a
+    # genuine out-of-scope read rather than a malformed envelope.
+    result = await harness.dispatch(workspace_id="ws-other", tenant_id=None)
 
     assert result["status"] == "blocked"
     assert result["blocked_reason"] == TASK_NOT_FOUND
+    assert harness.recorder.methods == []
+
+
+async def test_a_persisted_task_that_violates_the_invariant_cannot_dispatch():
+    harness = _harness()
+    invalid = _task(tenant_id="tenant-a", workspace_id=TENANT)
+    harness.tasks.create(_task())
+    harness.approve_plan(_task())
+    # Defence in depth: even if a store ever answered with a row whose tenant and
+    # workspace disagree, the handoff refuses it.
+    harness.tasks.get = lambda *_args, **_kwargs: invalid
+
+    result = await harness.dispatch(tenant_id=None)
+
+    assert result["status"] == "blocked"
+    assert result["blocked_reason"] == TENANT_WORKSPACE_INVARIANT_VIOLATED
+    assert result["task_tenant_id"] == "tenant-a"
+    assert result["task_workspace_id"] == TENANT
     assert harness.recorder.methods == []
 
 
@@ -747,6 +830,7 @@ async def test_intake_proposes_a_scoped_engineering_task():
     ]
 
     stored = tasks.get(result["task_id"], tenant_id=TENANT, workspace_id=TENANT)
+    assert stored.tenant_id == stored.workspace_id == TENANT
     assert stored.status is EngineeringTaskStatus.PROPOSED
     assert stored.objective == "Add an evidence link to the monthly report"
     assert stored.acceptance_criteria == (
@@ -821,6 +905,44 @@ async def test_intake_ignores_authority_and_repository_fields_in_the_payload():
     assert stored.authority_granted is False
     assert stored.execution_requested is False
     assert stored.status is EngineeringTaskStatus.PROPOSED
+
+
+async def test_intake_refuses_a_tenant_that_differs_from_the_workspace():
+    tasks = SQLiteEngineeringTaskRepository()
+    store = FakeMissionStore({"task-abc": _mission_task_row()})
+
+    result = await intake_engineering_need_from_mission(
+        store=store,
+        tasks_repo=tasks,
+        mission_id="mission-1",
+        task_id="task-abc",
+        workspace_id=TENANT,
+        tenant_id="tenant-other",
+        actor_id=OPERATOR,
+    )
+
+    assert result["status"] == "blocked"
+    assert result["blocked_reason"] == TENANT_WORKSPACE_MISMATCH
+    assert store.reads == []
+    assert tasks.list_scope(tenant_id=TENANT, workspace_id=TENANT) == []
+
+
+async def test_intake_defaults_tenant_to_the_workspace_identifier():
+    tasks = SQLiteEngineeringTaskRepository()
+    store = FakeMissionStore({"task-abc": _mission_task_row()})
+
+    result = await intake_engineering_need_from_mission(
+        store=store,
+        tasks_repo=tasks,
+        mission_id="mission-1",
+        task_id="task-abc",
+        workspace_id=TENANT,
+        tenant_id=None,
+        actor_id=OPERATOR,
+    )
+
+    stored = tasks.get(result["task_id"], tenant_id=TENANT, workspace_id=TENANT)
+    assert stored.tenant_id == stored.workspace_id == TENANT
 
 
 async def test_intake_of_a_task_outside_the_workspace_scope_is_refused():
