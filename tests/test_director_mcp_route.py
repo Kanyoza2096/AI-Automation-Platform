@@ -26,7 +26,7 @@ from services.director.mcp_routes import _read_bounded_body
 
 SECRET = "test-only-kcpg-signing-secret-at-least-32-bytes"
 TOKEN = "test-only-director-mcp-bridge-token"
-WORKSPACE_TENANTS = {"ws-a": "tenant-a"}
+WORKSPACE_TENANTS = {"ws-a": "ws-a"}
 
 
 class FakeStore:
