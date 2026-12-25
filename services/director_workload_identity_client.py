@@ -1082,7 +1082,14 @@ class DirectorWorkloadClient:
             # Never replay an agent that has already been submitted to a wave.
             # This includes uncertain outcomes; reconciliation is a separate,
             # explicit operation and is not performed by scheduled dispatch.
-            agents = [item for item in reported_agents if item not in dispatched_agent_ids]
+            agents = [
+                item for item in reported_agents
+                if item not in dispatched_agent_ids
+                or (
+                    isinstance(agent_records.get(item), Mapping)
+                    and str(agent_records[item].get("status") or "").strip().lower() == "spawned"
+                )
+            ]
             if not agents:
                 incomplete_tasks = [
                     task for task in ordered_tasks if task not in completed_task_ids
