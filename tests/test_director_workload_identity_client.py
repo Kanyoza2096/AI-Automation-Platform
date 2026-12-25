@@ -2495,3 +2495,80 @@ def test_director_workload_dispatch_recovers_persisted_spawned_agent_on_follow_u
     assert result["follow_up_rounds"] == 1
     assert result["status"] == "dispatched"
     assert result["stop_reason"] == "all_canonical_tasks_completed"
+
+
+
+def test_director_workload_dispatch_retries_only_still_spawned_dependent_agent():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    draft_attempts = 0
+    assessments = [
+        {
+            "spawned_agents": ["agent-kb", "agent-draft"],
+            "agents": {
+                "agent-kb": {"task_id": "task-kb", "status": "spawned"},
+                "agent-draft": {"task_id": "task-draft", "status": "spawned"},
+            },
+        },
+        {
+            "spawned_agents": [],
+            "agents": {
+                "agent-kb": {
+                    "task_id": "task-kb",
+                    "status": "completed",
+                    "contribution": {"status": "completed"},
+                },
+                "agent-draft": {"task_id": "task-draft", "status": "spawned"},
+            },
+        },
+    ]
+
+    def fake_authorized_post(path, body):
+        nonlocal draft_attempts
+        calls.append((path, body))
+        if path.endswith("/swarm/assess"):
+            return assessments.pop(0)
+        if path.endswith("/worker-wave"):
+            agent_id = body["agent_ids"][0]
+            if agent_id == "agent-draft":
+                draft_attempts += 1
+                if draft_attempts == 1:
+                    # The dependency is not ready yet; no agent claim occurs.
+                    return {"status": "blocked", "results": []}
+            return {
+                "status": "completed",
+                "results": [{"agent_id": agent_id, "status": "completed"}],
+            }
+        if path.endswith("/advisory/finalize"):
+            return {
+                "status": "partial",
+                "publishing_authority_granted": False,
+                "external_actions_permitted": False,
+            }
+        raise AssertionError(path)
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-kb", "task-draft"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-kb": [], "task-draft": ["task-kb"]},
+        candidate_assignments=None,
+    )
+
+    wave_calls = [body for path, body in calls if path.endswith("/worker-wave")]
+    assert [body["agent_ids"] for body in wave_calls] == [
+        ["agent-kb"],
+        ["agent-draft"],
+        ["agent-draft"],
+    ]
+    assert wave_calls[1]["idempotency_prefix"] != wave_calls[2]["idempotency_prefix"]
+    assert result["follow_up_rounds"] == 1
+    assert result["status"] == "dispatched"
+    assert result["stop_reason"] == "all_canonical_tasks_completed"
