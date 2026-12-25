@@ -80,6 +80,13 @@ return `dispatch_authorized=false`, `execution_authority_granted=false`,
 `verification_status="not_verified"`, and `task_lifecycle_modified=false`, and the
 task row is asserted unchanged after both calls.
 
+KDO-internal (non-operator) handoff: Phase 3 adds
+`services/kdo_engineering_openhands_dispatch_authority.py`, which hands a task to
+this same facade only after the canonical Director authorization chain (durable
+plan review -> DecisionGate decision -> Action Kernel -> verified receipt) has
+authorized it. It adds no route, client, queue or store. See
+`KDO_OPENHANDS_DIRECTOR_AUTHORIZED_HANDOFF.md`.
+
 ## 3. Routes
 
 | Method | Path | Auth | Effect |
