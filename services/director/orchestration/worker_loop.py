@@ -14,11 +14,13 @@ import os
 import time
 from typing import Any, Mapping, Sequence
 
+from .contracts import contribution_outcome_code
 from .runtime import MissionOrchestrationRuntime, MissionTaskNotReady
 from .dispatch_gate import WaveAgent, evaluate_dispatch_gate
 from .state_machine import MissionTransitionRejected
 from .workspace_authorization import WorkspaceAuthorizationDenied
 from ..skills.contracts import MAX_SKILL_WAVE_SECONDS
+from ...telemetry.tracing import boundary_span
 
 
 MAX_AGENTS_PER_RUN = 4
@@ -60,6 +62,18 @@ def _mission_wave_lock(workspace_id: str, mission_id: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _MISSION_WAVE_LOCKS[key] = lock
     return lock
+
+
+def _wave_outcome_code(result: Mapping[str, Any]) -> str:
+    """Map a wave receipt status onto a bounded span outcome code."""
+    status = str((result or {}).get("status") or "").strip().lower()
+    if status == "completed":
+        return "completed"
+    if status == "partial":
+        return "partial"
+    if status in {"needs_reconciliation", "outcome_unknown", "timeout"}:
+        return "outcome_unknown"
+    return "unknown"
 
 
 async def run_spawned_wave(
@@ -137,14 +151,24 @@ async def run_spawned_wave(
     if lock.locked():
         raise MissionTransitionRejected("worker_wave_already_running_for_mission")
     async with lock:
-        return await _run_wave_locked(
-            runtime, mission_id=mission_id, workspace_id=workspace_id,
-            selected=selected, objectives=objectives, inputs_by_agent=inputs_by_agent,
-            dispatch_inputs_by_agent=dispatch_inputs_by_agent,
-            idempotency_prefix=idempotency_prefix, correlation_id=correlation_id,
-            timeout=timeout, director_id=director_id,
-            skill_wave_plan=skill_wave_plan,
-        )
+        # One span per bounded wave, the parent of every agent span. It carries
+        # the existing correlation id only; no mission/task/workspace identity.
+        with boundary_span(
+            "director.wave",
+            boundary="orchestration.wave",
+            component="director",
+            attributes={"kdo.correlation_id": correlation_id},
+        ) as wave_span:
+            result = await _run_wave_locked(
+                runtime, mission_id=mission_id, workspace_id=workspace_id,
+                selected=selected, objectives=objectives, inputs_by_agent=inputs_by_agent,
+                dispatch_inputs_by_agent=dispatch_inputs_by_agent,
+                idempotency_prefix=idempotency_prefix, correlation_id=correlation_id,
+                timeout=timeout, director_id=director_id,
+                skill_wave_plan=skill_wave_plan,
+            )
+            wave_span.outcome(_wave_outcome_code(result))
+        return result
 
 
 def _sha256_json(value: Any) -> str:
@@ -599,9 +623,23 @@ async def _run_wave_locked(
                 }
                 if skill_guard is not None:
                     execute_kwargs["skill_guard"] = skill_guard
-                contribution = await asyncio.wait_for(
-                    runtime.execute_agent(**execute_kwargs), timeout=guard_timeout
-                )
+                # One span per agent execution, a child of the wave span. The
+                # adapter span nests inside it. Classification is by exception
+                # type only; the message is never exported.
+                with boundary_span(
+                    "director.agent.execute",
+                    boundary="orchestration.agent",
+                    component="director",
+                    attributes={"kdo.correlation_id": correlation_id},
+                ) as agent_span:
+                    try:
+                        contribution = await asyncio.wait_for(
+                            runtime.execute_agent(**execute_kwargs), timeout=guard_timeout
+                        )
+                    except BaseException as exc:  # noqa: BLE001 - span bookkeeping, re-raised
+                        agent_span.outcome_from_exception(exc)
+                        raise
+                    agent_span.outcome(contribution_outcome_code(contribution))
             except asyncio.TimeoutError:
                 # The adapter may already have reached a provider. A timeout is
                 # never evidence of success or of no side effect, so the agent
@@ -716,12 +754,26 @@ async def _run_wave_locked(
                 **({"skill_execution": skill_execution} if skill_execution is not None else {}),
             }
             try:
-                await runtime.store.finish_worker_wave_agent(
-                    workspace_id=workspace_id, mission_id=mission_id,
-                    wave_id=wave_id, agent_id=agent_id,
-                    status=status, result_summary=summary,
-                    stop_reason=stop_reason,
-                )
+                # Evidence/outcome persistence boundary. A child of the wave
+                # span (the agent span has already closed); success means the
+                # durable acknowledgement landed.
+                with boundary_span(
+                    "director.outcome.persist",
+                    boundary="persistence.outcome",
+                    component="director",
+                    attributes={"kdo.correlation_id": correlation_id},
+                ) as persist_span:
+                    try:
+                        await runtime.store.finish_worker_wave_agent(
+                            workspace_id=workspace_id, mission_id=mission_id,
+                            wave_id=wave_id, agent_id=agent_id,
+                            status=status, result_summary=summary,
+                            stop_reason=stop_reason,
+                        )
+                    except BaseException as exc:  # noqa: BLE001 - re-raised unchanged
+                        persist_span.outcome_from_exception(exc)
+                        raise
+                    persist_span.outcome("ok")
             except Exception:
                 # The adapter returned, but durable acknowledgement is uncertain.
                 # Leave the persisted claim unresolved for reconciliation; never

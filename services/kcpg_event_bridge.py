@@ -33,6 +33,9 @@ from typing import Any
 
 import httpx
 
+from .telemetry.propagation import inject_trace_headers
+from .telemetry.tracing import boundary_span
+
 logger = logging.getLogger("kanyoza.services.kcpg_event_bridge")
 
 
@@ -168,15 +171,27 @@ class KCPGEventBridge:
         content = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
         try:
-            response = await self._client.post(
-                self.url,
-                content=content,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self.token}",
-                    "X-KCPG-Event-Signature": signature,
-                },
-            )
+            # Cross-service call: the KCPG gateway can only join this trace if the
+            # outbound request carries W3C context, so the span is opened here and
+            # the headers are injected. The HMAC covers the body, not headers.
+            with boundary_span(
+                "kcpg.event.publish",
+                boundary="integration.kcpg",
+                component="bridge",
+                attributes={"kdo.correlation_id": str(correlation_id or event_id)},
+            ) as publish_span:
+                response = await self._client.post(
+                    self.url,
+                    content=content,
+                    headers=inject_trace_headers(
+                        {
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {self.token}",
+                            "X-KCPG-Event-Signature": signature,
+                        }
+                    ),
+                )
+                publish_span.outcome("ok" if response.status_code < 300 else "failed")
             if response.status_code >= 300:
                 logger.warning(
                     "KCPG event ingress rejected event=%s status=%s body_keys=%s body=%s",

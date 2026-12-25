@@ -56,7 +56,7 @@ def test_non_scalar_and_oversized_values_are_bounded():
             "http.route": "segment " * 50,
             "service.name": {"nested": "dict"},
             "service.version": ["1", "2"],
-            "kdo.boundary": True,
+            "kdo.retryable": True,
         }
     )
     assert len(clean["http.route"]) == 160
@@ -67,7 +67,7 @@ def test_non_scalar_and_oversized_values_are_bounded():
     }
     assert "service.name" not in clean
     assert "service.version" not in clean
-    assert clean["kdo.boundary"] is True
+    assert clean["kdo.retryable"] is True
 
 
 _REDACTION_MARKERS = (

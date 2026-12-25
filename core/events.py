@@ -57,6 +57,10 @@ class EventMetadata:
     replay: bool = False
     trace_id: Optional[str] = None
     span_id: Optional[str] = None
+    # W3C trace flags of the publishing span (bit 0 = sampled). Persisted so a
+    # dispatch after a queue/restart boundary keeps the parent's sampling
+    # decision instead of promoting an unsampled trace.
+    trace_flags: Optional[int] = None
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for persistence."""
@@ -70,6 +74,7 @@ class EventMetadata:
             "replay": self.replay,
             "trace_id": self.trace_id,
             "span_id": self.span_id,
+            "trace_flags": self.trace_flags,
         }
 
 

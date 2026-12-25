@@ -31,6 +31,31 @@ except ImportError:
 
 from core.events import DomainEvent, EventType, EventMetadata
 
+
+def _persisted_parent_context(event: "DomainEvent"):
+    """Rebuild a parent context from the trace ids stored on the event.
+
+    The dispatch queue is a process boundary, so the publisher's span ids *and
+    trace flags* are parked on ``EventMetadata``. The flags are replayed as-is
+    (defaulting to unsampled), so a deliberately unsampled trace stays
+    unsampled. ``None`` means "no usable parent", which starts a new trace
+    rather than inventing a link.
+    """
+    metadata = getattr(event, "metadata", None)
+    if metadata is None:
+        return None
+    try:
+        from services.telemetry.propagation import context_from_span_ids
+
+        return context_from_span_ids(
+            getattr(metadata, "trace_id", None),
+            getattr(metadata, "span_id", None),
+            getattr(metadata, "trace_flags", None),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
 logger = logging.getLogger("kanyoza.eventbus")
 
 Subscriber = Callable[[DomainEvent], None]
@@ -259,10 +284,16 @@ class EventBus:
         )
 
         if self._enable_tracing and HAS_TRACING:
-            current_span = trace.get_current_span()
-            if current_span and current_span.is_recording():
-                metadata.trace_id = current_span.get_span_context().trace_id
-                metadata.span_id = current_span.get_span_context().span_id
+            # A non-recording span (unsampled, or a restored remote parent)
+            # still carries a valid SpanContext. Propagation must not require
+            # `is_recording()`: losing it here would silently start a new trace
+            # on dispatch, and its flags decide whether the trace may be
+            # exported later.
+            span_context = trace.get_current_span().get_span_context()
+            if span_context.is_valid:
+                metadata.trace_id = span_context.trace_id
+                metadata.span_id = span_context.span_id
+                metadata.trace_flags = int(span_context.trace_flags)
 
         domain_event.metadata = metadata
 
@@ -343,7 +374,17 @@ class EventBus:
 
     async def _dispatch_event(self, event: DomainEvent) -> None:
         if HAS_TRACING and tracer:
-            async with tracer.start_as_current_span("eventbus.dispatch"):
+            # The publisher stored its span ids on the event metadata because the
+            # queue is a process (and possibly restart) boundary, not a ContextVar
+            # parent. Rehydrate them so the dispatch span joins the originating
+            # trace instead of starting an unrelated one.
+            #
+            # `start_as_current_span` returns a sync-only context manager in
+            # current OTel releases; the previous `async with` raised TypeError
+            # on every dispatch and the loop below swallowed it as a generic
+            # "Dispatch loop error".
+            parent = _persisted_parent_context(event)
+            with tracer.start_as_current_span("eventbus.dispatch", context=parent):
                 await self._dispatch_event_inner(event)
         else:
             await self._dispatch_event_inner(event)

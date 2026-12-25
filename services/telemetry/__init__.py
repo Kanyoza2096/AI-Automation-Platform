@@ -20,6 +20,7 @@ __all__ = [
     "TelemetryConfig",
     "TelemetryInstallResult",
     "TelemetrySpanMiddleware",
+    "boundary_span",
     "capture_exception",
     "current_trace_id",
     "inject_trace_headers",
@@ -38,3 +39,4 @@ from services.telemetry.runtime import (
     shutdown_telemetry,
     telemetry_status,
 )
+from services.telemetry.tracing import boundary_span

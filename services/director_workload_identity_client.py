@@ -26,6 +26,7 @@ from urllib.request import Request, urlopen
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from .telemetry.propagation import inject_trace_headers
 
 logger = logging.getLogger("kanyoza.director.workload_session")
 
@@ -422,6 +423,10 @@ class DirectorWorkloadClient:
             headers["Authorization"] = authorization
         if proof:
             headers["DPoP"] = proof
+        # W3C trace context only. DPoP signs method+URI+nonce+token claims, not
+        # headers, so an extra header cannot weaken authentication; when no span
+        # is active this returns the same mapping unchanged.
+        headers = inject_trace_headers(headers)
         request = Request(
             self.transport_origin + path,
             data=json.dumps(dict(body), separators=(",", ":")).encode("utf-8"),

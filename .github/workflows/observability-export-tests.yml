@@ -10,7 +10,14 @@ on:
       - "main.py"
       - "requirements.txt"
       - "tests/test_telemetry_*.py"
+      - "services/director/orchestration/worker_loop.py"
+      - "services/director/orchestration/contracts.py"
+      - "services/director/scheduled_mission_processor.py"
+      - "services/director_workload_identity_client.py"
+      - "services/kcpg_event_bridge.py"
+      - "core/event_bus.py"
       - "docs/OBSERVABILITY_EXTERNAL_EXPORT.md"
+      - "docs/DISTRIBUTED_TRACING_GAP_MAP.md"
       - ".github/workflows/observability-export-tests.yml"
   workflow_dispatch:
 
@@ -53,6 +60,7 @@ jobs:
           python -m py_compile services/telemetry/sentry.py
           python -m py_compile services/telemetry/runtime.py
           python -m py_compile services/telemetry/middleware.py
+          python -m py_compile services/telemetry/tracing.py
           python -m py_compile main.py
       - name: Run telemetry contract tests
         run: >-
@@ -64,3 +72,4 @@ jobs:
           tests/test_telemetry_sentry.py
           tests/test_telemetry_middleware.py
           tests/test_telemetry_startup_wiring.py
+          tests/test_telemetry_trace_lifecycle.py
