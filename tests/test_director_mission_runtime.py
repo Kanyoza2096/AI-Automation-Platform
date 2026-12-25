@@ -4582,6 +4582,7 @@ async def test_native_verifier_loads_trusted_evidence_into_director_registry():
     runtime = MissionOrchestrationRuntime(
         store=store,
         adapters=registry,
+        task_state_callback=lambda *args: None,
         verification_authority=authority,
         evidence_registry=evidence_registry,
         evidence_source=evidence_source,
