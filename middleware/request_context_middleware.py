@@ -118,6 +118,22 @@ def _is_service_auth_only(path: str) -> bool:
 
 
 KDO_MCP_TRANSPORT_PATH = "/api/v1/kdo/system-testing/mcp"
+DIRECTOR_MCP_TRANSPORT_PATH = "/director/mcp"
+
+
+def _is_director_mcp_transport(request: Request) -> bool:
+    """Skip outer human auth only for the exact read-only Director MCP POST.
+
+    The Director MCP adapter authenticates this request itself with a dedicated
+    bearer token plus the KCPG-signed actor envelope, and resolves the workspace
+    from an operator-owned allowlist. It is not a SpeciesAuth credential. There
+    is no prefix or wildcard: every other method and sibling Director path keeps
+    normal middleware authentication.
+    """
+    if str(getattr(request, "method", "") or "").upper() != "POST":
+        return False
+    path = str(getattr(getattr(request, "url", None), "path", "") or "")
+    return path == DIRECTOR_MCP_TRANSPORT_PATH
 
 
 def _is_kdo_mcp_transport(request: Request) -> bool:
@@ -253,6 +269,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             or _is_public(path)
             or _is_service_auth_only(path)
             or _is_kdo_mcp_transport(request)
+            or _is_director_mcp_transport(request)
             or _is_director_jwks_read(request)
             or _is_director_session_renewal_transport(request)
             or _is_director_dpop_workload_request(request)
