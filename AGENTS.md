@@ -767,3 +767,67 @@ job of `director-swarm-focused-tests.yml`. 157 focused Director tests pass
 locally with no new failures.
 
 - 2026-12-24 (gap-1 re-run): P1-5 was already delivered by this branch / PR #915 (open, 29 CI checks green). The re-run verified `tests/test_director_dispatch_slo*.py` (24 passed) plus 101 related Director tests and added no code change, only this status note. Open review question for the next run: the route is gated by `KDO_DIRECTOR_DISPATCH_SLO_ENABLED` (default off), so no alert fires until an operator enables it.
+
+## Stalled-mission alerting (2026-12-25, gap P1-7, branch `auto/gap-3-20261225`)
+
+Pre-flight: P1-5 (#915) and P1-6 (#917) are merged into `staging`; no open
+`auto/*` PR existed; P1-3 stays BLOCKED (needs a staging PostgreSQL instance
+and live dispatch/requeue changes). So P1-7 was the only open gap.
+
+Problem: `dispatch_slo.py` measures mission *creation age* and only when an
+operator polls it. It cannot tell "this mission stopped moving": a mission
+working productively for an hour looks stalled, and a mission whose durable
+writes stopped looks healthy until it crosses the age line. Either way nothing
+is raised unless someone reads the endpoint.
+
+Additive, no migration, no schema change, no deploy/env change in any
+environment, no dispatch or retry change.
+
+- `services/director/orchestration/stall_alarm.py` (pure): one explicit alarm
+  per mission that stopped progressing. Progress = the newest durable write the
+  mission owns (its `updated_at`/`created_at`, or any wave bound to it by
+  `mission_id`), so wave activity proves progress and a long-but-moving mission
+  does not alarm. Alarm codes: `mission_progress_stalled` (warning at 1800s,
+  critical at 7200s), `mission_blocked_needs_reconciliation` (critical, every
+  sweep, never self-clears), `mission_progress_unreadable` (critical - an
+  unreadable timestamp is a monitoring blind spot, not silence). `alarm_id` is
+  `"<code>:<mission_id>"`, stable so an alert pipeline can dedupe and clear.
+  `to_dict()` always reports `read_only=True`,
+  `automatic_retry_permitted=False`, `execution_authority_granted=False`,
+  `publish_authority_granted=False`.
+- `StallAlarmLedger` dedupes one scope: `newly_raised` / `escalated` /
+  `still_active` / `cleared`. `allow_clear=False` for a truncated read, because
+  an alarm missing from a partial page is not evidence that it resolved.
+- `Director._run_mission_stall_alarm_if_enabled` (`core.py`, hooked into
+  `_main_loop` after the cognition cadence): opt-in via
+  `KDO_DIRECTOR_STALL_ALARM_ENABLED` (default off), durable-store only, bounded
+  workspace batch (5) with cursor rotation and a 60s window, circuit breaker
+  after 3 consecutive failing batches. It emits one structured log record per
+  newly raised / escalated / cleared alarm
+  (`director_mission_stall_alarm_raised|escalated|cleared {json}`) with
+  `event`, `alarm_id`, `alarm_code`, `severity`, `workspace_digest` (digest
+  only, never the raw workspace id), `mission_id`, `stalled_for_seconds`,
+  `last_progress_at`, `progress_source`, `requires_operator_action`, and the
+  three authority flags pinned false. Last sweep summary is exposed by
+  `Director.mission_stall_alarm_snapshot()`. It never dispatches, retries,
+  claims, or resolves `needs_reconciliation`.
+- One ledger **per workspace** is load-bearing: a workspace outside the current
+  batch was not read, so its alarms must never be reported as cleared. Both the
+  batch rotation and the truncation rules are regression-tested.
+- `GET /dispatch/slo` now also returns `alarms[]` and `alarm_summary`
+  (`active_alarm_count`, `critical_count`, `warning_count`,
+  `highest_severity`, `alarm_raised`, `alarm_codes`, `truncated`) derived from
+  the rows it already read - no extra queries, same
+  `KDO_DIRECTOR_DISPATCH_SLO_ENABLED` gate. An unreadable mission row maps to
+  503 (`StallAlarmContractError`), not 422: it is a server-side data problem,
+  and a partial alarm set must never be presented as complete.
+
+Tests: `tests/test_director_stall_alarm.py` (22),
+`tests/test_director_stall_alarm_runtime.py` (9), plus 4 new cases in
+`tests/test_director_dispatch_slo_api.py` (now 11). All three files run in the
+`swarm-focused` job of `director-swarm-focused-tests.yml`.
+
+Activation: like P1-5, the read path needs
+`KDO_DIRECTOR_DISPATCH_SLO_ENABLED` and the push path needs
+`KDO_DIRECTOR_STALL_ALARM_ENABLED`. Neither is set here - this run may not
+change environment variables or flags.

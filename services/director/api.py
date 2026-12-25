@@ -2615,6 +2615,11 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(422, "wave_limit must be between 1 and 200")
         runtime = _get_mission_runtime()
         from .orchestration.dispatch_slo import build_dispatch_slo_report
+        from .orchestration.stall_alarm import (
+            StallAlarmContractError,
+            build_alarm_summary,
+            derive_mission_stall_alarms,
+        )
         try:
             mission_result = await runtime.store.list_workspace_missions(
                 workspace_id=workspace_id, limit=mission_limit, offset=0
@@ -2628,12 +2633,27 @@ def create_app(director: Director, *, redis_client=None):
                 missions_truncated=bool(mission_result.get("has_more")),
                 waves_truncated=bool(wave_result.get("has_more")),
             )
+            alarms = derive_mission_stall_alarms(
+                missions=mission_result.get("missions", []),
+                waves=wave_result.get("waves", []),
+                workspace_id=workspace_id,
+            )
             return {
                 "workspace_id": workspace_id,
                 "mission_limit": mission_limit,
                 "wave_limit": wave_limit,
                 **report.to_dict(),
+                "alarms": [alarm.to_dict() for alarm in alarms],
+                "alarm_summary": build_alarm_summary(
+                    alarms,
+                    truncated=bool(mission_result.get("has_more")),
+                ),
             }
+        except StallAlarmContractError as exc:
+            # Unreadable mission rows are a server-side data problem, not a
+            # bad request: fail closed instead of returning a partial alarm set.
+            log.warning("Director stall alarm derivation failed closed: %s", exc.reason)
+            raise HTTPException(503, "Dispatch stall alarm projection is temporarily unavailable") from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except Exception as exc:

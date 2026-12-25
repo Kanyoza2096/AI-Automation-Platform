@@ -561,6 +561,12 @@ class Director:
     WORKSPACE_SUPERVISION_BATCH_SIZE = 5
     WORKSPACE_COGNITION_BATCH_SIZE = 5
     WORKSPACE_COGNITION_CYCLE_WINDOW_SECONDS = 60
+    STALL_ALARM_BATCH_SIZE = 5
+    STALL_ALARM_CYCLE_WINDOW_SECONDS = 60
+    STALL_ALARM_MISSION_LIMIT = 50
+    STALL_ALARM_WAVE_LIMIT = 100
+    STALL_ALARM_MAX_LEDGERS = 500
+    STALL_ALARM_SUMMARY_ID_LIMIT = 20
 
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None, capability_discovery_roots=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
@@ -654,6 +660,12 @@ class Director:
         self._workspace_cognition_last_attempt_monotonic: Optional[float] = None
         self._workspace_cognition_failures = 0
         self._workspace_cognition_circuit_open = False
+        self._stall_alarm_cursor = 0
+        self._stall_alarm_last_attempt_monotonic: Optional[float] = None
+        self._stall_alarm_failures = 0
+        self._stall_alarm_circuit_open = False
+        self._stall_alarm_ledgers: Dict[str, Any] = {}
+        self._stall_alarm_last_sweep: Optional[dict] = None
         if self._platform_state_reader is None and supabase_client is not None:
             try:
                 from core.platform_state_reader import PlatformStateReader
@@ -1351,6 +1363,230 @@ class Director:
                 )
             return None
 
+    async def _run_mission_stall_alarm_if_enabled(self) -> Optional[dict]:
+        """Raise an explicit alarm for each mission that stopped progressing.
+
+        Opt-in and read-only. It reuses the Director loop, reads the same
+        bounded mission/wave metadata as the dispatch SLO read path, and emits
+        one structured log record per newly raised alarm so log-based alerting
+        fires without polling. It never dispatches work, retries a wave,
+        resolves ``needs_reconciliation``, or grants execution or publish
+        authority.
+
+        One ledger per workspace keeps dedupe honest: a workspace outside this
+        batch is not read, so its alarms must not be reported as cleared.
+        """
+        enabled = os.environ.get("KDO_DIRECTOR_STALL_ALARM_ENABLED", "")
+        if str(enabled).strip().lower() not in {"1", "true", "yes", "on"}:
+            return None
+        if self._stall_alarm_circuit_open:
+            return None
+        if (
+            getattr(self.store, "durable", False) is not True
+            or not hasattr(self.store, "supabase")
+            or not callable(getattr(self.store, "_execute_with_retry", None))
+        ):
+            log.warning("Mission stall alarm sweep requires the durable Supabase Director store")
+            return None
+
+        attempted_at = time.monotonic()
+        last_attempt = self._stall_alarm_last_attempt_monotonic
+        if (
+            last_attempt is not None
+            and attempted_at - last_attempt < self.STALL_ALARM_CYCLE_WINDOW_SECONDS
+        ):
+            return None
+        self._stall_alarm_last_attempt_monotonic = attempted_at
+
+        try:
+            workspace_ids = await asyncio.to_thread(
+                self._read_active_workspace_ids_for_supervision
+            )
+            if not workspace_ids:
+                self._stall_alarm_failures = 0
+                return {
+                    "status": "no_active_workspaces",
+                    "workspaces_scanned": 0,
+                    "missions_scanned": 0,
+                    "alarms_raised": 0,
+                    "alarms_cleared": 0,
+                    "active_alarm_count": 0,
+                }
+
+            batch_size = min(self.STALL_ALARM_BATCH_SIZE, len(workspace_ids))
+            start = self._stall_alarm_cursor % len(workspace_ids)
+            selected = [
+                workspace_ids[(start + index) % len(workspace_ids)]
+                for index in range(batch_size)
+            ]
+            self._stall_alarm_cursor = (start + batch_size) % len(workspace_ids)
+
+            from .orchestration.stall_alarm import (
+                ALARM_EVENT_CLEARED,
+                ALARM_EVENT_ESCALATED,
+                ALARM_EVENT_RAISED,
+                StallAlarmLedger,
+                alarm_event_record,
+                derive_mission_stall_alarms,
+            )
+            from .orchestration.store import MissionRuntimeStore
+
+            store = MissionRuntimeStore(self.store)
+            generated_at = now().isoformat()
+            raised = 0
+            cleared = 0
+            missions_scanned = 0
+            active_ids: List[str] = []
+            truncated_workspaces = 0
+            failures: List[dict] = []
+
+            for workspace_id in selected:
+                digest = hashlib.sha256(workspace_id.encode("utf-8")).hexdigest()[:24]
+                try:
+                    mission_result = await store.list_workspace_missions(
+                        workspace_id=workspace_id,
+                        limit=self.STALL_ALARM_MISSION_LIMIT,
+                        offset=0,
+                    )
+                    wave_result = await store.list_workspace_worker_waves(
+                        workspace_id=workspace_id,
+                        limit=self.STALL_ALARM_WAVE_LIMIT,
+                    )
+                    missions = list(mission_result.get("missions") or ())
+                    truncated = bool(mission_result.get("has_more"))
+                    missions_scanned += len(missions)
+                    alarms = derive_mission_stall_alarms(
+                        missions=missions,
+                        waves=wave_result.get("waves") or (),
+                        workspace_id=workspace_id,
+                    )
+                except Exception as exc:
+                    failures.append({
+                        "workspace_digest": digest,
+                        "reason": sanitize_error_message(exc),
+                    })
+                    log.warning(
+                        "Director mission stall alarm read failed (%s): %s",
+                        digest,
+                        sanitize_error_message(exc),
+                    )
+                    continue
+
+                if truncated:
+                    truncated_workspaces += 1
+                ledger = self._stall_alarm_ledgers.get(workspace_id)
+                if ledger is None:
+                    if len(self._stall_alarm_ledgers) >= self.STALL_ALARM_MAX_LEDGERS:
+                        # Drop the least useful state rather than grow without
+                        # bound; a re-raised alarm is better than a leak.
+                        self._stall_alarm_ledgers.pop(
+                            next(iter(self._stall_alarm_ledgers))
+                        )
+                    ledger = StallAlarmLedger()
+                    self._stall_alarm_ledgers[workspace_id] = ledger
+
+                delta = ledger.observe(alarms, allow_clear=not truncated)
+                by_id = {alarm.alarm_id: alarm for alarm in alarms}
+                for alarm_id in delta.newly_raised:
+                    raised += 1
+                    log.warning(
+                        "director_mission_stall_alarm_raised %s",
+                        json.dumps(
+                            alarm_event_record(
+                                by_id[alarm_id],
+                                event=ALARM_EVENT_RAISED,
+                                generated_at=generated_at,
+                            ),
+                            sort_keys=True,
+                        ),
+                    )
+                for alarm_id in delta.escalated:
+                    raised += 1
+                    log.warning(
+                        "director_mission_stall_alarm_escalated %s",
+                        json.dumps(
+                            alarm_event_record(
+                                by_id[alarm_id],
+                                event=ALARM_EVENT_ESCALATED,
+                                generated_at=generated_at,
+                            ),
+                            sort_keys=True,
+                        ),
+                    )
+                for alarm_id in delta.cleared:
+                    cleared += 1
+                    log.info(
+                        "director_mission_stall_alarm_cleared %s",
+                        json.dumps(
+                            {
+                                "event": ALARM_EVENT_CLEARED,
+                                "alarm_id": alarm_id,
+                                "workspace_digest": digest,
+                                "generated_at": generated_at,
+                            },
+                            sort_keys=True,
+                        ),
+                    )
+                active_ids.extend(alarm.alarm_id for alarm in alarms)
+
+            if failures and not active_ids:
+                self._stall_alarm_failures += 1
+            else:
+                self._stall_alarm_failures = 0
+            if self._stall_alarm_failures >= 3:
+                self._stall_alarm_circuit_open = True
+                log.error(
+                    "Director mission stall alarm sweep circuit opened after repeated batch failures"
+                )
+
+            summary = {
+                "status": "partial" if failures else "completed",
+                "generated_at": generated_at,
+                "workspaces_scanned": len(selected) - len(failures),
+                "missions_scanned": missions_scanned,
+                "alarms_raised": raised,
+                "alarms_cleared": cleared,
+                "active_alarm_count": len(active_ids),
+                "active_alarm_ids": sorted(active_ids)[: self.STALL_ALARM_SUMMARY_ID_LIMIT],
+                "truncated_workspace_count": truncated_workspaces,
+                "failed_workspace_count": len(failures),
+                "read_only": True,
+                "automatic_retry_permitted": False,
+                "execution_authority_granted": False,
+                "publish_authority_granted": False,
+            }
+            self._stall_alarm_last_sweep = summary
+            log.info(
+                "Director mission stall alarm sweep: workspaces=%d missions=%d raised=%d cleared=%d active=%d",
+                summary["workspaces_scanned"],
+                missions_scanned,
+                raised,
+                cleared,
+                summary["active_alarm_count"],
+            )
+            return summary
+        except Exception as exc:
+            self._stall_alarm_failures += 1
+            if self._stall_alarm_failures >= 3:
+                self._stall_alarm_circuit_open = True
+                log.error(
+                    "Director mission stall alarm circuit opened after repeated failures: %s",
+                    sanitize_error_message(exc),
+                )
+            else:
+                log.warning(
+                    "Director mission stall alarm sweep failed closed (%d/3): %s",
+                    self._stall_alarm_failures,
+                    sanitize_error_message(exc),
+                )
+            return None
+
+    def mission_stall_alarm_snapshot(self) -> Optional[dict]:
+        """Last bounded stall-alarm sweep summary; None until one has run."""
+        if self._stall_alarm_last_sweep is None:
+            return None
+        return dict(self._stall_alarm_last_sweep)
+
     async def start(self) -> None:
         if self.running:
             return
@@ -1435,6 +1671,7 @@ class Director:
                 await self._run_persistent_supervision_if_enabled()
                 await self._run_workspace_supervision_if_enabled()
                 await self._run_workspace_cognition_if_enabled()
+                await self._run_mission_stall_alarm_if_enabled()
                 self._consecutive_failures = 0
                 if self.last_plan is None or (now() - self.last_plan).total_seconds() >= 1800:
                     await self._build_plan_async()

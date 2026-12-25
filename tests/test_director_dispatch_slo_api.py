@@ -137,3 +137,66 @@ def test_slo_route_maps_store_failure_to_503(monkeypatch):
     response = TestClient(_app(monkeypatch, store)).get("/dispatch/slo", headers=_headers())
     assert response.status_code == 503
     assert "secret detail" not in response.text
+
+
+def test_slo_route_exposes_per_mission_stall_alarms(monkeypatch):
+    store = FakeStore(
+        missions=[
+            {
+                "mission_id": "m-stalled",
+                "status": "running",
+                "created_at": _recent(9000),
+                "updated_at": _recent(9000),
+            },
+            {"mission_id": "m-moving", "status": "running", "updated_at": _recent(5)},
+        ]
+    )
+    payload = TestClient(_app(monkeypatch, store)).get("/dispatch/slo", headers=_headers()).json()
+
+    (alarm,) = payload["alarms"]
+    assert alarm["mission_id"] == "m-stalled"
+    assert alarm["alarm_code"] == "mission_progress_stalled"
+    assert alarm["severity"] == "critical"
+    assert alarm["alarm_id"] == "mission_progress_stalled:m-stalled"
+    assert alarm["automatic_retry_permitted"] is False
+    assert alarm["execution_authority_granted"] is False
+    assert alarm["publish_authority_granted"] is False
+
+    summary = payload["alarm_summary"]
+    assert summary["alarm_raised"] is True
+    assert summary["active_alarm_count"] == 1
+    assert summary["critical_count"] == 1
+    assert summary["highest_severity"] == "critical"
+
+
+def test_slo_route_reports_no_alarm_for_a_healthy_window(monkeypatch):
+    store = FakeStore(
+        missions=[{"mission_id": "m1", "status": "running", "updated_at": _recent(5)}]
+    )
+    payload = TestClient(_app(monkeypatch, store)).get("/dispatch/slo", headers=_headers()).json()
+    assert payload["alarms"] == []
+    assert payload["alarm_summary"]["alarm_raised"] is False
+    assert payload["alarm_summary"]["highest_severity"] is None
+
+
+def test_slo_route_alarms_flag_truncation_of_the_mission_page(monkeypatch):
+    store = FakeStore(
+        missions=[
+            {
+                "mission_id": "m1",
+                "status": "running",
+                "created_at": _recent(9000),
+                "updated_at": _recent(9000),
+            }
+        ],
+        missions_more=True,
+    )
+    payload = TestClient(_app(monkeypatch, store)).get("/dispatch/slo", headers=_headers()).json()
+    assert payload["alarm_summary"]["truncated"] is True
+
+
+def test_slo_route_maps_unreadable_mission_row_to_503(monkeypatch):
+    store = FakeStore(missions=[{"status": "running", "created_at": _recent(9000)}])
+    response = TestClient(_app(monkeypatch, store)).get("/dispatch/slo", headers=_headers())
+    assert response.status_code == 503
+    assert "mission_progress" not in response.text
