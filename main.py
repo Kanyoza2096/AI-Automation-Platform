@@ -1640,6 +1640,19 @@ async def lifespan(app: FastAPI):
             except Exception as exc:
                 logger.debug("Draft cleanup shutdown error: %s", str(exc)[:200])
 
+        # Release the optional OpenHands Cloud provider client. Disabled
+        # composition holds no client, so this is a no-op in the default
+        # deployment; it runs off-loop and never blocks shutdown.
+        try:
+            console_provider = getattr(
+                app.state, "kdo_engineering_console_provider", None
+            )
+            close_console = getattr(console_provider, "close", None)
+            if callable(close_console):
+                await asyncio.to_thread(close_console)
+        except Exception:
+            logger.exception("KDO engineering console provider failed to close")
+
         try:
             summary = await graceful_shutdown(container)
         except Exception:

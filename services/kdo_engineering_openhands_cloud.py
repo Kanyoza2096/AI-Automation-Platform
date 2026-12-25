@@ -62,6 +62,18 @@ BASE_URL_ENV = "KDO_OPENHANDS_CLOUD_BASE_URL"
 CONNECT_TIMEOUT_ENV = "KDO_OPENHANDS_CLOUD_CONNECT_TIMEOUT_SECONDS"
 READ_TIMEOUT_ENV = "KDO_OPENHANDS_CLOUD_READ_TIMEOUT_SECONDS"
 AUTORUN_ENV = "KDO_OPENHANDS_CLOUD_INITIAL_MESSAGE_AUTORUN"
+AUTH_SCHEME_ENV = "KDO_OPENHANDS_CLOUD_AUTH_SCHEME"
+
+# Authentication header schemes. The Cloud API guide documents
+# ``Authorization: Bearer``, while the OpenAPI document served by the provider
+# host declares only the ``X-Access-Token`` API-key header. Both are offered so
+# activation can be resolved against the live contract with the non-mutating
+# readiness probe; exactly one header is ever sent.
+AUTH_SCHEMES = {
+    "bearer": "Authorization",
+    "x-access-token": "X-Access-Token",
+}
+DEFAULT_AUTH_SCHEME = "bearer"
 
 # Enum values published in the Cloud API reference for the start task.
 START_TASK_STATUSES = frozenset({
@@ -177,7 +189,10 @@ class OpenHandsCloudSettings:
     connect_timeout_seconds: float = 5.0
     read_timeout_seconds: float = 30.0
     max_response_bytes: int = 2_000_000
-    initial_message_autorun: bool = True
+    # A configuration default must never start an agent loop on its own. The
+    # authorized dispatch call site sets this explicitly per dispatch.
+    initial_message_autorun: bool = False
+    auth_scheme: str = DEFAULT_AUTH_SCHEME
 
     def __post_init__(self) -> None:
         if not isinstance(self.base_url, str) or not self.base_url.strip():
@@ -199,6 +214,10 @@ class OpenHandsCloudSettings:
             or not 1024 <= self.max_response_bytes <= 50_000_000
         ):
             raise OpenHandsCloudError("openhands_cloud_response_limit_invalid")
+        if self.auth_scheme not in AUTH_SCHEMES:
+            raise OpenHandsCloudError("openhands_cloud_auth_scheme_invalid")
+        if not isinstance(self.initial_message_autorun, bool):
+            raise OpenHandsCloudError("openhands_cloud_autorun_flag_invalid")
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "OpenHandsCloudSettings":
@@ -213,7 +232,9 @@ class OpenHandsCloudSettings:
             read_timeout_seconds=_seconds(
                 source, READ_TIMEOUT_ENV, 30.0, minimum=1.0, maximum=180.0
             ),
-            initial_message_autorun=_flag(source, AUTORUN_ENV, default=True),
+            initial_message_autorun=_flag(source, AUTORUN_ENV, default=False),
+            auth_scheme=(source.get(AUTH_SCHEME_ENV) or "").strip().lower()
+            or DEFAULT_AUTH_SCHEME,
         )
 
     def redacted(self) -> dict[str, Any]:
@@ -226,6 +247,8 @@ class OpenHandsCloudSettings:
             "connect_timeout_seconds": self.connect_timeout_seconds,
             "read_timeout_seconds": self.read_timeout_seconds,
             "initial_message_autorun": self.initial_message_autorun,
+            "auth_scheme": self.auth_scheme,
+            "auth_header": AUTH_SCHEMES[self.auth_scheme],
         }
 
 
@@ -470,13 +493,21 @@ class OpenHandsCloudClient:
         )
         # Redirects stay disabled so the bearer credential is never forwarded
         # to a host other than the configured base URL.
+        # Exactly one credential header is sent, chosen by the configured
+        # scheme. Sending both would duplicate the key into a header the
+        # provider does not expect.
+        credential_header = (
+            {"Authorization": f"Bearer {settings.api_key}"}
+            if settings.auth_scheme == "bearer"
+            else {"X-Access-Token": settings.api_key}
+        )
         self._http = httpx.AsyncClient(
             base_url=settings.base_url,
             timeout=timeout,
             follow_redirects=False,
             transport=transport,
             headers={
-                "Authorization": f"Bearer {settings.api_key}",
+                **credential_header,
                 "Accept": "application/json",
                 "User-Agent": "KDO-Engineering-Vertical/1.0",
             },
@@ -1004,19 +1035,32 @@ class OpenHandsCloudTaskProvider:
         *,
         tenant_id: str,
         workspace_id: str,
+        autorun: bool | None = None,
     ) -> OpenHandsDispatchPlan:
-        """Validate scope and build the documented request body. No network call."""
+        """Validate scope and build the documented request body. No network call.
+
+        ``autorun`` sets the documented ``initial_message.run`` value. It is
+        decided by the KDO dispatch call site at the authorization boundary, not
+        by a configuration default: when omitted the configured setting applies,
+        which defaults to ``False``. It only controls whether the agent loop
+        starts inside an already authorized conversation; it grants nothing.
+        """
         scope = trusted_scope_from_task(
             task, tenant_id=tenant_id, workspace_id=workspace_id, dispatchable=True
         )
         self._require_enabled()
+        if autorun is not None and not isinstance(autorun, bool):
+            raise OpenHandsCloudError("openhands_cloud_autorun_flag_invalid")
+        start_agent = (
+            self.settings.initial_message_autorun if autorun is None else autorun
+        )
         prompt, manifest = self._assemble_prompt(scope)
         correlation_id = uuid.uuid4().hex
         request = {
             "initial_message": {
                 "role": "user",
                 "content": [{"type": "text", "text": prompt}],
-                "run": bool(self.settings.initial_message_autorun),
+                "run": bool(start_agent),
             },
             "selected_repository": scope.selected_repository,
             "selected_branch": scope.selected_branch,
@@ -1045,6 +1089,7 @@ class OpenHandsCloudTaskProvider:
         tenant_id: str,
         workspace_id: str,
         link_store: OpenHandsConversationLinkStore | None = None,
+        autorun: bool | None = None,
     ) -> OpenHandsConversationLink:
         """Create (or return) the single provider conversation for a task revision.
 
@@ -1053,7 +1098,9 @@ class OpenHandsCloudTaskProvider:
         second ``POST``; a link for a different plan fails closed for operator
         reconciliation.
         """
-        plan = self.plan_dispatch(task, tenant_id=tenant_id, workspace_id=workspace_id)
+        plan = self.plan_dispatch(
+            task, tenant_id=tenant_id, workspace_id=workspace_id, autorun=autorun
+        )
         store = self._resolve_store(link_store)
         try:
             existing = store.get(

@@ -412,6 +412,18 @@ jobs:
                   if statement.strip():
                       connection.execute(statement)
 
+              # Engineering console audit chain plus the OpenHands conversation
+              # link table. Both contain COMMENT statements with embedded
+              # semicolons, so they are sent as one statement batch.
+              for migration_path in (
+                  "migrations/142_kdo_engineering_console_events.sql",
+                  "migrations/243_kdo_engineering_openhands_conversations.sql",
+              ):
+                  connection.execute(
+                      Path(migration_path).read_text(encoding="utf-8"),
+                      prepare=False,
+                  )
+
               # Build a disposable event schema and apply the existing fan-out
               # plus U1 retry migration. This is CI-only PostgreSQL, never staging.
               connection.execute("CREATE SCHEMA IF NOT EXISTS auth")
@@ -663,6 +675,10 @@ jobs:
             tests/engineering_vertical/test_test_execution_provider.py \
             tests/engineering_vertical/test_remote_test_runner.py \
             tests/engineering_vertical/test_openhands_cloud_provider.py \
+            tests/engineering_vertical/test_openhands_conversation_link_store.py \
+            tests/engineering_vertical/test_openhands_conversation_migration.py \
+            tests/engineering_vertical/test_openhands_dispatch_service.py \
+            tests/engineering_vertical/test_openhands_dispatch_routes.py \
             tests/security/test_phase6_production_tenant_hardening.py \
             tests/security/test_phase2_fail_closed.py \
             tests/security/test_shared_event_bus_safety.py \

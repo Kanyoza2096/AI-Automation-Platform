@@ -15,6 +15,7 @@ import pytest
 
 from services.kdo_engineering_openhands_cloud import (
     API_KEY_ENV,
+    AUTH_SCHEME_ENV,
     BASE_URL_ENV,
     ENABLED_ENV,
     NullConversationLinkStore,
@@ -228,6 +229,37 @@ def test_settings_reject_plaintext_remote_base_url_and_embedded_credentials():
     assert _settings(base_url="http://localhost:8080").base_url == "http://localhost:8080"
 
 
+def test_auth_scheme_default_is_bearer_and_alternate_sends_one_header():
+    default = OpenHandsCloudSettings.from_environment({ENABLED_ENV: "true"})
+    assert default.auth_scheme == "bearer"
+    assert default.redacted()["auth_header"] == "Authorization"
+    # The OpenAPI document served by the provider host declares X-Access-Token;
+    # the guide documents Bearer. Activation resolves the difference with the
+    # non-mutating readiness probe, never by sending both headers.
+    alternate = OpenHandsCloudSettings.from_environment(
+        {ENABLED_ENV: "true", AUTH_SCHEME_ENV: "X-Access-Token"}
+    )
+    assert alternate.auth_scheme == "x-access-token"
+    assert alternate.redacted()["auth_header"] == "X-Access-Token"
+
+    with pytest.raises(OpenHandsCloudError) as excinfo:
+        OpenHandsCloudSettings.from_environment(
+            {ENABLED_ENV: "true", AUTH_SCHEME_ENV: "basic"}
+        )
+    assert excinfo.value.reason == "openhands_cloud_auth_scheme_invalid"
+
+
+async def test_access_token_scheme_sends_only_that_header():
+    recorder = _Recorder(_json(_start_task_payload()))
+    provider = _provider(recorder, store=FakeLinkStore(), auth_scheme="x-access-token")
+
+    await provider.create_task_conversation(_task(), tenant_id="ws-1", workspace_id="ws-1")
+
+    headers = recorder.requests[0].headers
+    assert headers["X-Access-Token"] == SECRET
+    assert "Authorization" not in headers
+
+
 def test_client_construction_fails_closed_without_api_key():
     with pytest.raises(OpenHandsCloudError) as excinfo:
         OpenHandsCloudClient(_settings(api_key=""))
@@ -381,13 +413,43 @@ def test_dispatch_plan_body_uses_only_documented_fields():
     assert body["selected_repository"] == REPO_FULL_NAME
     assert body["selected_branch"] == "staging"
     assert body["initial_message"]["role"] == "user"
-    assert body["initial_message"]["run"] is True
+    # A configuration default must never start an agent loop by itself; the
+    # authorized dispatch call site opts in explicitly (covered below).
+    assert body["initial_message"]["run"] is False
     content = body["initial_message"]["content"]
     assert content[0]["type"] == "text"
     assert "SHARED POLICY" in content[0]["text"]
     assert plan.dispatch_authorized is False
     assert plan.publish_authorized is False
     assert plan.prompt_sha256 == plan.prompt_manifest["assembled_prompt_sha256"]
+
+
+def test_dispatch_plan_autorun_is_explicit_per_dispatch():
+    provider = _provider(_Recorder(), store=FakeLinkStore())
+    assert provider.settings.initial_message_autorun is False
+    started = provider.plan_dispatch(
+        _task(), tenant_id="ws-1", workspace_id="ws-1", autorun=True
+    )
+    idle = provider.plan_dispatch(
+        _task(), tenant_id="ws-1", workspace_id="ws-1", autorun=False
+    )
+    assert started.request["initial_message"]["run"] is True
+    assert idle.request["initial_message"]["run"] is False
+    with pytest.raises(OpenHandsCloudError) as excinfo:
+        provider.plan_dispatch(
+            _task(), tenant_id="ws-1", workspace_id="ws-1", autorun="yes"
+        )
+    assert excinfo.value.reason == "openhands_cloud_autorun_flag_invalid"
+
+
+def test_configured_autorun_still_applies_when_dispatch_is_silent():
+    provider = OpenHandsCloudTaskProvider(
+        settings=_settings(initial_message_autorun=True),
+        transport=httpx.MockTransport(_Recorder()),
+        link_store=FakeLinkStore(),
+    )
+    plan = provider.plan_dispatch(_task(), tenant_id="ws-1", workspace_id="ws-1")
+    assert plan.request["initial_message"]["run"] is True
 
 
 def test_dispatch_plan_rejects_unknown_role():
