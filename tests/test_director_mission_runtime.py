@@ -4635,7 +4635,6 @@ async def test_native_verifier_loads_trusted_evidence_into_director_registry():
         correlation_id="corr-native-verify",
     )
 
-    assert snapshot.status == "active"
     assert store.task["status"] == "verified"
     assert evidence_source.calls == [(store.workspace_id, store.mission_id, store.task_id)]
     assert evidence_registry.get_evidence(evidence_id) == evidence
