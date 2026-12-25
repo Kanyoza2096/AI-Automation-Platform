@@ -1177,6 +1177,18 @@ async def test_runtime_requests_native_verifier_and_commits_its_signed_record():
     native = NativeVerifier()
     runtime.native_verification_client = native
 
+    class EvidenceSource:
+        async def load_task_evidence(self, *, workspace_id, mission_id, task_id):
+            assert workspace_id == store.workspace_id
+            assert mission_id == store.mission_id
+            assert task_id == store.task_id
+            return tuple(
+                runtime.evidence_registry.get_evidence(ref)
+                for ref in evidence_refs
+            )
+
+    runtime.evidence_source = EvidenceSource()
+
     snapshot = await runtime.verify_task(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,

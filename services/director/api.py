@@ -1367,8 +1367,23 @@ def create_app(director: Director, *, redis_client=None):
                 VerificationContractError,
             )
 
+            verification_components = getattr(app.state, "verification_components", None)
+            explicit_trusted_keys = str(
+                os.getenv("KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS") or ""
+            ).strip()
             try:
-                verification_authority = VerificationAuthority.from_environment()
+                if verification_components is not None and not explicit_trusted_keys:
+                    # In the in-process topology the web app already owns the
+                    # verifier component. Derive only its public key here; the
+                    # private signing key never leaves the verifier component.
+                    signing_key = verification_components.signing_key
+                    verification_authority = VerificationAuthority(
+                        trusted_verifiers={
+                            signing_key.verifier_id: signing_key.public_key_b64url()
+                        }
+                    )
+                else:
+                    verification_authority = VerificationAuthority.from_environment()
             except VerificationContractError as exc:
                 # Misconfigured verifier keys must not become a permissive
                 # authority. Keep the empty authority so every verification
@@ -1382,42 +1397,90 @@ def create_app(director: Director, *, redis_client=None):
                     "Director trusted verifier keys are not configured; "
                     "independent task verification will fail closed"
                 )
-            # Evidence must be registered by a trusted evidence source before a
-            # verification reference can satisfy completion. An empty registry
-            # is intentional fail-closed state, not a permissive default.
             evidence_registry = EvidenceRegistry(
                 verification_authority=verification_authority
             )
             native_verification_client = None
-            # These are non-secret Director-side routing/trust selectors. The
-            # KDO_VERIFICATION_* namespace is intentionally stripped from web
-            # and worker processes by the isolated process launcher.
-            verifier_id = str(os.getenv("KDO_DIRECTOR_NATIVE_VERIFIER_ID") or "").strip()
-            verifier_origin = str(os.getenv("KDO_DIRECTOR_NATIVE_VERIFIER_ORIGIN") or "").strip()
+            evidence_source = None
+            explicit_verifier_id = str(
+                os.getenv("KDO_DIRECTOR_NATIVE_VERIFIER_ID") or ""
+            ).strip()
+            explicit_verifier_origin = str(
+                os.getenv("KDO_DIRECTOR_NATIVE_VERIFIER_ORIGIN") or ""
+            ).strip()
             trusted_verifier_ids = set(
                 getattr(verification_authority, "trusted_verifier_ids", ()) or ()
             )
-            if (
-                verifier_id
-                and verifier_origin
-                and verifier_id in trusted_verifier_ids
-                and verification_authority.has_trusted_verifiers
-            ):
-                from .native_verification_client import (
-                    DirectorNativeVerificationClient,
-                    DirectorWorkloadVerificationCredentialProvider,
+            if verification_components is not None:
+                signing_key = verification_components.signing_key
+                in_process_verifier_id = str(signing_key.verifier_id or "").strip()
+                in_process_verifier_origin = str(
+                    os.getenv("KDO_VERIFICATION_PUBLIC_ORIGIN") or ""
+                ).strip()
+                selectors_match = (
+                    (not explicit_verifier_id or explicit_verifier_id == in_process_verifier_id)
+                    and (
+                        not explicit_verifier_origin
+                        or explicit_verifier_origin.rstrip("/") == in_process_verifier_origin.rstrip("/")
+                    )
                 )
-                native_verification_client = DirectorNativeVerificationClient(
-                    base_url=verifier_origin,
-                    credential_provider=DirectorWorkloadVerificationCredentialProvider(),
-                    authority=verification_authority,
-                    expected_verifier_id=verifier_id,
-                    timeout_seconds=30.0,
-                )
+                verifier_id = explicit_verifier_id or in_process_verifier_id
+                verifier_origin = explicit_verifier_origin or in_process_verifier_origin
+                if (
+                    selectors_match
+                    and verifier_origin
+                    and verifier_id in trusted_verifier_ids
+                    and verification_authority.has_trusted_verifiers
+                ):
+                    try:
+                        from .native_verification_client import (
+                            build_in_process_native_verification_client,
+                        )
+                        verification_authority, native_verification_client = (
+                            build_in_process_native_verification_client(
+                                app,
+                                verification_components=verification_components,
+                                base_url=verifier_origin,
+                                authority=verification_authority,
+                                timeout_seconds=30.0,
+                            )
+                        )
+                        evidence_source = verification_components.evidence_source
+                    except Exception as exc:
+                        log.warning(
+                            "Director in-process verifier client disabled outcome=%s",
+                            type(exc).__name__,
+                        )
+                else:
+                    log.info(
+                        "Director in-process verifier client disabled; origin, identity or trust binding is incomplete"
+                    )
             else:
-                log.info(
-                    "Director native verifier client disabled; trusted verifier identity/origin is not fully configured"
-                )
+                # Standalone verifier deployments retain the explicit public
+                # selector and trusted-public-key configuration path.
+                verifier_id = explicit_verifier_id
+                verifier_origin = explicit_verifier_origin
+                if (
+                    verifier_id
+                    and verifier_origin
+                    and verifier_id in trusted_verifier_ids
+                    and verification_authority.has_trusted_verifiers
+                ):
+                    from .native_verification_client import (
+                        DirectorNativeVerificationClient,
+                        DirectorWorkloadVerificationCredentialProvider,
+                    )
+                    native_verification_client = DirectorNativeVerificationClient(
+                        base_url=verifier_origin,
+                        credential_provider=DirectorWorkloadVerificationCredentialProvider(),
+                        authority=verification_authority,
+                        expected_verifier_id=verifier_id,
+                        timeout_seconds=30.0,
+                    )
+                else:
+                    log.info(
+                        "Director native verifier client disabled; trusted verifier identity/origin is not fully configured"
+                    )
 
             # OODA learning is enabled only when the canonical Director store
             # is durable. Never silently fall back to process-local learning.
@@ -1442,6 +1505,7 @@ def create_app(director: Director, *, redis_client=None):
                 resource_cost_estimator=resource_cost_estimator,
                 verification_authority=verification_authority,
                 evidence_registry=evidence_registry,
+                evidence_source=evidence_source,
                 native_verification_client=native_verification_client,
                 ooda_learner=ooda_learner,
             )
@@ -1549,10 +1613,10 @@ def create_app(director: Director, *, redis_client=None):
             "evidence_registry_attached": registry is not None,
             "trusted_evidence_source_configured": trusted_evidence_source,
             "trusted_evidence_source_scope": (
-                "facebook_connector_health_only" if trusted_evidence_source else "none"
+                "kdo_system_testing_evidence_chain" if trusted_evidence_source else "none"
             ),
             "trusted_evidence_source_producers": (
-                ["kdo-tenant-health-facebook"] if trusted_evidence_source else []
+                ["kdo-system-testing-evidence-chain"] if trusted_evidence_source else []
             ),
             "blocked_reason": (
                 None if not blocked else "trusted_evidence_source_unavailable"

@@ -229,3 +229,60 @@ async def test_workload_credential_provider_rejects_combined_or_unrelated_scopes
             workspace_id="ws-1",
             scopes=("verification:request", "director:publish_handoff"),
         )
+
+
+@pytest.mark.asyncio
+async def test_in_process_builder_derives_only_public_verifier_trust_and_uses_asgi_transport():
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from services.director.native_verification_client import (
+        build_in_process_native_verification_client,
+    )
+    from services.verification.key_provider import VerificationSigningKey
+
+    private_key = Ed25519PrivateKey.from_private_bytes(b"v" * 32)
+    signing_key = VerificationSigningKey(
+        verifier_id="native-verifier",
+        key_id="native-verifier",
+        private_key=private_key,
+    )
+    components = SimpleNamespace(signing_key=signing_key)
+    authority, client = build_in_process_native_verification_client(
+        FastAPI(),
+        verification_components=components,
+        base_url="https://kdo.example",
+        credential_provider=Credentials(),
+    )
+    try:
+        assert authority.trusted_verifier_ids == ("native-verifier",)
+        assert client.expected_verifier_id == "native-verifier"
+        assert client.base_url == "https://kdo.example"
+        assert client._http is not None
+        assert client._http.base_url.host == "kdo.example"
+    finally:
+        await client._http.aclose()
+
+
+def test_in_process_builder_rejects_an_untrusted_explicit_authority():
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from services.director.native_verification_client import (
+        build_in_process_native_verification_client,
+    )
+    from services.verification.key_provider import VerificationSigningKey
+
+    private_key = Ed25519PrivateKey.from_private_bytes(b"v" * 32)
+    signing_key = VerificationSigningKey(
+        verifier_id="native-verifier",
+        key_id="native-verifier",
+        private_key=private_key,
+    )
+    authority = VerificationAuthority(trusted_verifiers={"other-verifier": private_key.public_key()})
+    with pytest.raises(ValueError, match="in_process_verifier_not_in_director_trust_set"):
+        build_in_process_native_verification_client(
+            FastAPI(),
+            verification_components=SimpleNamespace(signing_key=signing_key),
+            base_url="https://kdo.example",
+            authority=authority,
+            credential_provider=Credentials(),
+        )

@@ -4511,3 +4511,132 @@ async def test_registered_research_specialist_can_consume_completed_advisory_dep
     assert context[0]["task_id"] == "task-research-dependency"
     assert context[0]["status"] == "advisory_completed"
     assert store.task["status"] == "planned"
+
+
+@pytest.mark.asyncio
+async def test_native_verifier_loads_trusted_evidence_into_director_registry():
+    import hashlib
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from services.director.evidence_verification import (
+        EvidenceRecord,
+        EvidenceRegistry,
+        VerificationAuthority,
+        sign_verification_record,
+    )
+
+    store = MemoryMissionStore()
+    adapter = FakeNativeAdapter("content_intelligence", "Drafted from workspace material.")
+    registry = AdapterRegistry()
+    registry.register(adapter)
+
+    evidence_id = "ev-0123456789abcdef0123456789abcdef"
+    evidence = EvidenceRecord(
+        evidence_id=evidence_id,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        source="kdo_system_testing_evidence",
+        source_type="kdo_testing_evidence_chain",
+        content_hash="sha256:" + ("a" * 64),
+        observed_at="2026-12-25T00:00:00+00:00",
+        trust_class="verified_primary",
+        provenance={"chain_verified_from_genesis": True},
+    )
+    signing_key = Ed25519PrivateKey.generate()
+    authority = VerificationAuthority(
+        trusted_verifiers={"independent-reviewer": signing_key.public_key()}
+    )
+
+    class EvidenceSource:
+        calls = []
+        async def load_task_evidence(self, *, workspace_id, mission_id, task_id):
+            self.calls.append((workspace_id, mission_id, task_id))
+            return (evidence,)
+
+    class NativeVerifier:
+        async def request_verification(
+            self, *, workspace_id, mission_id, task_id, verification_id
+        ):
+            unsigned = build_verification_record(
+                verification_id=verification_id,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                verifier_id="independent-reviewer",
+                producer_id="content_intelligence",
+                method="independent_review",
+                independent=True,
+                evidence_refs=(evidence_id,),
+                checked_evidence_hashes=(
+                    "sha256:" + hashlib.sha256(evidence_id.encode("utf-8")).hexdigest(),
+                ),
+                result="PASS",
+                reason="The independent review confirmed the task evidence.",
+            )
+            return sign_verification_record(
+                unsigned, signing_key, signer_key_id="independent-reviewer"
+            )
+
+    evidence_source = EvidenceSource()
+    evidence_registry = EvidenceRegistry(verification_authority=authority)
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+        verification_authority=authority,
+        evidence_registry=evidence_registry,
+        evidence_source=evidence_source,
+        native_verification_client=NativeVerifier(),
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="native-assign",
+        correlation_id="corr-native-verify",
+    )
+    approved_at = datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-native-test",
+        approved_at=approved_at,
+        idempotency_key="native-approve",
+        correlation_id="corr-native-verify",
+    )
+    await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Prepare the task output.",
+        inputs={"topic": "workspace material"},
+        operator_id="operator-native-test",
+        idempotency_prefix="native-execute",
+        correlation_id="corr-native-verify",
+    )
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    task_result["evidence_refs"] = [f"kdo.testing.evidence:{evidence_id}"]
+    store.row["state_snapshot"]["task_results"][store.task_id] = task_result
+    store.row["state_snapshot"]["evidence_refs"] = [{
+        "task_id": store.task_id,
+        "ref": f"kdo.testing.evidence:{evidence_id}",
+    }]
+
+    snapshot = await runtime.verify_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        verification_ref="native-verification-ref",
+        actor_id="operator-native-test",
+        idempotency_key="native-verify",
+        correlation_id="corr-native-verify",
+    )
+
+    assert store.task["status"] == "verified"
+    assert evidence_source.calls == [(store.workspace_id, store.mission_id, store.task_id)]
+    assert evidence_registry.get_evidence(evidence_id) == evidence
+    assert runtime.trusted_evidence_source_connected is True
