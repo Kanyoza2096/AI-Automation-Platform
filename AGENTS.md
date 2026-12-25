@@ -767,3 +767,42 @@ job of `director-swarm-focused-tests.yml`. 157 focused Director tests pass
 locally with no new failures.
 
 - 2026-12-24 (gap-1 re-run): P1-5 was already delivered by this branch / PR #915 (open, 29 CI checks green). The re-run verified `tests/test_director_dispatch_slo*.py` (24 passed) plus 101 related Director tests and added no code change, only this status note. Open review question for the next run: the route is gated by `KDO_DIRECTOR_DISPATCH_SLO_ENABLED` (default off), so no alert fires until an operator enables it.
+
+## OpenHands Cloud provider adapter (2026-12-25, branch `feat/engineering-openhands-cloud-provider`)
+
+First production-safe integration milestone for the engineering vertical.
+Additive only: no migration, no route, no `main.py` wiring, no deploy/env change,
+no change to Director authority, Action Kernel, DecisionGate, publishing, or
+mission admission.
+
+- `services/kdo_engineering_openhands_cloud.py` - async control-plane adapter:
+  `OpenHandsCloudClient` (bounded timeouts, no redirects, bounded response size,
+  redacted errors), `OpenHandsCloudTaskProvider` (`plan_dispatch`,
+  `create_task_conversation`, `get_task_conversation`, `readiness`),
+  `trusted_scope_from_task` (tenant/workspace + approved plan digest + verified
+  GitHub binding + immutable base revision), `OpenHandsConversationLinkStore`
+  seam, `NullConversationLinkStore` (fail closed), and
+  `build_openhands_cloud_provider_from_environment` (None unless the flag is on).
+- Flag `KDO_OPENHANDS_CLOUD_ENABLED` default **off**. Key read only from
+  `OPENHANDS_CLOUD_API_KEY`; never logged, persisted, or returned.
+- Verified contract: Cloud API guide + OpenAPI at docs.openhands.dev.
+  `POST/GET /api/v1/app-conversations`, `GET .../search`, `GET .../start-tasks`.
+  Open discrepancy recorded in `docs/engineering_vertical/KDO_OPENHANDS_CLOUD_PROVIDER.md`
+  section 3: the guide uses `Authorization: Bearer`, while the published OpenAPI
+  `securitySchemes` names an `X-Access-Token` header. The adapter implements the
+  Bearer flow only; a wrong choice surfaces as a 401 on the readiness probe.
+- No provider idempotency key exists, so `POST` is never retried; KDO enforces
+  idempotency through the link store (existing link for the same plan digest and
+  base revision is returned without a second POST; a different digest raises
+  `openhands_conversation_link_stale`).
+- Persistence gap (deliberate): no durable conversation-association surface
+  exists. `metadata` is only writable via `bind_repository`, and `evidence`
+  carries authority-relevant facts, so the module defines the store protocol and
+  fails closed instead of shipping an in-memory pseudo-store.
+- Readiness is a non-mutating `GET .../search?limit=1` and is NOT wired into
+  `/health/ready` (would add an external dependency for a disabled integration).
+- Tests: `tests/engineering_vertical/test_openhands_cloud_provider.py` (70,
+  mocked HTTP), added to `engineering-vertical-tests.yml`. Full
+  `tests/engineering_vertical/` run: 644 passed, 23 skipped, 9 failures that are
+  identical on a clean `origin/staging` worktree (agent_team, daytona_provider_host,
+  trusted_worker_host).
