@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import uuid
@@ -17,6 +18,9 @@ from typing import Any, Callable
 from services.kdo_engineering_postgres_repositories import PostgresEngineeringTaskRepository
 from services.kdo_engineering_task_repository import EngineeringTaskConflict, EngineeringTaskNotFound
 from services.kdo_engineering_vertical_contracts import EngineeringTaskContract, EngineeringTaskStatus
+
+
+logger = logging.getLogger(__name__)
 
 
 class EngineeringConsoleProviderError(RuntimeError):
@@ -149,6 +153,9 @@ class PostgresEngineeringConsoleProvider:
             if callable(getattr(workspace_recovery, "reconcile", None))
             else None
         )
+        # Optional OpenHands Cloud dispatch facade. ``None`` means the feature is
+        # disabled (or unconfigured); nothing is constructed at boot in that case.
+        self.openhands = None
 
     def _require_github_scope(self, workspace_id: str, *, require_creation: bool = False) -> Any:
         if not isinstance(workspace_id, str) or not workspace_id.strip():
@@ -454,6 +461,32 @@ class PostgresEngineeringConsoleProvider:
             "bound_to_task": False,
             "reconciliation_required": bool(result.get("reconciliation_required")),
         }
+
+    def append_audit_event(self, *, task_id: str, tenant_id: str, workspace_id: str,
+                           event_type: str, actor_id: str,
+                           payload: dict[str, Any]) -> dict[str, Any]:
+        """Append an event for a producer outside this provider.
+
+        The engineering audit chain is workspace-scoped, so a producer that names
+        two different scopes is rejected instead of silently collapsing them.
+        """
+        if not isinstance(tenant_id, str) or tenant_id != workspace_id:
+            raise EngineeringConsoleProviderError(
+                "engineering_event_tenant_workspace_mismatch"
+            )
+        return self._append_event(
+            task_id=task_id,
+            workspace_id=workspace_id,
+            event_type=event_type,
+            actor_id=actor_id,
+            payload=payload,
+        )
+
+    def close(self) -> None:
+        """Release optional provider clients. Idempotent."""
+        close = getattr(self.openhands, "close", None)
+        if callable(close):
+            close()
 
     def _append_event(self, *, task_id: str, workspace_id: str, event_type: str,
                       actor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1048,7 +1081,7 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
             # Keep creation unavailable unless its durable Action Kernel and
             # workspace-bound decision contract both initialize successfully.
             github_repository_creation_kernel = None
-    return PostgresEngineeringConsoleProvider(
+    provider = PostgresEngineeringConsoleProvider(
         connection_factory,
         plan_generator=plan_generator,
         build_admission=build_admission,
@@ -1059,3 +1092,23 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
         github_repository_creation_kernel=github_repository_creation_kernel,
         workspace_recovery=workspace_recovery,
     )
+    # OpenHands Cloud dispatch is composed only when its own flag is on, and it
+    # reuses this provider's task repository and durable audit chain. Disabled
+    # composition returns None: no client, no store, no network, no boot cost.
+    try:
+        from services.kdo_engineering_openhands_dispatch import (
+            build_openhands_dispatch_service_from_environment,
+        )
+
+        provider.openhands = build_openhands_dispatch_service_from_environment(
+            tasks_repo=provider.tasks,
+            connection_factory=connection_factory,
+            audit_sink=provider.append_audit_event,
+        )
+    except Exception as exc:
+        # Fail closed and stay visible; never substitute an unaudited store.
+        logger.error(
+            "OpenHands Cloud dispatch composition failed: %s", type(exc).__name__
+        )
+        provider.openhands = None
+    return provider

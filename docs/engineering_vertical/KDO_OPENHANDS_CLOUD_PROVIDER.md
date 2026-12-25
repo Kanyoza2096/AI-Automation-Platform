@@ -1,9 +1,11 @@
 # KDO engineering vertical - OpenHands Cloud provider adapter
 
-Status: **implemented, not activated.** The adapter exists as a bounded
-integration seam. Nothing dispatches today: the feature flag is off by default,
-no host wires the provider, and no durable store records a provider
-conversation. Sections 7 and 11 state exactly what is missing.
+Status: **adapter implemented, not activated.** The feature flag is off by
+default and the provider has never been enabled in any environment. The
+persistence gap, dispatch call site and readiness surface that section 7/11
+listed are now delivered by the follow-up milestone
+`docs/engineering_vertical/KDO_OPENHANDS_CLOUD_DISPATCH.md`; this document
+remains the adapter's contract reference.
 
 Module: `services/kdo_engineering_openhands_cloud.py`
 Tests: `tests/engineering_vertical/test_openhands_cloud_provider.py` (70 tests)
@@ -62,19 +64,25 @@ publishes it). `session_api_key` is read only as a boolean presence flag.
 These are stated rather than hidden:
 
 1. **Auth header.** The Cloud API guide uses `Authorization: Bearer <key>` in
-   every example. The OpenAPI `securitySchemes` block in the same reference
-   declares an API-key header named `X-Access-Token`. This adapter implements
-   the documented Bearer flow and sends no second header. If a deployment
-   requires `X-Access-Token`, the readiness probe returns
-   `unauthorized` / `openhands_cloud_authentication_failed` (HTTP 401/403)
-   immediately, so the mismatch is visible without any dispatch. Changing the
-   scheme is a one-line change in `OpenHandsCloudClient.__init__` and must be
-   re-verified against the live contract first.
+   every example. The OpenAPI document served by the provider host
+   (`https://app.all-hands.dev/openapi.json`, OpenAPI 3.1.0, version 1.116.2)
+   declares exactly one security scheme: `APIKeyHeader`, an API key in header
+   `X-Access-Token`, required by every `/api/v1/app-conversations*` operation.
+   Unauthenticated probes with a plausible bogus value in either header both
+   return `401 {"error":"NoCredentialsError"}`, so the runtime cannot settle the
+   question without a real key. Exactly one header is sent, selected by
+   `KDO_OPENHANDS_CLOUD_AUTH_SCHEME` (`bearer` default, or `x-access-token`);
+   sending both would duplicate the key into an unexpected header. Activation
+   resolves it with the non-mutating readiness probe: `status: ready` proves the
+   scheme, `unauthorized` disproves it. Until then it stays a pre-activation
+   blocker - see `KDO_OPENHANDS_CLOUD_DISPATCH.md` section 4.
 2. **`initial_message.run`.** The schema documents `run` with default `false`
-   ("whether the agent loop should automatically run if not running"). KDO sets
-   it from `KDO_OPENHANDS_CLOUD_INITIAL_MESSAGE_AUTORUN` (default `true`) because
-   a dispatch is only requested for an approved plan. Set it to `false` in a
-   deployment that wants conversations created but idle.
+   ("whether the agent loop should automatically run if not running"). KDO's
+   configuration default is `false` (`KDO_OPENHANDS_CLOUD_INITIAL_MESSAGE_AUTORUN`)
+   so no configuration default can start an agent loop; the authorized dispatch
+   call site passes `autorun` explicitly (`plan_dispatch(...,
+   autorun=...)` / `create_task_conversation(..., autorun=...)`). Dispatch sets
+   it `true` by default because it only runs after every authorization check.
 3. **No provider idempotency key.** The published API documents no idempotency
    header, parameter, or endpoint. This adapter therefore never retries a
    `POST` and enforces idempotency on the KDO side (section 6).
@@ -166,10 +174,18 @@ The provider documents no idempotency key, so KDO enforces it:
 4. A start task that returns `ERROR` is still recorded, so a retry cannot create
    a second conversation behind an operator's back.
 
-## 7. Persistence gap (why there is no live flow yet)
+## 7. Persistence gap (closed by the dispatch milestone)
 
-There is **no safe durable surface** today for a provider conversation
-association:
+This section records why the adapter originally shipped without persistence.
+The gap is now closed: `services/kdo_engineering_openhands_links.py` implements
+`OpenHandsConversationLinkStore` over
+`public.kdo_engineering_openhands_conversations` (migration 243), with a
+`service_role`-only, RLS-enabled table keyed by `(tenant_id, workspace_id,
+task_id)`, an idempotent `put`, immutable plan-digest/base-revision checks, and
+one append-only audit event per write on the existing hash-chained engineering
+event table. See `KDO_OPENHANDS_CLOUD_DISPATCH.md`.
+
+Historical constraint set:
 
 - `EngineeringTaskContract.metadata` is only written by
   `bind_repository`, which is specific to GitHub repository binding. There is no
@@ -193,8 +209,9 @@ class OpenHandsConversationLinkStore(Protocol):
     def put(self, link: OpenHandsConversationLink) -> OpenHandsConversationLink: ...
 ```
 
-`NullConversationLinkStore` is the default and raises
-`openhands_conversation_link_persistence_unavailable`. A future migration needs:
+`NullConversationLinkStore` remains the fail-closed default when no durable
+store is supplied. The delivered migration provides exactly what this section
+originally asked for:
 a table keyed by `(tenant_id, workspace_id, task_id)` with a unique constraint,
 the link columns (`plan_digest`, `base_revision`, `start_task_id`,
 `app_conversation_id`, `sandbox_id`, `agent_server_url`, `start_task_status`,
@@ -231,7 +248,8 @@ activation (section 11).
 | `KDO_OPENHANDS_CLOUD_BASE_URL` | no | `https://app.all-hands.dev` | HTTPS required; plain HTTP only for loopback. No credentials, query, or fragment. |
 | `KDO_OPENHANDS_CLOUD_CONNECT_TIMEOUT_SECONDS` | no | `5` | 0.5 - 30. |
 | `KDO_OPENHANDS_CLOUD_READ_TIMEOUT_SECONDS` | no | `30` | 1 - 180. |
-| `KDO_OPENHANDS_CLOUD_INITIAL_MESSAGE_AUTORUN` | no | `true` | Sets the documented `initial_message.run`. |
+| `KDO_OPENHANDS_CLOUD_INITIAL_MESSAGE_AUTORUN` | no | `false` | Sets the documented `initial_message.run` default; the authorized dispatch call site overrides it per dispatch. |
+| `KDO_OPENHANDS_CLOUD_AUTH_SCHEME` | no | `bearer` | `bearer` (`Authorization: Bearer`) or `x-access-token` (`X-Access-Token`). Exactly one header is sent; see section 3. |
 
 No secret value and no placeholder default is committed. An invalid timeout or
 base URL fails closed with a configuration reason code.
@@ -252,26 +270,27 @@ base URL fails closed with a configuration reason code.
 
 ## 11. Activation checklist (remaining gaps)
 
-In dependency order:
+Delivered by `KDO_OPENHANDS_CLOUD_DISPATCH.md`:
 
-1. **Durable link store** - a migration plus a repository implementation of
-   `OpenHandsConversationLinkStore` (section 7). Without it every dispatch
-   fails closed by design.
-2. **Dispatch call site** - an operator-initiated call from the engineering
-   console/Director task boundary that passes the persisted
-   `EngineeringTaskContract` and the workspace, after plan approval. Not added
-   here.
-3. **Readiness wiring** - expose `readiness()` through an authenticated,
-   operator-only route and/or a `/health/ready` block once the flag can be on.
+1. **Durable link store** - migration 243 plus PostgreSQL and SQLite stores.
+2. **Dispatch call site** - the operator route on the existing console
+   authority boundary, reading the persisted task only.
+3. **Readiness wiring** - authenticated, operator-only route; deliberately not
+   in `/health/ready`.
+
+Still open, in dependency order:
+
 4. **Live contract confirmation** - confirm the auth header question in
    section 3 against a real key, and record the observed start-task and
-   execution-status behaviour.
+   execution-status behaviour. This is a pre-activation blocker.
 5. **Result ingestion** - provider output must enter KDO as untrusted evidence
    through the existing governed workflow. No such ingestion is implemented;
    `get_task_conversation` only reports provider state.
 6. **Cancellation/stop** - not implemented. The published API documents
-   conversation update/delete endpoints, but KDO must not add a stop path before
-   the link store and audit trail exist.
+   conversation update/delete endpoints, but KDO deliberately has no stop path
+   until result ingestion and its review exist.
+7. **Apply migration 243** and enable `KDO_OPENHANDS_CLOUD_ENABLED` in one
+   environment only, after item 4.
 
 ## 12. Test coverage
 

@@ -559,3 +559,183 @@ async def engineering_console_admit_build(
     ):
         raise HTTPException(status_code=502, detail="invalid_governed_build_admission_response")
     return result
+
+
+def _openhands_service(request: Request) -> Any | None:
+    """Return the optional OpenHands dispatch facade, or ``None`` when disabled."""
+    provider = getattr(request.app.state, "kdo_engineering_console_provider", None)
+    return getattr(provider, "openhands", None)
+
+
+def _raise_openhands_error(exc: Exception) -> None:
+    """Translate OpenHands dispatch refusals without leaking provider internals."""
+    from services.kdo_engineering_openhands_dispatch import OpenHandsDispatchError
+
+    if not isinstance(exc, OpenHandsDispatchError):
+        _raise_provider_error(exc)
+        return
+    if exc.category == "unauthorized":
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "openhands_dispatch_not_authorized", "reason": exc.reason},
+        ) from exc
+    if exc.category == "not_found":
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "openhands_conversation_not_found", "reason": exc.reason},
+        ) from exc
+    if exc.category == "conflict":
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "openhands_dispatch_rejected", "reason": exc.reason},
+        ) from exc
+    if exc.reconciliation_required:
+        detail: dict[str, Any] = {
+            "error": "openhands_dispatch_reconciliation_required",
+            "reason": exc.reason,
+            "ambiguous": exc.ambiguous,
+            "reconciliation_required": True,
+        }
+        pending = exc.pending_link
+        if callable(getattr(pending, "as_evidence", None)):
+            detail["link"] = pending.as_evidence()
+        raise HTTPException(status_code=503, detail=detail) from exc
+    raise HTTPException(
+        status_code=503,
+        detail={"error": "openhands_provider_unavailable", "reason": exc.reason},
+    ) from exc
+
+
+@router.get("/api/v1/engineering/console/openhands/readiness")
+async def engineering_console_openhands_readiness(
+    request: Request, _auth: bool = Depends(require_workspace_operator),
+):
+    """Report OpenHands Cloud readiness without mutating provider state.
+
+    Read-only: the probe performs at most one documented GET and never creates a
+    conversation. It is deliberately not part of the global health gate, so a
+    disabled or unavailable provider cannot change platform readiness.
+    """
+    workspace_id = _workspace_id(request)
+    service = _openhands_service(request)
+    if service is None:
+        return {
+            "provider": "openhands_cloud",
+            "status": "disabled",
+            "reason_code": "openhands_cloud_provider_disabled",
+            "enabled": False,
+            "credential_configured": False,
+            "checked": False,
+            "mutating": False,
+            "dispatch_available": False,
+            "workspace_id": workspace_id,
+        }
+    try:
+        result = await _call(service.readiness, workspace_id=workspace_id)
+    except Exception as exc:
+        _raise_openhands_error(exc)
+    if not isinstance(result, dict) or result.get("mutating") is not False:
+        raise HTTPException(status_code=502, detail="invalid_openhands_readiness_response")
+    return result
+
+
+@router.post(
+    "/api/v1/engineering/console/tasks/{task_id}/openhands/dispatch", status_code=202,
+)
+async def engineering_console_openhands_dispatch(
+    task_id: str,
+    request: Request,
+    body: dict | None = Body(default=None),
+    _auth: bool = Depends(require_workspace_operator),
+):
+    """Dispatch an already approved, repository-bound task to OpenHands Cloud.
+
+    The only caller-controlled input is ``autorun``. Repository, branch, plan,
+    tenant, workspace and actor identity all come from the persisted task and the
+    authenticated request; no URL, repository, branch or plan is accepted here.
+    The provider conversation is untrusted execution evidence and the task
+    lifecycle is never modified by this route.
+    """
+    workspace_id = _workspace_id(request)
+    actor_id = _actor_id(request)
+    if not actor_id or actor_id == "authenticated_user":
+        raise HTTPException(status_code=403, detail="authenticated_operator_identity_required")
+    if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+        raise HTTPException(status_code=422, detail="invalid_engineering_task_id")
+    payload = {} if body is None else body
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=422, detail="request_body_must_be_object")
+    autorun = payload.get("autorun", True)
+    if not isinstance(autorun, bool):
+        raise HTTPException(status_code=422, detail="autorun_must_be_boolean")
+
+    service = _openhands_service(request)
+    if service is None:
+        # Disabled means inert: no client, no store, no network, no dispatch.
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "openhands_cloud_provider_disabled",
+                "reason": "openhands_cloud_provider_disabled",
+            },
+        )
+    try:
+        result = await _call(
+            service.dispatch,
+            task_id=task_id,
+            tenant_id=workspace_id,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            autorun=autorun,
+        )
+    except Exception as exc:
+        _raise_openhands_error(exc)
+    if (
+        not isinstance(result, dict)
+        or result.get("task_id") != task_id
+        or not isinstance(result.get("link"), dict)
+        or result.get("dispatch_authorized") is not False
+        or result.get("execution_authority_granted") is not False
+        or result.get("publish_authorized") is not False
+        or result.get("task_lifecycle_modified") is not False
+    ):
+        raise HTTPException(status_code=502, detail="invalid_openhands_dispatch_response")
+    return result
+
+
+@router.get("/api/v1/engineering/console/tasks/{task_id}/openhands")
+async def engineering_console_openhands_task_status(
+    task_id: str, request: Request, _auth: bool = Depends(require_auth),
+):
+    """Read the recorded provider conversation state; never authoritative."""
+    workspace_id = _workspace_id(request)
+    if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+        raise HTTPException(status_code=422, detail="invalid_engineering_task_id")
+    service = _openhands_service(request)
+    if service is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "openhands_cloud_provider_disabled",
+                "reason": "openhands_cloud_provider_disabled",
+            },
+        )
+    try:
+        result = await _call(
+            service.status,
+            task_id=task_id,
+            tenant_id=workspace_id,
+            workspace_id=workspace_id,
+        )
+    except Exception as exc:
+        _raise_openhands_error(exc)
+    if (
+        not isinstance(result, dict)
+        or result.get("task_id") != task_id
+        or not isinstance(result.get("link"), dict)
+        or result.get("authoritative") is not False
+        or result.get("task_lifecycle_modified") is not False
+        or result.get("provider_completion_is_not_kdo_completion") is not True
+    ):
+        raise HTTPException(status_code=502, detail="invalid_openhands_status_response")
+    return result
