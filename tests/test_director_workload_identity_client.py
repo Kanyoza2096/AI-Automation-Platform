@@ -695,7 +695,10 @@ def test_director_workload_dispatch_skips_tasks_with_completed_contributions():
                     },
                 },
             }
-        return {"status": "completed"}
+        return {
+            "status": "completed",
+            "results": [{"agent_id": "agent-task-b", "status": "completed"}],
+        }
 
     client._authorized_post = fake_authorized_post
     result = client.dispatch_mission(
