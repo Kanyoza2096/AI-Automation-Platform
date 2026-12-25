@@ -392,12 +392,14 @@ def _build_baseline_task_execution_assignments(
             raise ScheduledProposalValidationError("baseline_task_assignment_invalid")
         proposal_task_id = str(task.get("task_id") or "").strip()
         runtime_task_id = str(proposal_to_runtime.get(proposal_task_id) or "").strip()
-        engine_id = str(task.get("engine_id") or "").strip()
-        capability = str(task.get("capability") or "").strip()
-        if not proposal_task_id or not runtime_task_id or not engine_id or not capability:
-            raise ScheduledProposalValidationError("baseline_task_capability_missing")
+        if not proposal_task_id or not runtime_task_id:
+            raise ScheduledProposalValidationError("baseline_task_identity_missing")
         if runtime_task_id in covered:
             continue
+        engine_id = str(task.get("engine_id") or "").strip()
+        capability = str(task.get("capability") or "").strip()
+        if not engine_id or not capability:
+            raise ScheduledProposalValidationError("baseline_task_capability_missing")
         allowed = task.get("allowed_specialists")
         exact_pair_allowed = (
             isinstance(allowed, (list, tuple))
