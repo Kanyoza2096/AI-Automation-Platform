@@ -2441,7 +2441,6 @@ def test_director_workload_dispatch_recovers_persisted_spawned_agent_on_follow_u
             "spawned_agents": ["agent-kb"],
             "agents": {
                 "agent-kb": {"task_id": "task-kb", "status": "spawned"},
-                "agent-draft": {"task_id": "task-draft", "status": "spawned"},
             },
         },
         {
