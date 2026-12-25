@@ -107,6 +107,12 @@ from config.logging_config import setup_logging
 # structured and noisy HTTP client loggers do not flood Render stdout.
 setup_logging(settings.log_level)
 
+# Optional outbound telemetry (OTLP traces / Sentry). Both destinations are OFF
+# unless an operator sets an explicit flag; import and call sites are wrapped so
+# a missing optional package can never block boot. See
+# docs/OBSERVABILITY_EXTERNAL_EXPORT.md.
+from services.telemetry import install_telemetry, shutdown_telemetry
+
 # ── Bridge Python logging into LogBuffer (v15.3.1) ────────────────────
 # The /logs/recent endpoint reads from core.log_buffer.LogBuffer. This
 # handler captures every log record from every module in the process and
@@ -372,6 +378,17 @@ def _configure_middleware(app: FastAPI) -> None:
     except ImportError:
         logger.debug("Traffic capture middleware not available.")
 
+    # Registered unconditionally and last, so it wraps the middleware above.
+    # With no tracer provider installed the span is non-recording and this costs
+    # one dict lookup per request; that is why enabling telemetry later is an
+    # environment change, not a code change.
+    try:
+        from services.telemetry.middleware import TelemetrySpanMiddleware
+
+        app.add_middleware(TelemetrySpanMiddleware)
+    except Exception:  # pragma: no cover - optional dependency
+        logger.debug("Telemetry span middleware not available.", exc_info=True)
+
 
 def _configure_cors(app: FastAPI) -> None:
     """Configure CORS according to environment."""
@@ -434,6 +451,20 @@ def _boot_meta(app: FastAPI) -> dict[str, Any]:
         "service_mode": getattr(app.state, "service_mode", None),
         "python_version": getattr(app.state, "python_version", None),
     }
+
+
+def _telemetry_payload() -> dict[str, Any]:
+    """External telemetry state for the authenticated health view.
+
+    Sanitized by construction: ``telemetry_status`` never returns the OTLP
+    endpoint, exporter headers or the Sentry DSN.
+    """
+    try:
+        from services.telemetry import telemetry_status
+
+        return telemetry_status()
+    except Exception:
+        return {"status": "unavailable", "reason": "telemetry_status_failed"}
 
 
 def _liveness_payload(app: FastAPI) -> dict[str, Any]:
@@ -654,6 +685,11 @@ async def _build_health_response(app: FastAPI) -> dict[str, Any]:
         "services": {name: report.to_dict() for name, report in service_health.items()},
         "verification_engine": verification_engine,
         "verification_integration": _verification_integration_payload(app),
+        # Reports whether external telemetry is exporting, and why not. It
+        # deliberately does not influence `status`: an unavailable collector is
+        # not a platform-health failure.
+        "telemetry": _telemetry_payload(),
+
         "readiness": {
             **{
                 key: readiness[key]
@@ -1256,6 +1292,17 @@ async def lifespan(app: FastAPI):
 
     watchdog_task = _start_boot_watchdog(app)
 
+    # Optional external telemetry, installed before any boot work so boot spans
+    # are sampled too. Flag-gated off by default and total: a bad endpoint, a
+    # missing optional package or an unreachable collector degrades to
+    # "disabled"/"unavailable" and boot continues.
+    install_telemetry(
+        app,
+        default_service_name=f"kdo-{service_mode or 'full'}",
+        default_version=PLATFORM_VERSION,
+        default_environment=settings.environment,
+    )
+
     # Anything that raises before the phased boot must also stop the
     # watchdog; otherwise it would later force-exit a process that is already
     # failing for a different, properly reported reason.
@@ -1624,6 +1671,16 @@ async def lifespan(app: FastAPI):
                 "budget_exhausted": summary_dict.get("budget_exhausted", False),
             },
         )
+
+        # Last step: bounded flush of buffered spans/events. Run off-loop so a
+        # slow collector cannot delay the event loop during shutdown, and give
+        # it a hard ceiling so a hung exporter cannot block process exit.
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(shutdown_telemetry), timeout=10.0
+            )
+        except Exception:
+            logger.debug("Telemetry shutdown did not complete", exc_info=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
