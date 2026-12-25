@@ -68,7 +68,7 @@ row that a later process re-reads.
 | B4 | Agent execution | in-process | no span | `director.agent.execute` child span |
 | B5 | Native adapter call | in-process | no span | `director.adapter.invoke` child span (engine id + capability only) |
 | B6 | Durable outcome write | Postgres | no span | `director.outcome.persist` child span |
-| B7 | Event bus dispatch | `EventMetadata.trace_id/span_id` (ints) | `eventbus.dispatch` span **started unparented** | parent rehydrated from the stored ids |
+| B7 | Event bus dispatch | `EventMetadata.trace_id/span_id/trace_flags` | `eventbus.dispatch` span **started unparented**, and ids were only stored for a *recording* span | parent rehydrated from the stored ids **with the original flags**; valid non-recording contexts are carried |
 | B8 | Director → KCPG event ingress | outbound HTTP headers | **not injected**, no span | `kcpg.event.publish` span + `traceparent` injected |
 | B9 | Provider/model HTTP (`ai/*`, `services/ai_provider`) | outbound HTTP headers | not propagated | **gap G4** |
 | B10 | Unified bus | in-process | no trace carrier at all | **gap G2** |
@@ -150,6 +150,7 @@ not an active one. Phase 1 removes it: propagation is now
 | --- | --- | --- | --- |
 | G1 | Provider/model HTTP calls do not carry `traceparent` | A trace stops at the adapter; you cannot see which provider attempt was slow | high |
 | G2 | Unified bus has no trace carrier | Event-driven work cannot be linked to the mission that caused it | high |
+| G13 | Durable `EventStoreEntry` rows carry no `trace_flags` | A restart-replayed event joins the trace as unsampled, so its spans are not exported | low |
 | G3 | Colony blackboard / claim rows have no trace column | A resumed/replayed wave cannot be attached to the original trace | medium |
 | G4 | Provider client fan-out is per-client (`requests`, `httpx`, raw) | No single choke point; needs a shared header hook | medium |
 | G5 | `services/director/{core,api,utils,models}.py` tracers are unused | Misleading: grepping `tracer` suggests coverage that does not exist | low (documented here) |
@@ -196,8 +197,10 @@ Instrumented:
 - `services/director/orchestration/contracts.py::AdapterRegistry.invoke` —
   `director.adapter.invoke`.
 - `services/kcpg_event_bridge.py::_on_event` — `kcpg.event.publish` + injection.
-- `core/event_bus.py::_dispatch_event` — rehydrates the stored parent so
-  `eventbus.dispatch` joins the publisher's trace.
+- `core/event_bus.py` — `publish` stores the publisher's `trace_id`, `span_id`
+  **and `trace_flags`** for any *valid* `SpanContext` (recording or not), and
+  `_dispatch_event` rehydrates that parent so `eventbus.dispatch` joins the
+  publisher's trace **with its original sampling decision**.
 
 Shape of one trace (attributes in brackets):
 
@@ -251,7 +254,7 @@ other machine-code keys must match `^[A-Za-z][A-Za-z0-9_.]{0,63}$`.
 
 ### 6.2 Tests
 
-`tests/test_telemetry_trace_lifecycle.py` (15 tests, in-memory exporter and an
+`tests/test_telemetry_trace_lifecycle.py` (20 tests, in-memory exporter and an
 `httpx.MockTransport`, no network):
 
 | Behaviour | Test |
@@ -265,6 +268,11 @@ other machine-code keys must match `^[A-Za-z][A-Za-z0-9_.]{0,63}$`.
 | replay/receipt path | `test_replay_yields_one_wave_span_and_no_agent_execution` |
 | broken tracer cannot change a result or hide an exception | `test_broken_tracer_cannot_change_the_wave_result`, `test_broken_tracer_does_not_mask_a_business_exception` |
 | persisted carrier rehydration | `test_event_bus_dispatch_joins_the_publisher_trace`, `test_event_bus_without_carrier_starts_a_new_trace`, `test_context_from_span_ids_rejects_invalid_values` |
+| valid **non-recording** context is still carried | `test_event_bus_persists_flags_from_a_non_recording_parent` |
+| sampled parent stays sampled across the queue | `test_sampled_queue_parent_is_sampled_at_dispatch` |
+| unsampled parent is never promoted (nothing exported, trace still joined) | `test_unsampled_queue_parent_is_never_promoted_at_dispatch` |
+| carrier without flags (pre-change / durable replay) is unsampled | `test_legacy_carrier_without_flags_is_treated_as_unsampled` |
+| flag parsing defaults to unsampled for absent/malformed input | `test_context_from_span_ids_defaults_to_unsampled` |
 | event delivery regression (the `async with` bug) | `test_event_bus_still_delivers_when_tracing_is_importable` |
 | Director → KCPG outbound propagation (auth headers preserved) | `test_kcpg_bridge_injects_trace_context_on_the_outbound_event` |
 
@@ -289,6 +297,9 @@ other machine-code keys must match `^[A-Za-z][A-Za-z0-9_.]{0,63}$`.
    is absent from exported attributes.
 8. No high-cardinality or tenant/user/mission/task/workspace identifier appears
    in any exported attribute.
+9. Sampling is preserved across every carrier: a sampled parent stays sampled, an
+   unsampled parent is never promoted, and a carrier without flags is treated as
+   unsampled. `ParentBased` semantics are unchanged by telemetry.
 
 ### Phase 2 — provider HTTP propagation (G1, G4)
 
@@ -351,3 +362,14 @@ identity scheme.
   not an error.
 - **Event bus scope.** Only the legacy bus had a persisted carrier. The unified
   bus remains uncovered (G2).
+- **Durable event store has no flags column.** The in-process dispatch queue
+  carries `trace_flags`; the `EventStoreEntry` row written by `_store_event`
+  does not, so an event replayed from the durable store after a restart has ids
+  but no flags and is treated as **unsampled** (gap G13). That is the safe
+  direction — the trace is joined but not exported — and closing it needs a
+  schema column, which is out of scope here.
+- **Carrier flags are never trusted upward.** `context_from_span_ids` accepts
+  flags only as an `int` 0-255 or a 1-2 hex-digit string; anything else
+  (including `None`, from carriers written before this change) is unsampled. A
+  malformed carrier can therefore drop a trace but can never promote one into
+  the exporter.

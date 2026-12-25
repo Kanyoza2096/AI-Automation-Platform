@@ -22,7 +22,18 @@ import pytest
 pytest.importorskip("opentelemetry.sdk")
 
 from opentelemetry import baggage, context as otel_context  # noqa: E402
+from opentelemetry import trace as otel_trace  # noqa: E402
 from opentelemetry.sdk.trace import TracerProvider  # noqa: E402
+from opentelemetry.sdk.trace.sampling import (  # noqa: E402
+    ParentBased,
+    TraceIdRatioBased,
+)
+from opentelemetry.trace import (  # noqa: E402
+    NonRecordingSpan,
+    SpanContext,
+    TraceFlags,
+    set_span_in_context,
+)
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (  # noqa: E402
     InMemorySpanExporter,
@@ -54,9 +65,9 @@ TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 
 
 class _Harness:
-    def __init__(self) -> None:
+    def __init__(self, sampler=None) -> None:
         self.exporter = InMemorySpanExporter()
-        self.provider = TracerProvider()
+        self.provider = TracerProvider() if sampler is None else TracerProvider(sampler=sampler)
         self.provider.add_span_processor(SimpleSpanProcessor(self.exporter))
         self.tracer = self.provider.get_tracer("kdo.test.boundary")
 
@@ -524,6 +535,144 @@ def test_context_from_span_ids_rejects_invalid_values():
     assert context_from_span_ids(1, 1) is not None
 
 
+def _parent_context(trace_byte: int, span_byte: int, flags: int):
+    """A remote parent with an explicit sampling decision and no recording."""
+    span_context = SpanContext(
+        trace_id=trace_byte,
+        span_id=span_byte,
+        is_remote=True,
+        trace_flags=TraceFlags(flags),
+    )
+    return set_span_in_context(NonRecordingSpan(span_context))
+
+
+TRACE_BYTE = 0x0AF7651916CD43DD8448EB211C80319C
+SPAN_BYTE = 0x00B7AD6B71692033
+
+
+def test_context_from_span_ids_defaults_to_unsampled():
+    sampled_parent = otel_trace.get_current_span(
+        context_from_span_ids(TRACE_BYTE, SPAN_BYTE, 1)
+    ).get_span_context()
+    assert sampled_parent.trace_id == TRACE_BYTE
+    assert sampled_parent.trace_flags.sampled
+
+    for flags in (None, "", "zz", 999, True, object()):
+        parent = otel_trace.get_current_span(
+            context_from_span_ids(TRACE_BYTE, SPAN_BYTE, flags)
+        ).get_span_context()
+        assert parent.trace_id == TRACE_BYTE, flags
+        assert not parent.trace_flags.sampled, flags
+
+    # Hex ids are accepted too: the carrier may hold the W3C string form.
+    from_hex = otel_trace.get_current_span(
+        context_from_span_ids(format(TRACE_BYTE, "032x"), format(SPAN_BYTE, "016x"), "01")
+    ).get_span_context()
+    assert from_hex.trace_id == TRACE_BYTE
+    assert from_hex.trace_flags.sampled
+
+
+@pytest.mark.asyncio
+async def test_event_bus_persists_flags_from_a_non_recording_parent(monkeypatch):
+    """A valid but non-recording span must still be carried across the queue."""
+    bus = EventBus(enable_tracing=True)
+
+    token = otel_context.attach(_parent_context(TRACE_BYTE, SPAN_BYTE, flags=0))
+    try:
+        current = otel_trace.get_current_span()
+        # The reviewer's premise: the span is valid but not recording.
+        assert current.get_span_context().is_valid
+        assert not current.is_recording()
+        event = await bus.publish(
+            event=EventType.WORKER_ERROR, payload={"note": "x"}, source="test"
+        )
+    finally:
+        otel_context.detach(token)
+
+    assert event.metadata.trace_id == TRACE_BYTE
+    assert event.metadata.span_id == SPAN_BYTE
+    assert event.metadata.trace_flags == 0
+    assert event.to_dict()["metadata"]["trace_flags"] == 0
+
+
+@pytest.mark.asyncio
+async def test_sampled_queue_parent_is_sampled_at_dispatch(monkeypatch):
+    # Root spans are never sampled, so only an inherited sampled decision can
+    # produce an exported span.
+    strict = _Harness(sampler=ParentBased(TraceIdRatioBased(0.0)))
+    monkeypatch.setattr(event_bus_module, "tracer", strict.tracer)
+
+    bus = EventBus(enable_tracing=True)
+    token = otel_context.attach(_parent_context(TRACE_BYTE, SPAN_BYTE, flags=TraceFlags.SAMPLED))
+    try:
+        event = await bus.publish(
+            event=EventType.WORKER_ERROR, payload={"note": "x"}, source="test"
+        )
+    finally:
+        otel_context.detach(token)
+
+    await bus._dispatch_event(event)
+
+    dispatch = strict.by_name("eventbus.dispatch")[0]
+    assert dispatch.context.trace_id == TRACE_BYTE
+    assert dispatch.parent.span_id == SPAN_BYTE
+    assert dispatch.context.trace_flags.sampled
+
+
+@pytest.mark.asyncio
+async def test_unsampled_queue_parent_is_never_promoted_at_dispatch(monkeypatch):
+    strict = _Harness(sampler=ParentBased(TraceIdRatioBased(0.0)))
+    monkeypatch.setattr(event_bus_module, "tracer", strict.tracer)
+
+    delivered: list[EventType] = []
+
+    async def handler(event):
+        delivered.append(event.event_type)
+
+    bus = EventBus(enable_tracing=True)
+    bus.subscribe(EventType.WORKER_ERROR, handler)
+
+    token = otel_context.attach(_parent_context(TRACE_BYTE, SPAN_BYTE, flags=0))
+    try:
+        event = await bus.publish(
+            event=EventType.WORKER_ERROR, payload={"note": "x"}, source="test"
+        )
+    finally:
+        otel_context.detach(token)
+
+    await bus._dispatch_event(event)
+
+    # The trace is still joined (same trace id, correct parent) but nothing is
+    # exported: the parent's unsampled decision wins.
+    assert not strict.spans
+    assert delivered == [EventType.WORKER_ERROR]
+    rehydrated = otel_trace.get_current_span(
+        context_from_span_ids(
+            event.metadata.trace_id, event.metadata.span_id, event.metadata.trace_flags
+        )
+    ).get_span_context()
+    assert rehydrated.trace_id == TRACE_BYTE
+    assert not rehydrated.trace_flags.sampled
+
+
+@pytest.mark.asyncio
+async def test_legacy_carrier_without_flags_is_treated_as_unsampled(monkeypatch):
+    """Events persisted before flags existed must not be promoted."""
+    strict = _Harness(sampler=ParentBased(TraceIdRatioBased(0.0)))
+    monkeypatch.setattr(event_bus_module, "tracer", strict.tracer)
+
+    bus = EventBus(enable_tracing=True)
+    event = DomainEvent(event_type=EventType.WORKER_ERROR, payload={"note": "x"})
+    event.metadata = EventMetadata(
+        source_engine="test", trace_id=TRACE_BYTE, span_id=SPAN_BYTE
+    )
+
+    await bus._dispatch_event(event)
+
+    assert event.metadata.trace_flags is None
+    assert not strict.spans
+
+
 @pytest.mark.asyncio
 async def test_event_bus_dispatch_joins_the_publisher_trace(monkeypatch):
     harness = _Harness()
@@ -539,6 +688,7 @@ async def test_event_bus_dispatch_joins_the_publisher_trace(monkeypatch):
         source_engine="test",
         trace_id=publisher_ctx.trace_id,
         span_id=publisher_ctx.span_id,
+        trace_flags=int(publisher_ctx.trace_flags),
     )
 
     await bus._dispatch_event(event)

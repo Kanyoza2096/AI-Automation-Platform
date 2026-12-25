@@ -140,13 +140,53 @@ def inject_trace_headers(headers: Optional[Mapping[str, str]] = None) -> dict[st
     return out
 
 
-def context_from_span_ids(trace_id: Any, span_id: Any):
+def _coerce_span_id(value: Any, width: int) -> Optional[int]:
+    """Parse a persisted id: an int, or a fixed-width hex string. Else ``None``."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) != width or any(c not in "0123456789abcdefABCDEF" for c in text):
+            return None
+        try:
+            return int(text, 16)
+        except ValueError:
+            return None
+    return None
+
+
+def _coerce_trace_flags(value: Any) -> int:
+    """Parse persisted W3C trace flags, defaulting to unsampled.
+
+    An absent or malformed carrier flag is treated as *not sampled*. That is the
+    safe direction: a trace may be dropped, it can never be promoted into the
+    exporter by telemetry alone.
+    """
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value if 0 <= value <= 0xFF else 0
+    if isinstance(value, str):
+        text = value.strip()
+        if 1 <= len(text) <= 2 and all(c in "0123456789abcdefABCDEF" for c in text):
+            try:
+                return int(text, 16)
+            except ValueError:
+                return 0
+    return 0
+
+
+def context_from_span_ids(trace_id: Any, span_id: Any, trace_flags: Any = None):
     """Rebuild a parent context from persisted (non-W3C) span ids, or ``None``.
 
-    A durable/queued carrier can only store the numeric ids. This reconstructs a
-    remote parent so a later background span joins the originating trace. Ids
-    that are not a non-zero 128-bit trace id / 64-bit span id are refused rather
-    than guessed at.
+    A durable/queued carrier can only store the numeric ids and the trace flags.
+    This reconstructs a remote parent so a later background span joins the
+    originating trace *and keeps its sampling decision* — an unsampled parent
+    stays unsampled, so ``ParentBased`` sampling is unchanged across the queue
+    boundary. Ids that are not a non-zero 128-bit trace id / 64-bit span id are
+    refused rather than guessed at.
     """
     try:
         from opentelemetry.trace import (
@@ -157,10 +197,9 @@ def context_from_span_ids(trace_id: Any, span_id: Any):
         )
     except Exception:  # noqa: BLE001
         return None
-    try:
-        trace_int = int(trace_id)
-        span_int = int(span_id)
-    except (TypeError, ValueError):
+    trace_int = _coerce_span_id(trace_id, 32)
+    span_int = _coerce_span_id(span_id, 16)
+    if trace_int is None or span_int is None:
         return None
     if not 0 < trace_int < (1 << 128) or not 0 < span_int < (1 << 64):
         return None
@@ -169,7 +208,7 @@ def context_from_span_ids(trace_id: Any, span_id: Any):
             trace_id=trace_int,
             span_id=span_int,
             is_remote=True,
-            trace_flags=TraceFlags(TraceFlags.SAMPLED),
+            trace_flags=TraceFlags(_coerce_trace_flags(trace_flags)),
         )
         if not parent.is_valid:
             return None
