@@ -82,6 +82,13 @@ from .workspace_authorization import (
 
 logger = logging.getLogger(__name__)
 
+def _canonical_evidence_ref(value: Any) -> str:
+    """Normalize the verifier's supported evidence URI to its ledger ID."""
+    ref = str(value or "").strip()
+    prefix = "kdo.testing.evidence:"
+    return ref[len(prefix):] if ref.startswith(prefix) else ref
+
+
 
 class MissionRuntimeNotFound(LookupError):
     pass
@@ -108,6 +115,7 @@ class MissionOrchestrationRuntime:
         authorization_audit: Callable[[WorkspaceAuthorizationDecision], None] | None = None,
         verification_authority: VerificationAuthority | None = None,
         evidence_registry: EvidenceRegistry | None = None,
+        evidence_source: Any = None,
         native_verification_client: Any = None,
         ooda_learner: OODALearner | None = None,
         resource_controller: ResourceController | None = None,
@@ -143,6 +151,8 @@ class MissionOrchestrationRuntime:
         self.default_timeout_seconds = float(default_timeout_seconds)
         self.advisory_capability_resolver = advisory_capability_resolver
         self.evidence_registry = evidence_registry
+        self.evidence_source = evidence_source
+        self.trusted_evidence_source_connected = evidence_source is not None
         self.native_verification_client = native_verification_client
         self.ooda_learner = ooda_learner
         self.resource_controller = resource_controller
@@ -2646,11 +2656,11 @@ class MissionOrchestrationRuntime:
         evidence_refs = tuple(
             dict.fromkeys(
                 [
-                    *(item["ref"] for item in refs),
+                    *(_canonical_evidence_ref(item["ref"]) for item in refs),
                     *(
-                        str(ref).strip()
+                        _canonical_evidence_ref(ref)
                         for ref in (task_result.get("evidence_refs") or ())
-                        if str(ref).strip()
+                        if _canonical_evidence_ref(ref)
                     ),
                 ]
             )
@@ -2710,6 +2720,24 @@ class MissionOrchestrationRuntime:
         if not verification_allows_completion(record):
             raise MissionTransitionRejected("verification_result_blocks_completion")
         if native_record_requested:
+            if self.evidence_registry is None or self.evidence_source is None:
+                raise MissionTransitionRejected("verification_evidence_source_unavailable")
+            try:
+                evidence_records = await self.evidence_source.load_task_evidence(
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    task_id=task_id,
+                )
+                for evidence_record in evidence_records:
+                    self.evidence_registry.add_evidence(evidence_record)
+            except Exception as exc:
+                logger.warning(
+                    "Director trusted evidence ingestion unavailable outcome=%s",
+                    type(exc).__name__,
+                )
+                raise MissionTransitionRejected(
+                    "verification_evidence_source_unavailable"
+                ) from exc
             if self.verification_authority is None:
                 raise MissionTransitionRejected("verification_authority_unavailable")
             try:
