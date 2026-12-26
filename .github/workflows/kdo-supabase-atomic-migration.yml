@@ -98,6 +98,12 @@ jobs:
             fi
             printf '%s|%s\n' "$source_user_id" "$destination_user_id" >> migration-artifacts/member-id-map.txt
           done < migration-artifacts/source-member-fingerprints.txt
+          source_member_count=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.workspace_members")
+          mapped_member_count=$(wc -l < migration-artifacts/member-id-map.txt)
+          test "$source_member_count" = "$mapped_member_count" || {
+            echo "::error::Not every source workspace membership could be mapped to a destination Auth identity."
+            exit 1
+          }
 
           while IFS='|' read -r source_user_id destination_user_id; do
             [ -z "$source_user_id" ] && continue
