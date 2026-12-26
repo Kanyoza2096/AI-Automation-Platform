@@ -47,6 +47,13 @@ jobs:
           sha256sum migration-artifacts/destination-before-scoped-migration.dump \
             > migration-artifacts/SHA256SUMS.txt
 
+      - name: Upload destination recovery backup before migration
+        uses: actions/upload-artifact@v4
+        with:
+          name: kdo-scoped-destination-backup-${{ github.run_id }}
+          path: migration-artifacts/destination-before-scoped-migration.dump
+          retention-days: 30
+
       - name: Export only approved KDO tables from main database
         shell: bash
         run: |
@@ -115,6 +122,7 @@ jobs:
           DELETE FROM public.knowledge_chunks;
           DELETE FROM public.knowledge_entries;
 
+          UPDATE public.business_activation_facts SET superseded_by=NULL;
           DELETE FROM public.business_activation_facts;
           DELETE FROM public.business_activation_extractions;
           DELETE FROM public.business_operating_identities;
@@ -194,16 +202,11 @@ jobs:
             done < <(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.$table ORDER BY id")
           done
 
-          kb_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.knowledge_entries")
-          test "$kb_count" = "31952" || {
-            echo "::error::Expected 31952 source knowledge entries, found $kb_count"
+          source_kb_count=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.knowledge_entries")
+          destination_kb_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.knowledge_entries")
+          test "$destination_kb_count" = "$source_kb_count" || {
+            echo "::error::Knowledge entry count mismatch: source=$source_kb_count destination=$destination_kb_count"
             exit 1
           }
           echo "Scoped migration verification passed."
 
-      - name: Upload destination recovery backup
-        uses: actions/upload-artifact@v4
-        with:
-          name: kdo-scoped-destination-backup-${{ github.run_id }}
-          path: migration-artifacts/
-          retention-days: 30
