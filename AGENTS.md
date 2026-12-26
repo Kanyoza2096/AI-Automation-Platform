@@ -768,6 +768,8 @@ locally with no new failures.
 
 - 2026-12-24 (gap-1 re-run): P1-5 was already delivered by this branch / PR #915 (open, 29 CI checks green). The re-run verified `tests/test_director_dispatch_slo*.py` (24 passed) plus 101 related Director tests and added no code change, only this status note. Open review question for the next run: the route is gated by `KDO_DIRECTOR_DISPATCH_SLO_ENABLED` (default off), so no alert fires until an operator enables it.
 
+- 2026-12-26 (gap run): no gap open, no code change. P1-5 is merged (#915) and P1-6 is merged (#917), both green on `staging` @ `3d2d781` (31 passed: `test_director_dispatch_slo.py`, `test_director_dispatch_slo_api.py`, `test_director_advisory_calibration.py`); P1-7 is DELIVERED-AWAITING-REVIEW via open PR #933 (`auto/gap-3-20261225`, adds `orchestration/stall_alarm.py` + runtime wiring + 2 test files); P1-3 stays BLOCKED (needs a staging PostgreSQL instance and live dispatch/requeue changes).
+
 ## OpenHands Cloud provider adapter (2026-12-25, branch `feat/engineering-openhands-cloud-provider`)
 
 First production-safe integration milestone for the engineering vertical.
