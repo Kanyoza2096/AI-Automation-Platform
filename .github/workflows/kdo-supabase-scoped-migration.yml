@@ -73,7 +73,7 @@ jobs:
           )
           args=()
           for table in "${TABLES[@]}"; do args+=(--table="public.$table"); done
-          pg_dump "$SOURCE_URL" --format=custom --data-only --column-inserts \
+          pg_dump "$SOURCE_URL" --format=custom --data-only \
             --no-owner --no-acl "${args[@]}" \
             --file=migration-artifacts/source-approved-data.dump
           pg_restore --list migration-artifacts/source-approved-data.dump >/dev/null
@@ -179,7 +179,7 @@ jobs:
           COMMIT;
           SQL
 
-          pg_restore --dbname="$DESTINATION_URL" --data-only --no-owner --no-acl \
+          pg_restore --dbname="$DESTINATION_URL" --data-only --column-inserts --no-owner --no-acl \
             --exit-on-error --single-transaction \
             migration-artifacts/source-approved-data.dump
 
