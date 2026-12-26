@@ -62,7 +62,11 @@ from models.ai_profile import AIProfile
 from models.automation_job import AutomationJob, JobStatus, WorkflowType
 from repositories.brand_repository import BrandRepository
 from repositories.ai_profile_repository import AIProfileRepository
-from scheduler.brand_discovery import discover_workspace_brands, resolve_workspace_ids
+from scheduler.brand_discovery import (
+    WorkspaceBrandDiscoveryError,
+    discover_workspace_brands,
+    resolve_workspace_ids,
+)
 from services.content_routing import (
     ContentRouteDecision,
     concrete_workspace_id,
@@ -3140,10 +3144,20 @@ class BrandSchedulerManager:
                 "refusing global brand discovery"
             )
             return
-        brands, active_ids = await loop.run_in_executor(
-            None,
-            lambda: discover_workspace_brands(self.brand_repo, workspace_ids),
-        )
+        try:
+            brands, active_ids = await loop.run_in_executor(
+                None,
+                lambda: discover_workspace_brands(self.brand_repo, workspace_ids),
+            )
+        except WorkspaceBrandDiscoveryError as exc:
+            # A partial workspace snapshot is not authoritative absence. Keep
+            # existing schedulers running and retry discovery on the next sync.
+            logger.error(
+                "scheduler.sync incomplete workspace brand discovery; "
+                "preserving existing schedulers reason=%s",
+                str(exc),
+            )
+            return
         active_id_set = set(active_ids)
         for brand in brands:
             status = _brand_status_value(brand)
