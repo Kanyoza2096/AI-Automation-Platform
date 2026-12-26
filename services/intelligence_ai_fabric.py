@@ -139,19 +139,44 @@ class AIReceiptRepository:
         self.path = str(path)
         self._conn = sqlite3.connect(self.path)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute(
-            """CREATE TABLE IF NOT EXISTS ai_receipts (
-                receipt_fingerprint TEXT PRIMARY KEY,
-                workspace_id TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                model TEXT NOT NULL,
-                correlation_id TEXT NOT NULL,
-                request_fingerprint TEXT NOT NULL,
-                status TEXT NOT NULL,
-                receipt_json TEXT NOT NULL,
-                schema_version TEXT NOT NULL
-            )"""
-        )
+        table_info = self._conn.execute("PRAGMA table_info(ai_receipts)").fetchall()
+        primary_key = [
+            row["name"]
+            for row in sorted(table_info, key=lambda row: row["pk"])
+            if row["pk"]
+        ]
+        create_sql = """CREATE TABLE IF NOT EXISTS ai_receipts (
+            receipt_fingerprint TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            correlation_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL,
+            status TEXT NOT NULL,
+            receipt_json TEXT NOT NULL,
+            schema_version TEXT NOT NULL,
+            PRIMARY KEY (workspace_id, receipt_fingerprint)
+        )"""
+        if not table_info:
+            self._conn.execute(create_sql)
+        elif primary_key != ["workspace_id", "receipt_fingerprint"]:
+            # Upgrade the original global-fingerprint primary key in place.
+            # Receipt fingerprints intentionally omit workspace identity, so
+            # uniqueness must be scoped by both workspace and fingerprint.
+            with self._conn:
+                self._conn.execute(
+                    "ALTER TABLE ai_receipts RENAME TO ai_receipts_legacy_v1"
+                )
+                self._conn.execute(create_sql)
+                self._conn.execute(
+                    """INSERT INTO ai_receipts
+                    (receipt_fingerprint,workspace_id,provider,model,correlation_id,
+                     request_fingerprint,status,receipt_json,schema_version)
+                    SELECT receipt_fingerprint,workspace_id,provider,model,correlation_id,
+                           request_fingerprint,status,receipt_json,schema_version
+                    FROM ai_receipts_legacy_v1"""
+                )
+                self._conn.execute("DROP TABLE ai_receipts_legacy_v1")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_receipts_workspace ON ai_receipts(workspace_id)")
         self._conn.commit()
 
@@ -175,7 +200,7 @@ class AIReceiptRepository:
             self._conn.execute(
                 """INSERT INTO ai_receipts
                 (receipt_fingerprint,workspace_id,provider,model,correlation_id,request_fingerprint,status,receipt_json,schema_version)
-                VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(receipt_fingerprint) DO NOTHING""",
+                VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,receipt_fingerprint) DO NOTHING""",
                 (fp, workspace_id, receipt.provider, receipt.model, receipt.correlation_id,
                  receipt.request_fingerprint, receipt.status,
                  json.dumps(receipt.to_dict(), sort_keys=True), SCHEMA_VERSION),

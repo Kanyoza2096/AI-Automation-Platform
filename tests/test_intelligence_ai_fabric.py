@@ -1,4 +1,5 @@
-import tempfile
+import json
+import sqlite3
 from pathlib import Path
 import pytest
 
@@ -58,6 +59,42 @@ def test_receipt_cannot_be_read_cross_workspace(tmp_path):
     path = Path(tmp_path) / "ai.sqlite"; repo = AIReceiptRepository(path)
     e = repo.append(_receipt(structured={"x":1}), workspace_id="ws1")
     with pytest.raises(PermissionError): repo.get(e.receipt_fingerprint, workspace_id="ws2")
+    repo.close()
+
+def test_identical_receipt_is_workspace_scoped_and_legacy_store_migrates(tmp_path):
+    path = Path(tmp_path) / "legacy-ai.sqlite"
+    receipt = _receipt(structured={"shared": True})
+    # Simulate the original schema and one existing workspace record.
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """CREATE TABLE ai_receipts (
+                receipt_fingerprint TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                correlation_id TEXT NOT NULL,
+                request_fingerprint TEXT NOT NULL,
+                status TEXT NOT NULL,
+                receipt_json TEXT NOT NULL,
+                schema_version TEXT NOT NULL
+            )"""
+        )
+        connection.execute(
+            """INSERT INTO ai_receipts VALUES (?,?,?,?,?,?,?,?,?)""",
+            (
+                receipt_fingerprint(receipt), "ws1", receipt.provider, receipt.model,
+                receipt.correlation_id, receipt.request_fingerprint, receipt.status,
+                json.dumps(receipt.to_dict(), sort_keys=True), "KDO.IntelligenceAIFabric/v1",
+            ),
+        )
+
+    repo = AIReceiptRepository(path)
+    first = repo.append(receipt, workspace_id="ws1")
+    second = repo.append(receipt, workspace_id="ws2")
+    duplicate = repo.append(receipt, workspace_id="ws2")
+    assert first.receipt_fingerprint == second.receipt_fingerprint == duplicate.receipt_fingerprint
+    assert repo.get_receipt(first.receipt_fingerprint, workspace_id="ws1") == receipt
+    assert repo.get_receipt(second.receipt_fingerprint, workspace_id="ws2") == receipt
     repo.close()
 
 
