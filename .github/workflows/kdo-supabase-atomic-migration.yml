@@ -171,6 +171,12 @@ jobs:
             echo "::error::Source and destination brand IDs collide; stop for manual reconciliation."
             exit 1
           fi
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.workspace_members ORDER BY id" | sort > migration-artifacts/source-member-ids.txt
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.workspace_members ORDER BY id" | sort > migration-artifacts/destination-member-ids.txt
+          if comm -12 migration-artifacts/source-member-ids.txt migration-artifacts/destination-member-ids.txt | grep -q .; then
+            echo "::error::Source and destination workspace membership IDs collide; stop for manual reconciliation."
+            exit 1
+          fi
           test -s migration-artifacts/source-workspace-ids.txt
           test -s migration-artifacts/source-brand-ids.txt
           echo "Preflight passed. No destination data has been changed."
