@@ -159,6 +159,12 @@ jobs:
             printf '%s|%s\n' "$table" "$count" >> migration-artifacts/source-counts.txt
           done
 
+          unsupported_review_statuses=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT string_agg(DISTINCT review_status, ',') FROM public.knowledge_evidence_review_cases WHERE review_status NOT IN ('pending','approved','rejected','superseded','quarantined')")
+          if [ -n "$unsupported_review_statuses" ]; then
+            echo "::error::Unsupported source knowledge evidence review statuses: $unsupported_review_statuses"
+            exit 1
+          fi
           psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.workspaces ORDER BY id" | sort > migration-artifacts/source-workspace-ids.txt
           psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.workspaces ORDER BY id" | sort > migration-artifacts/destination-workspace-ids.txt
           psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.brands ORDER BY id" | sort > migration-artifacts/source-brand-ids.txt
@@ -189,6 +195,11 @@ jobs:
           {
             echo "BEGIN;"
             cat <<SQL
+          ALTER TABLE public.knowledge_evidence_review_cases
+            DROP CONSTRAINT IF EXISTS knowledge_evidence_review_cases_review_status_check;
+          ALTER TABLE public.knowledge_evidence_review_cases
+            ADD CONSTRAINT knowledge_evidence_review_cases_review_status_check
+            CHECK (review_status IN ('pending','approved','rejected','superseded','quarantined'));
           DELETE FROM public.knowledge_evidence_review_events;
           DELETE FROM public.knowledge_evidence_promotion_events;
           DELETE FROM public.knowledge_evidence_review_cases;
