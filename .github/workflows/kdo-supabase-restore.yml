@@ -64,6 +64,9 @@ jobs:
           awk '/ (POLICY|TRIGGER|RULE|CONSTRAINT) /' migration-artifacts/source-schema.toc > migration-artifacts/source-schema-dependent.toc
           test -s migration-artifacts/source-schema-base.toc
           test -s migration-artifacts/source-schema-dependent.toc
+          # Identify source indexes so we can remove any destination UNIQUE/PRIMARY KEY
+          # constraints that own same-named indexes before pg_restore drops those indexes.
+          awk '$5 == "INDEX" && $6 == "public" { print $7 }' migration-artifacts/source-schema.toc | sort -u > migration-artifacts/source-index-names.txt
 
       - name: Verify source and destination and required extensions
         shell: bash
@@ -91,6 +94,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # pg_restore --clean cannot drop an index still owned by a UNIQUE/PRIMARY KEY
+          # constraint on the destination. Drop only those conflicting constraints first;
+          # their definitions are recreated in the dependent-object pass below.
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TEMP TABLE source_index_names(name text);
+          \\copy source_index_names FROM 'migration-artifacts/source-index-names.txt'
+          DO $
+          DECLARE r record;
+          BEGIN
+            FOR r IN
+              SELECT ns.nspname AS schema_name, tbl.relname AS table_name, con.conname AS constraint_name
+              FROM pg_constraint con
+              JOIN pg_class idx ON idx.oid = con.conindid
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN source_index_names src ON src.name = idx.relname
+              WHERE ns.nspname = 'public' AND con.contype IN ('p','u','x')
+            LOOP
+              EXECUTE format('ALTER TABLE %I.%I DROP CONSTRAINT %I', r.schema_name, r.table_name, r.constraint_name);
+            END LOOP;
+          END $;
+          SQL
           # First replace/create schemas, tables, functions, indexes and other
           # base objects. Table-dependent objects are deferred until tables exist.
           pg_restore --dbname="$DESTINATION_URL"             --use-list=migration-artifacts/source-schema-base.toc             --clean --if-exists --no-owner --no-acl             --exit-on-error --single-transaction             migration-artifacts/source-public-schema.dump
