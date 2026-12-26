@@ -68,7 +68,7 @@ services/knowledge_providers/
 ├── __init__.py     # package doc: native KB remains the authority
 ├── contracts.py    # provider-agnostic evidence, audit, native-first composition
 └── notion.py       # read-only Notion settings/client/provider/readiness/verify
-tests/test_notion_knowledge_provider.py            # 81 focused tests, no network
+tests/test_notion_knowledge_provider.py            # 90 focused tests, no network
 core/redaction.py                                  # + Notion token prefixes
 docs/NOTION_KNOWLEDGE_PROVIDER.md                  # this file
 ENV.md                                             # configuration reference
@@ -93,7 +93,10 @@ Key behaviours:
   native-only with `external_reason=external_retrieval_failed` and
   `degraded=True`.
 - `verify_sources(...)` re-checks previously cited pages for change, trash,
-  revocation or staleness.
+  revocation or staleness. Because `retrieve()` emits **descendant** page ids,
+  scope is not decided by id membership: each cited page is read once (metadata
+  only, never content) and its ancestry is re-proven under a bound root with the
+  same bounded budget. Binding roots are direct scope and cost no extra request.
 - `render_external_evidence_block(...)` produces a bounded prompt block that
   states, in the block itself, that it is evidence and not instruction.
 
@@ -170,6 +173,28 @@ Two consequences worth stating plainly:
   verified excerpt. Titles are only returned without body text when
   `KDO_NOTION_INCLUDE_CONTENT=false`, which is an explicit operator choice.
 
+### 4.3.1 What `verify_sources` reports
+
+Verification answers one question: may this previously cited source still be
+used? It reads page **metadata** (`GET /v1/pages/{id}`) plus the bounded parent
+walk. It never reads page content.
+
+| Situation | Reported status |
+| --- | --- |
+| root of the binding, or descendant proven under a bound root, unchanged | `present` |
+| `last_edited_time` differs from what was cited | `changed` |
+| older than `KDO_NOTION_MAX_SOURCE_AGE_SECONDS` | `stale` |
+| `in_trash` is true | `trashed` |
+| `404` on the page (deleted, or never shared) | `inaccessible` |
+| `403` on the page | `restricted` |
+| ancestry walk reaches an unbound parent, `workspace` parent, or exceeds depth | `out_of_scope` |
+| `401` anywhere | `revoked` for that source **and every remaining source**, no further requests |
+| budget spent before the source could be proven | `unknown` + `verification_budget_exhausted` |
+| other provider failure (429/5xx/timeout/transport/integrity) | `unknown` + the client's reason code |
+
+`out_of_scope` is also what an *unproven* source gets (for example
+`ancestry_depth_exceeded`): unproven is never reused as evidence.
+
 ### 4.4 Request budget
 
 One retrieval may spend at most `KDO_NOTION_MAX_VERIFICATION_REQUESTS` (default
@@ -193,6 +218,8 @@ or the retrieval returns the already-authorized snippets with
 | External failure degrading native retrieval | native results are supplied by the caller and returned unchanged; every failure path is native-only | `test_native_results_are_preserved_when_provider_fails` |
 | A content-fetch failure degrading into title-only "evidence" | `_excerpt` never catches a provider failure; 401/403/429/5xx/timeouts/integrity fail the whole retrieval, 404/400/409 exclude the candidate — no error path emits a snippet | `test_content_fetch_failure_withholds_every_snippet`, `test_token_revoked_between_search_and_block_fetch_stops_retrieval`, `test_inaccessible_page_content_is_excluded_not_title_only` |
 | Budget exhaustion escaping as an exception | both spend sites convert to an exclusion and `retrieve()` has a defence-in-depth clause for any future site | `test_excerpt_budget_exhaustion_becomes_an_exclusion`, `test_budget_exhaustion_never_escapes_retrieve` |
+| Descendant citations never revalidated (id-membership-only scope check) | `verify_sources` re-proves ancestry under a bound root before returning any status | `test_verification_of_descendant_source_present`, `..._changed`, `..._trashed`, `..._inaccessible`, `test_verification_of_descendant_outside_another_root_is_out_of_scope` |
+| Audit loss hidden | sink failures counted (`audit_status()`, `readiness.audit_failures`), never claimed durable | `test_audit_status_counts_sink_failures_and_surfaces_them` |
 | Stale or deleted citations persisting | `verify_sources` reports `changed`/`trashed`/`inaccessible`/`revoked`/`stale` | `test_verification_reports_inaccessible_when_page_is_gone`, `test_changed_source_is_detected_by_edit_time` |
 | Prompt-injection text from a Notion page | bounded, control-character-stripped, labelled as untrusted data — contained, **not** neutralized | `test_sanitize_external_text_strips_control_characters` |
 
@@ -262,30 +289,36 @@ native KB data is involved; the provider is constructed only when the flag is on
   `notion_provider_unavailable`, `notion_timeout`, `notion_transport_error`) so
   an operator can alert on revocation and outage separately. Never-retried
   statuses are reported, not hidden.
-- Audit entries (`ExternalRetrievalAuditEntry`) are append-only records of
-  workspace, outcome, reason, snippet ids and a **query fingerprint** — never the
-  raw query text and never a credential. A sink failure cannot break retrieval.
-  This phase ships `ListAuditSink`; production should point at the existing audit
-  surface in a follow-up so entries are durable.
+- Audit entries (`ExternalRetrievalAuditEntry`) record workspace, outcome,
+  reason, snippet ids and a **query fingerprint** — never the raw query text and
+  never a credential.
+- Auditing is **best effort, not a durability guarantee**. A sink that raises
+  cannot break retrieval, so the failure is swallowed and counted instead of
+  raised: `audit_status()` returns `{sink, attempts, recorded, failed, durable:
+  false, best_effort: true}` and `probe_readiness(...)` exposes the cumulative
+  `audit_failures`. An operator can therefore alert on `failed > 0`, but a lost
+  entry is gone. This phase ships in-memory `ListAuditSink`; a durable sink
+  (existing platform audit surface) is a follow-up, and until it exists no claim
+  of a complete audit trail should be made.
 
 ## 8. Verification performed
 
 ```
 python -m pytest -q tests/test_notion_knowledge_provider.py
-# 81 passed
+# 90 passed
 
 python -m pytest -q tests/test_notion_knowledge_provider.py tests/test_telemetry_sanitize.py \
   tests/test_knowledge_base_retrieval.py tests/test_knowledge_repository_workspace_scope.py \
   tests/test_knowledge_repository_fail_closed.py tests/test_lightweight_knowledge_checks.py \
   tests/test_director_brand_knowledge_base_adapter.py tests/test_director_brand_knowledge_retrieval_boundary.py
-# 131 passed
+# 140 passed
 ```
 
 No test performs network I/O (`httpx.MockTransport`) and no real credential is
 used.
 
 The CI job `.github/workflows/notion-knowledge-tests.yml` runs **exactly the
-combined command above** (131 tests) with a focused dependency set
+combined command above** (140 tests) with a focused dependency set
 (`pytest`, `pytest-asyncio`, `httpx`, `pydantic`, `pyyaml`, `fastapi`,
 `cryptography`). That dependency set was verified by running the same command in
 a clean virtualenv containing only those packages. CI does not run the whole
@@ -328,6 +361,13 @@ deliberate, reviewed edit rather than a drift.
 5. **Notion 404 is ambiguous.** A deleted page and a page that was never shared
    are reported identically, so `verify_sources` says `inaccessible` instead of
    guessing. Deletion is therefore detected, not distinguished.
+5b. **Verification reads one page the caller names.** Proving that a cited page
+   is a descendant requires reading that page's metadata before its parents can
+   be walked. With the single-token environment bridge this makes an arbitrary
+   cited id a *limited* existence oracle across tenants (a page in another
+   tenant's Notion answers `out_of_scope`, never with content). A per-workspace
+   durable credential removes the cross-tenant case entirely; that is the same
+   follow-up as §4.2.
 6. **No retry.** `429`/`5xx` fail closed rather than retrying; with the documented
    3 requests/second connection budget, a retry policy is a deliberate later
    decision.

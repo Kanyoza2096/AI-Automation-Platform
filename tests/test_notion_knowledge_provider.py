@@ -672,8 +672,9 @@ async def test_changed_source_is_detected_by_edit_time():
     assert verification.reason_code == "source_changed"
 
 
-async def test_verification_of_out_of_scope_source_never_calls_notion():
-    fake = FakeNotion()
+async def test_verification_of_root_outside_the_binding_is_out_of_scope():
+    """A visible root that belongs to another workspace is reported, not reused."""
+    fake = FakeNotion(pages={ROOT_B: page_payload(ROOT_B, parent=parent_workspace())})
     provider = _provider(fake, bindings={WORKSPACE_A: binding_a(), WORKSPACE_B: binding_b()})
 
     (verification,) = await provider.verify_sources(
@@ -681,7 +682,149 @@ async def test_verification_of_out_of_scope_source_never_calls_notion():
     )
 
     assert verification.status == "out_of_scope"
-    assert fake.calls == []
+    assert verification.reason_code == "outside_workspace_scope"
+    # Metadata only: content was never requested.
+    assert fake.paths() == [f"GET /v1/pages/{ROOT_B}"]
+
+
+# --------------------------------------------------------------------------
+# 6b. Descendant sources (what retrieve() actually emits) must be verified
+# --------------------------------------------------------------------------
+def _descendant_pages(**overrides) -> dict[str, dict]:
+    pages = {
+        CHILD_A: page_payload(CHILD_A, parent=parent_page(ROOT_A), last_edited="2026-12-20T00:00:00.000Z"),
+        ROOT_A: page_payload(ROOT_A, parent=parent_workspace()),
+    }
+    pages.update(overrides)
+    return pages
+
+
+async def test_verification_of_descendant_source_present():
+    fake = FakeNotion(pages=_descendant_pages())
+    provider = _provider(fake)
+
+    (verification,) = await provider.verify_sources(
+        workspace_id=WORKSPACE_A,
+        sources=[
+            NotionSourceRef(source_id=CHILD_A, last_edited_at="2026-12-20T00:00:00.000Z")
+        ],
+    )
+
+    assert verification.status == "present"
+    assert verification.reason_code == "source_present"
+    assert verification.last_edited_at == "2026-12-20T00:00:00.000Z"
+    # One metadata read for the cited page; the parent id was already scoped.
+    assert fake.paths() == [f"GET /v1/pages/{CHILD_A}"]
+    assert not any("blocks" in path for path in fake.paths())
+
+
+async def test_verification_of_descendant_source_changed():
+    fake = FakeNotion(
+        pages=_descendant_pages(
+            **{CHILD_A: page_payload(CHILD_A, parent=parent_page(ROOT_A),
+                                     last_edited="2026-12-25T00:00:00.000Z")}
+        )
+    )
+    provider = _provider(fake)
+
+    (verification,) = await provider.verify_sources(
+        workspace_id=WORKSPACE_A,
+        sources=[
+            NotionSourceRef(source_id=CHILD_A, last_edited_at="2026-12-20T00:00:00.000Z")
+        ],
+    )
+
+    assert verification.status == "changed"
+    assert verification.reason_code == "source_changed"
+
+
+async def test_verification_of_descendant_source_trashed():
+    fake = FakeNotion(
+        pages=_descendant_pages(
+            **{CHILD_A: page_payload(CHILD_A, parent=parent_page(ROOT_A), in_trash=True)}
+        )
+    )
+    provider = _provider(fake)
+
+    (verification,) = await provider.verify_sources(
+        workspace_id=WORKSPACE_A, sources=[NotionSourceRef(source_id=CHILD_A)]
+    )
+
+    assert verification.status == "trashed"
+    assert verification.reason_code == "source_trashed"
+
+
+async def test_verification_of_descendant_source_inaccessible():
+    fake = FakeNotion(pages={ROOT_A: page_payload(ROOT_A, parent=parent_workspace())})
+    provider = _provider(fake)
+
+    (verification,) = await provider.verify_sources(
+        workspace_id=WORKSPACE_A, sources=[NotionSourceRef(source_id=CHILD_A)]
+    )
+
+    assert verification.status == "inaccessible"
+    assert verification.reason_code == "notion_not_found"
+
+
+async def test_verification_of_descendant_outside_another_root_is_out_of_scope():
+    fake = FakeNotion(
+        pages={
+            CHILD_B: page_payload(CHILD_B, parent=parent_page(ROOT_B)),
+            ROOT_B: page_payload(ROOT_B, parent=parent_workspace()),
+        }
+    )
+    provider = _provider(fake, bindings={WORKSPACE_A: binding_a(), WORKSPACE_B: binding_b()})
+
+    (verification,) = await provider.verify_sources(
+        workspace_id=WORKSPACE_A, sources=[NotionSourceRef(source_id=CHILD_B)]
+    )
+
+    assert verification.status == "out_of_scope"
+    assert verification.reason_code == "outside_workspace_scope"
+    assert fake.paths() == [f"GET /v1/pages/{CHILD_B}", f"GET /v1/pages/{ROOT_B}"]
+
+
+async def test_verification_of_deep_descendant_walks_to_the_bound_root():
+    fake = FakeNotion(
+        pages={
+            CHILD_A: page_payload(CHILD_A, parent=parent_page(P1)),
+            P1: page_payload(P1, parent=parent_page(P2)),
+            P2: page_payload(P2, parent=parent_page(ROOT_A)),
+            ROOT_A: page_payload(ROOT_A, parent=parent_workspace()),
+        }
+    )
+    provider = _provider(fake)
+
+    (verification,) = await provider.verify_sources(
+        workspace_id=WORKSPACE_A, sources=[NotionSourceRef(source_id=CHILD_A)]
+    )
+
+    assert verification.status == "present"
+    assert fake.paths() == [
+        f"GET /v1/pages/{CHILD_A}",
+        f"GET /v1/pages/{P1}",
+        f"GET /v1/pages/{P2}",
+    ]
+
+
+async def test_verification_stops_on_revocation_during_an_ancestry_walk():
+    fake = FakeNotion(
+        pages={CHILD_A: page_payload(CHILD_A, parent=parent_page(P1))},
+        overrides={
+            ("GET", f"/v1/pages/{P1}"): httpx.Response(
+                401, json={"object": "error", "status": 401, "code": "unauthorized"}
+            )
+        },
+    )
+    provider = _provider(fake)
+
+    verifications = await provider.verify_sources(
+        workspace_id=WORKSPACE_A,
+        sources=[NotionSourceRef(source_id=CHILD_A), NotionSourceRef(source_id=CHILD_A)],
+    )
+
+    assert [item.status for item in verifications] == ["revoked", "revoked"]
+    assert fake.paths() == [f"GET /v1/pages/{CHILD_A}", f"GET /v1/pages/{P1}"]
 
 
 # --------------------------------------------------------------------------
@@ -1216,6 +1359,47 @@ async def test_audit_sink_failure_does_not_break_retrieval():
 
     assert result.status == STATUS_OK
     assert len(result.snippets) == 1
+
+
+async def test_audit_status_counts_sink_failures_and_surfaces_them():
+    class BrokenSink:
+        def record(self, entry):
+            raise RuntimeError("sink down")
+
+    fake = FakeNotion(
+        search=search_payload([page_payload(CHILD_A, parent=parent_page(ROOT_A))]),
+        blocks={CHILD_A: blocks_payload("body")},
+    )
+    provider = _provider(fake, audit=BrokenSink())
+
+    result = await provider.retrieve(workspace_id=WORKSPACE_A, query="alpha")
+    readiness = await provider.probe_readiness(WORKSPACE_A)
+    status = provider.audit_status()
+
+    # Retrieval is unaffected, but the loss is countable and never hidden.
+    assert result.status == STATUS_OK
+    assert status["recorded"] == 0
+    assert status["failed"] == 2
+    assert status["attempts"] == 2
+    assert status["durable"] is False
+    assert status["best_effort"] is True
+    assert readiness.ready is True
+    # Cumulative across the provider's lifetime: one failed retrieval record
+    # plus the failed readiness record.
+    assert readiness.audit_failures == 2
+
+
+async def test_audit_status_counts_successful_records():
+    audit = ListAuditSink()
+    fake = FakeNotion(search=search_payload([]))
+    provider = _provider(fake, audit=audit)
+
+    await provider.retrieve(workspace_id=WORKSPACE_A, query="alpha")
+
+    status = provider.audit_status()
+    assert status["recorded"] == 1
+    assert status["failed"] == 0
+    assert status["sink"] == "ListAuditSink"
 
 
 # --------------------------------------------------------------------------

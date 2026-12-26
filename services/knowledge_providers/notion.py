@@ -483,6 +483,7 @@ class NotionReadiness:
     credential_ref: str = ""
     api_version: str = DEFAULT_API_VERSION
     status_code: int | None = None
+    audit_failures: int = 0
 
     @property
     def ready(self) -> bool:
@@ -819,18 +820,41 @@ class NotionKnowledgeProvider:
         self._credentials = credential_resolver
         self._audit = audit_sink
         self._transport = transport
+        self._audit_attempts = 0
+        self._audit_recorded = 0
+        self._audit_failures = 0
 
     # ------------------------------------------------------------------ audit
     def _record(self, entry: ExternalRetrievalAuditEntry) -> None:
+        """Best-effort audit emission; never a durability guarantee.
+
+        A sink failure must not break retrieval, so it is counted in
+        ``audit_status()["failed"]`` and swallowed here. That means the audit
+        entry can be lost: callers that need a durable trail must supply a sink
+        that cannot fail silently (or read ``audit_status()`` and alert on
+        ``failed > 0``).
+        """
+        self._audit_attempts += 1
         sink = self._audit
         if sink is None:
             return
         try:
             sink.record(entry)
         except Exception:
-            # Auditing must never break retrieval; the failure is surfaced by
-            # the sink, not by dropping the retrieval.
-            pass
+            self._audit_failures += 1
+            return
+        self._audit_recorded += 1
+
+    def audit_status(self) -> dict[str, Any]:
+        """Audit sink health, so a silent sink failure is at least countable."""
+        return {
+            "sink": type(self._audit).__name__ if self._audit is not None else None,
+            "attempts": self._audit_attempts,
+            "recorded": self._audit_recorded,
+            "failed": self._audit_failures,
+            "durable": False,
+            "best_effort": True,
+        }
 
     # -------------------------------------------------------------- readiness
     def readiness(self) -> NotionReadiness:
@@ -882,6 +906,7 @@ class NotionKnowledgeProvider:
                 credential_ref=credential.credential_ref,
                 api_version=self.settings.api_version,
                 status_code=exc.status_code,
+                audit_failures=self._audit_failures,
             )
         self._record(
             ExternalRetrievalAuditEntry(
@@ -900,6 +925,7 @@ class NotionKnowledgeProvider:
             workspace_id=binding.workspace_id,
             credential_ref=credential.credential_ref,
             api_version=self.settings.api_version,
+            audit_failures=self._audit_failures,
         )
 
     # -------------------------------------------------------------- retrieval
@@ -1324,9 +1350,17 @@ class NotionKnowledgeProvider:
     ) -> tuple[NotionSourceVerification, ...]:
         """Re-check previously cited sources for change, trash or revocation.
 
+        ``retrieve`` emits *descendant* page ids after proving their ancestry, so
+        scope cannot be decided by id membership alone: every source is fetched
+        at most once (metadata only, never content) and its ancestry is
+        re-proven under a bound root with the same bounded request budget.
+        Binding roots stay direct scope and cost no extra request.
+
         Notion reports a deleted page and a page that was never shared with the
         connection identically (404 ``object_not_found``), so both map to
-        ``inaccessible`` rather than being guessed apart.
+        ``inaccessible`` rather than being guessed apart. A credential failure
+        stops verification: the failing source and every remaining one are
+        reported ``revoked`` without further requests.
         """
         workspace = str(workspace_id or "").strip()
         prepared = self._prepare(workspace)
@@ -1372,19 +1406,6 @@ class NotionKnowledgeProvider:
                             status=SOURCE_REVOKED,
                             checked_at=checked_at,
                             reason_code="notion_authentication_failed",
-                        )
-                    )
-                    continue
-                if source_id not in binding.scoped_ids():
-                    # Never touch a page the binding does not own; report it as
-                    # out of scope rather than probing another tenant.
-                    results.append(
-                        NotionSourceVerification(
-                            source_id=source_id,
-                            workspace_id=binding.workspace_id,
-                            status=SOURCE_OUT_OF_SCOPE,
-                            checked_at=checked_at,
-                            reason_code="outside_workspace_scope",
                         )
                     )
                     continue
@@ -1454,6 +1475,57 @@ class NotionKnowledgeProvider:
                             status=SOURCE_UNKNOWN,
                             checked_at=checked_at,
                             reason_code="notion_response_invalid",
+                        )
+                    )
+                    continue
+                # Scope must be re-proven before any status is reported: a
+                # descendant was authorized by ancestry at retrieval time, and
+                # its ancestors may have been moved, shared or revoked since.
+                try:
+                    authorized, scope_detail = await self._within_binding(
+                        client, payload, binding, budget
+                    )
+                except _BudgetExhausted:
+                    results.append(
+                        NotionSourceVerification(
+                            source_id=source_id,
+                            workspace_id=binding.workspace_id,
+                            status=SOURCE_UNKNOWN,
+                            checked_at=checked_at,
+                            reason_code="verification_budget_exhausted",
+                        )
+                    )
+                    continue
+                except NotionKnowledgeError as exc:
+                    if exc.reason in _AUTH_REASONS:
+                        revoked = True
+                        status, reason = SOURCE_REVOKED, exc.reason
+                    elif exc.reason == "notion_not_found":
+                        status, reason = SOURCE_INACCESSIBLE, exc.reason
+                    elif exc.reason == "notion_restricted":
+                        status, reason = SOURCE_RESTRICTED, exc.reason
+                    else:
+                        status, reason = SOURCE_UNKNOWN, exc.reason
+                    results.append(
+                        NotionSourceVerification(
+                            source_id=source_id,
+                            workspace_id=binding.workspace_id,
+                            status=status,
+                            checked_at=checked_at,
+                            reason_code=reason,
+                        )
+                    )
+                    continue
+                if not authorized:
+                    # Unproven is treated as out of scope for evidence purposes:
+                    # the source is reported, never reused.
+                    results.append(
+                        NotionSourceVerification(
+                            source_id=source_id,
+                            workspace_id=binding.workspace_id,
+                            status=SOURCE_OUT_OF_SCOPE,
+                            checked_at=checked_at,
+                            reason_code=scope_detail,
                         )
                     )
                     continue

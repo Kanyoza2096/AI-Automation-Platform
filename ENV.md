@@ -97,6 +97,6 @@ activation checklist and threat model.
 | `KDO_NOTION_MAX_RESULTS` | `5` | 1–20 |
 | `KDO_NOTION_INCLUDE_CONTENT` | `true` | Read page bodies for excerpts; `false` returns titles only. |
 | `KDO_NOTION_SEARCH_OBJECT_TYPES` | `page` | `page`, `data_source`, or both. |
-| `KDO_NOTION_MAX_VERIFICATION_REQUESTS` | `24` | Per-retrieval cap (2–200) on ancestor-walk and excerpt calls. Exhaustion excludes candidates; it is never an exception. |
+| `KDO_NOTION_MAX_VERIFICATION_REQUESTS` | `24` | Cap (2–200) on ancestor-walk and excerpt calls per retrieval **and** per `verify_sources` batch. Exhaustion excludes candidates / reports `unknown`; it is never an exception. |
 
 Required Notion capability: **Read content** only.
