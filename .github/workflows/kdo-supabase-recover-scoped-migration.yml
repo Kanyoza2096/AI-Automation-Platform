@@ -1,0 +1,152 @@
+name: Recover destination after failed KDO scoped migration
+on:
+  workflow_dispatch:
+    inputs:
+      backup_run_id:
+        description: "Backup run ID"
+        required: true
+        default: "51950722958"
+        type: string
+      confirm_recovery:
+        description: "Type RECOVER-KDO-DESTINATION"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: kdo-supabase-migration
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    if: ${{ inputs.confirm_recovery == 'RECOVER-KDO-DESTINATION' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DESTINATION_URL: ${{ secrets.KDO_DESTINATION_DATABASE_URL }}
+    steps:
+      - name: Download the pre-migration destination backup
+        uses: actions/download-artifact@v4
+        with:
+          name: kdo-scoped-destination-backup-${{ inputs.backup_run_id }}
+          run-id: ${{ inputs.backup_run_id }}
+          github-token: ${{ github.token }}
+          path: recovery-artifact
+
+      - name: Install PostgreSQL client and validate backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$DESTINATION_URL"
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          test -s recovery-artifact/destination-before-scoped-migration.dump
+          pg_restore --list recovery-artifact/destination-before-scoped-migration.dump > recovery-artifact/backup.toc
+          grep -q 'TABLE DATA public knowledge_entries' recovery-artifact/backup.toc
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "select 'destination_connected'"
+
+      - name: Build an allowlisted restore list from the destination backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > recovery-artifact/restore-tables.txt <<'EOF'
+          knowledge_evidence_review_events
+          knowledge_evidence_promotion_events
+          knowledge_evidence_review_cases
+          knowledge_evidence_review_sweep_state
+          knowledge_chunks
+          knowledge_entries
+          business_activation_facts
+          business_activation_extractions
+          business_operating_identities
+          integration_event_mappings
+          integration_capability_discoveries
+          integration_policies
+          connector_certification_registry
+          connector_health_observations
+          integration_evidence
+          integration_recovery_cases
+          integration_connections
+          director_workspace_admission_policy_audit
+          director_workspace_admission_policies
+          director_engine_capacity_policies
+          director_skill_versions
+          agent_capability_permissions
+          agent_identities
+          brand_config
+          brand_schedules
+          trend_brand_rules
+          scheduler_state
+          workspace_config
+          workspace_members
+          ai_profiles
+          EOF
+          {
+            head -n 1 recovery-artifact/backup.toc
+            awk '
+              NR==FNR { allowed[$1]=1; next }
+              /^;/ { print; next }
+              $4=="TABLE" && $5=="DATA" && $6=="public" && allowed[$7] { print }
+            ' recovery-artifact/restore-tables.txt recovery-artifact/backup.toc
+          } > recovery-artifact/restore.toc
+          grep -q 'TABLE DATA public knowledge_entries' recovery-artifact/restore.toc
+          echo "Allowlisted backup table-data entries:"
+          grep 'TABLE DATA public' recovery-artifact/restore.toc
+
+      - name: Restore the destination data deleted by the failed run
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_restore --dbname="$DESTINATION_URL" --use-list=recovery-artifact/restore.toc \
+            --data-only --no-owner --no-acl --exit-on-error --single-transaction \
+            recovery-artifact/destination-before-scoped-migration.dump
+
+      - name: Restore original workspace and brand statuses
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_restore --data-only --table=public.workspaces \
+            --file=recovery-artifact/workspaces.sql \
+            recovery-artifact/destination-before-scoped-migration.dump
+          pg_restore --data-only --table=public.brands \
+            --file=recovery-artifact/brands.sql \
+            recovery-artifact/destination-before-scoped-migration.dump
+          sed -i 's/COPY public\\.workspaces (/COPY backup_workspaces (/g' recovery-artifact/workspaces.sql
+          sed -i 's/COPY public\\.brands (/COPY backup_brands (/g' recovery-artifact/brands.sql
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          BEGIN;
+          CREATE TEMP TABLE backup_workspaces (LIKE public.workspaces INCLUDING DEFAULTS);
+          CREATE TEMP TABLE backup_brands (LIKE public.brands INCLUDING DEFAULTS);
+          COMMIT;
+          SQL
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -f recovery-artifact/workspaces.sql
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -f recovery-artifact/brands.sql
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          UPDATE public.workspaces w
+             SET status=b.status, updated_at=b.updated_at
+            FROM backup_workspaces b WHERE b.id=w.id;
+          UPDATE public.brands x
+             SET status=b.status, updated_at=b.updated_at
+            FROM backup_brands b WHERE b.id=x.id;
+          SQL
+
+      - name: Verify recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          for table in knowledge_entries knowledge_chunks knowledge_evidence_review_cases \
+            knowledge_evidence_review_events knowledge_evidence_promotion_events \
+            business_activation_extractions business_activation_facts workspace_members \
+            ai_profiles director_workspace_admission_policies director_engine_capacity_policies \
+            integration_connections; do
+            count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.$table")
+            echo "$table restored_rows=$count"
+          done
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -c \
+            "SELECT id,name,status FROM public.workspaces ORDER BY id"
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -c \
+            "SELECT id,name,status FROM public.brands ORDER BY id"
+          echo "Recovery steps completed; compare the reported counts with the pre-migration audit before resuming migration."
