@@ -101,6 +101,7 @@ MAX_SOURCE_AGE_ENV = "KDO_NOTION_MAX_SOURCE_AGE_SECONDS"
 MAX_RESULTS_ENV = "KDO_NOTION_MAX_RESULTS"
 INCLUDE_CONTENT_ENV = "KDO_NOTION_INCLUDE_CONTENT"
 SEARCH_OBJECT_TYPES_ENV = "KDO_NOTION_SEARCH_OBJECT_TYPES"
+MAX_VERIFICATION_REQUESTS_ENV = "KDO_NOTION_MAX_VERIFICATION_REQUESTS"
 
 DEFAULT_BASE_URL = "https://api.notion.com"
 # Current documented API version ("Versioning": the header is required).
@@ -121,6 +122,9 @@ _READ_OPERATIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TOKEN_PREFIX = re.compile(r"\b(?:ntn|secret)_[A-Za-z0-9]{8,}\b")
 _NOTION_ID = re.compile(r"^[0-9a-f]{32}$")
+# Per-retrieval request budget: the most Notion calls (search, ancestor walks,
+# excerpt reads) one retrieval may spend before it stops and reports.
+DEFAULT_MAX_VERIFICATION_REQUESTS = 24
 _MAX_DETAIL_CHARS = 200
 _MAX_TITLE_PROPERTY_CHARS = 400
 
@@ -288,6 +292,7 @@ class NotionKnowledgeSettings:
     max_excerpt_chars: int = MAX_EXCERPT_CHARS
     include_content: bool = True
     search_object_types: tuple[str, ...] = (SOURCE_KIND_PAGE,)
+    max_verification_requests: int = DEFAULT_MAX_VERIFICATION_REQUESTS
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
@@ -314,6 +319,8 @@ class NotionKnowledgeSettings:
         if not 1024 <= int(self.max_response_bytes) <= 50_000_000:
             raise NotionKnowledgeError("notion_configuration_invalid")
         if float(self.max_source_age_seconds) < 0:
+            raise NotionKnowledgeError("notion_configuration_invalid")
+        if not 2 <= int(self.max_verification_requests) <= 200:
             raise NotionKnowledgeError("notion_configuration_invalid")
         if not isinstance(self.include_content, bool):
             raise NotionKnowledgeError("notion_configuration_invalid")
@@ -353,6 +360,10 @@ class NotionKnowledgeSettings:
             ),
             include_content=_flag(source, INCLUDE_CONTENT_ENV, default=True),
             search_object_types=object_types or (SOURCE_KIND_PAGE,),
+            max_verification_requests=_bounded_int(
+                source, MAX_VERIFICATION_REQUESTS_ENV,
+                DEFAULT_MAX_VERIFICATION_REQUESTS, minimum=2, maximum=200,
+            ),
         )
 
     def redacted(self) -> dict[str, Any]:
@@ -368,6 +379,7 @@ class NotionKnowledgeSettings:
             "max_results": self.max_results,
             "include_content": self.include_content,
             "search_object_types": list(self.search_object_types),
+            "max_verification_requests": self.max_verification_requests,
             "read_only": True,
             "publish_permitted": False,
         }
@@ -534,6 +546,18 @@ _STATUS_REASONS = {
 }
 
 _AUTH_REASONS = frozenset({"notion_authentication_failed"})
+
+# Reasons that mean "this one page is not readable now" while the credential's
+# scope is still proven. They exclude that candidate and never emit evidence
+# from content that was not read. Everything else - 401, 403, 429, 5xx,
+# timeouts, transport and integrity failures - fails the whole retrieval,
+# because once the credential or the provider stops answering, the scope of
+# every remaining candidate is unproven again.
+_CONTENT_UNAVAILABLE_REASONS = {
+    "notion_not_found": "source_inaccessible",
+    "notion_request_invalid": "source_content_unavailable",
+    "notion_conflict": "source_content_unavailable",
+}
 
 
 class NotionReadOnlyClient:
@@ -930,7 +954,10 @@ class NotionKnowledgeProvider:
         """Read bounded, authorized Notion evidence for one workspace.
 
         Expected provider failures are returned as result statuses rather than
-        raised, so a caller can always compose native-first context.
+        raised, so a caller can always compose native-first context. An
+        authorization, rate-limit, outage, timeout or response-integrity
+        failure withholds every snippet: once the credential or the provider
+        stops answering, no candidate's scope is still proven.
         """
         workspace = str(workspace_id or "").strip()
         prepared = self._prepare(workspace)
@@ -972,7 +999,7 @@ class NotionKnowledgeProvider:
         snippets: list[ExternalKnowledgeSnippet] = []
         exclusions: list[SourceExclusion] = []
         candidate_count = 0
-        budget = _RequestBudget(12 + bounded_limit * 2)
+        budget = _RequestBudget(self.settings.max_verification_requests)
         retrieved_at = utc_now_iso()
 
         try:
@@ -1011,6 +1038,12 @@ class NotionKnowledgeProvider:
                             snippets.append(snippet)
                         elif exclusion is not None:
                             exclusions.append(exclusion)
+        except _BudgetExhausted:
+            # Defence in depth: no budget spend site may escape retrieve().
+            return self._budget_result(
+                binding, retrieved_at=retrieved_at, snippets=snippets,
+                exclusions=exclusions, query=query,
+            )
         except NotionKnowledgeError as exc:
             return self._failed_result(
                 binding, exc, retrieved_at=retrieved_at,
@@ -1050,6 +1083,43 @@ class NotionKnowledgeProvider:
             workspace_id=binding.workspace_id,
             status=status,
             reason_code=reason,
+            snippets=tuple(snippets),
+            exclusions=tuple(exclusions),
+            retrieved_at=retrieved_at,
+            api_version=self.settings.api_version,
+            binding_label=binding.label,
+        )
+
+    def _budget_result(
+        self,
+        binding: WorkspaceNotionBinding,
+        *,
+        retrieved_at: str,
+        snippets: Sequence[ExternalKnowledgeSnippet],
+        exclusions: Sequence[SourceExclusion],
+        query: str,
+    ) -> ExternalKnowledgeResult:
+        """Partial evidence on budget exhaustion: only authorized snippets."""
+        status = STATUS_PARTIAL if snippets else STATUS_UNAVAILABLE
+        self._record(
+            ExternalRetrievalAuditEntry(
+                event="notion.retrieval",
+                workspace_id=binding.workspace_id,
+                provider=PROVIDER_NAME,
+                outcome=status,
+                reason_code="notion_request_budget_exhausted",
+                snippet_count=len(snippets),
+                excluded_count=len(exclusions),
+                query_fingerprint=query_fingerprint(query),
+                source_ids=tuple(snippet.source_id for snippet in snippets),
+                binding_label=binding.label,
+            )
+        )
+        return ExternalKnowledgeResult(
+            provider=PROVIDER_NAME,
+            workspace_id=binding.workspace_id,
+            status=status,
+            reason_code="notion_request_budget_exhausted",
             snippets=tuple(snippets),
             exclusions=tuple(exclusions),
             retrieved_at=retrieved_at,
@@ -1123,8 +1193,12 @@ class NotionKnowledgeProvider:
                 reason="ancestry_verification_budget_exhausted", source_id=source_id
             )
         except NotionKnowledgeError as exc:
-            # A 404 while walking parents means the candidate is not reachable
-            # under this token; treat it as out of scope, never as evidence.
+            # A 404/403 while walking parents means this ancestor is not
+            # reachable under the token, so the candidate's ownership cannot be
+            # proven: exclude it, never treat it as evidence. This is
+            # deliberately not the same as a 403 on content of a page that was
+            # already proven to be in scope (see _build_snippet), which fails
+            # the whole retrieval.
             if exc.reason in {"notion_not_found", "notion_restricted"}:
                 return None, SourceExclusion(
                     reason="outside_workspace_scope", source_id=source_id
@@ -1138,7 +1212,26 @@ class NotionKnowledgeProvider:
         excerpt = ""
         truncated = False
         if self.settings.include_content and object_type == SOURCE_KIND_PAGE:
-            excerpt, truncated = await self._excerpt(client, source_id, budget)
+            try:
+                excerpt, truncated = await self._excerpt(client, source_id, budget)
+            except _BudgetExhausted:
+                return None, SourceExclusion(
+                    reason="excerpt_budget_exhausted", source_id=source_id
+                )
+            except NotionKnowledgeError as exc:
+                exclusion_reason = _CONTENT_UNAVAILABLE_REASONS.get(exc.reason)
+                if exclusion_reason is None:
+                    # 401 (revoked), 403 (capability removed), 429, 5xx,
+                    # timeouts, transport and integrity failures: this page was
+                    # proven to be in scope, so a refusal here means scope is no
+                    # longer proven for anything. Fail the retrieval.
+                    raise
+                # Deleted, unshared or unreadable content: exclude the candidate
+                # instead of emitting a title-only snippet, so no evidence is
+                # ever produced from content that was not read.
+                return None, SourceExclusion(
+                    reason=exclusion_reason, source_id=source_id
+                )
 
         return (
             ExternalKnowledgeSnippet(
@@ -1161,12 +1254,16 @@ class NotionKnowledgeProvider:
     async def _excerpt(
         self, client: NotionReadOnlyClient, page_id: str, budget: _RequestBudget
     ) -> tuple[str, bool]:
+        """Read a bounded excerpt without swallowing any provider failure.
+
+        Raises ``NotionKnowledgeError`` for authorization, rate-limit, outage,
+        transport and integrity failures and ``_BudgetExhausted`` when the
+        retrieval budget is spent. The caller decides whether that is a
+        candidate exclusion or a failed retrieval; this method never converts a
+        failure into empty content.
+        """
         budget.spend()
-        try:
-            payload = await client.get_block_children(page_id, page_size=100)
-        except NotionKnowledgeError:
-            # Title-only evidence is still attributable; content is optional.
-            return "", False
+        payload = await client.get_block_children(page_id, page_size=100)
         blocks = payload.get("results") if isinstance(payload, dict) else None
         text = flatten_block_text(blocks)
         truncated = bool(isinstance(payload, dict) and payload.get("has_more"))
@@ -1248,6 +1345,9 @@ class NotionKnowledgeProvider:
         binding, credential = prepared
         results: list[NotionSourceVerification] = []
         revoked = False
+        # A caller-supplied list is not trusted to be small: checking more than
+        # the per-retrieval budget would issue unbounded sequential requests.
+        budget = _RequestBudget(self.settings.max_verification_requests)
         async with NotionReadOnlyClient(
             self.settings, credential, transport=self._transport
         ) as client:
@@ -1285,6 +1385,19 @@ class NotionKnowledgeProvider:
                             status=SOURCE_OUT_OF_SCOPE,
                             checked_at=checked_at,
                             reason_code="outside_workspace_scope",
+                        )
+                    )
+                    continue
+                try:
+                    budget.spend()
+                except _BudgetExhausted:
+                    results.append(
+                        NotionSourceVerification(
+                            source_id=source_id,
+                            workspace_id=binding.workspace_id,
+                            status=SOURCE_UNKNOWN,
+                            checked_at=checked_at,
+                            reason_code="verification_budget_exhausted",
                         )
                     )
                     continue

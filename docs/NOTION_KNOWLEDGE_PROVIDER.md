@@ -68,11 +68,11 @@ services/knowledge_providers/
 ├── __init__.py     # package doc: native KB remains the authority
 ├── contracts.py    # provider-agnostic evidence, audit, native-first composition
 └── notion.py       # read-only Notion settings/client/provider/readiness/verify
-tests/test_notion_knowledge_provider.py            # 67 focused tests, no network
+tests/test_notion_knowledge_provider.py            # 81 focused tests, no network
 core/redaction.py                                  # + Notion token prefixes
 docs/NOTION_KNOWLEDGE_PROVIDER.md                  # this file
 ENV.md                                             # configuration reference
-.github/workflows/notion-knowledge-tests.yml       # focused CI job
+.github/workflows/notion-knowledge-tests.yml       # CI: provider + native KB regression
 ```
 
 Key behaviours:
@@ -83,7 +83,10 @@ Key behaviours:
 - `NotionKnowledgeProvider.retrieve(workspace_id=..., query=...)` resolves the
   workspace binding first, then the credential, then performs one bounded
   `POST /v1/search`, verifies each candidate's ancestry against the binding, and
-  reads at most `max_results` page bodies for excerpts.
+  reads at most `max_results` page bodies for excerpts. No failure is converted
+  into empty content (see §4.3): a candidate whose content cannot be read is
+  excluded with a reason code, and a credential, rate-limit, outage, timeout or
+  integrity failure withholds every snippet.
 - `compose_native_first_context(native_results=..., provider=...)` always returns
   the untouched native results first; external snippets can only be appended; any
   provider exception (including a timeout or a programming error) yields
@@ -139,16 +142,43 @@ Nothing below is enabled by this change; this is the honest checklist.
 4. **An operator-approved activation step.** Enabling the flag is a deployment
    change (§6), not a code path a model can reach.
 
-### 4.3 Notion authorization failure semantics
+### 4.3 Failure semantics — decided per phase, never silently degraded
 
-| Situation | Notion response | Provider result |
-| --- | --- | --- |
-| token revoked, expired, or workspace policy removed API access | `401 unauthorized` | `unauthorized`; the remaining candidates are withheld |
-| capability or resource restriction | `403 restricted_resource` | `unavailable` |
-| page deleted **or** never shared with the connection | `404 object_not_found` | excluded from evidence; `verify_sources` reports `inaccessible` |
-| too many requests | `429 rate_limited` + `Retry-After` | `unavailable` (no retry in this phase) |
-| Notion outage / overload | `5xx`, `529` | `unavailable` |
-| redirect | `3xx` | refused, never followed (the bearer token must not travel) |
+The provider never converts a failure into empty content. What a failure means
+depends on *which* call failed, because the two calls answer different
+questions.
+
+| Situation | Notion response | During search, ancestor walk or readiness | During content (`blocks/.../children`) |
+| --- | --- | --- | --- |
+| token revoked / expired / workspace policy | `401 unauthorized` | whole retrieval `unauthorized`, **all snippets withheld** | whole retrieval `unauthorized`, **all snippets withheld** (including already-read ones) |
+| capability or per-resource restriction | `403 restricted_resource` | candidate **excluded** (`outside_workspace_scope`): that ancestor's ownership is unproven | whole retrieval `unavailable` (`notion_restricted`), **all snippets withheld** — a page already proven to be in scope being refused is a capability regression, not a scope question |
+| page deleted, or never shared | `404 object_not_found` | candidate excluded | candidate **excluded** (`source_inaccessible`), no title-only fallback |
+| malformed / conflicting read | `400`, `409` | candidate excluded | candidate **excluded** (`source_content_unavailable`) |
+| too many requests | `429 rate_limited` | `unavailable` (no retry in this phase) | whole retrieval `unavailable` |
+| outage / overload | `5xx`, `529` | `unavailable` | whole retrieval `unavailable` |
+| timeout / transport error | — | `unavailable` | whole retrieval `unavailable` |
+| response integrity (invalid JSON, oversized) | `2xx` with bad body | `unavailable` | whole retrieval `unavailable` |
+| redirect | `3xx` | refused, never followed | refused, never followed |
+
+Two consequences worth stating plainly:
+
+- A retrieval that has already read authorized snippets **discards them** when a
+  later call fails with 401/403/429/5xx. After a credential or provider failure,
+  the scope of the earlier candidates is no longer being proven either.
+- A `404`/`400` on one page never fabricates evidence for it. The candidate is
+  excluded with a reason code, so a title alone can never masquerade as a
+  verified excerpt. Titles are only returned without body text when
+  `KDO_NOTION_INCLUDE_CONTENT=false`, which is an explicit operator choice.
+
+### 4.4 Request budget
+
+One retrieval may spend at most `KDO_NOTION_MAX_VERIFICATION_REQUESTS` (default
+24, bounds 2–200) Notion calls on ancestor walks and excerpt reads. Spending it
+is **not** an exception and **not** a failure: the remaining candidates are
+excluded (`excerpt_budget_exhausted` / `ancestry_verification_budget_exhausted`)
+or the retrieval returns the already-authorized snippets with
+`notion_request_budget_exhausted`. `retrieve()` has no path that raises
+`_BudgetExhausted` to its caller.
 
 ## 5. Threat model and the control that answers it
 
@@ -161,6 +191,8 @@ Nothing below is enabled by this change; this is the honest checklist.
 | Credential exfiltration via a rewritten base URL | only `https` + `api.notion.com` (or a loopback test host) is accepted | `test_insecure_or_foreign_base_url_is_rejected` |
 | External evidence treated as verified knowledge or as instructions | `external_unverified_evidence` label, `grants_authority=False`, evidence-only prompt block, native-first composer | `test_rendered_evidence_block_is_labelled_as_evidence_not_instruction` |
 | External failure degrading native retrieval | native results are supplied by the caller and returned unchanged; every failure path is native-only | `test_native_results_are_preserved_when_provider_fails` |
+| A content-fetch failure degrading into title-only "evidence" | `_excerpt` never catches a provider failure; 401/403/429/5xx/timeouts/integrity fail the whole retrieval, 404/400/409 exclude the candidate — no error path emits a snippet | `test_content_fetch_failure_withholds_every_snippet`, `test_token_revoked_between_search_and_block_fetch_stops_retrieval`, `test_inaccessible_page_content_is_excluded_not_title_only` |
+| Budget exhaustion escaping as an exception | both spend sites convert to an exclusion and `retrieve()` has a defence-in-depth clause for any future site | `test_excerpt_budget_exhaustion_becomes_an_exclusion`, `test_budget_exhaustion_never_escapes_retrieve` |
 | Stale or deleted citations persisting | `verify_sources` reports `changed`/`trashed`/`inaccessible`/`revoked`/`stale` | `test_verification_reports_inaccessible_when_page_is_gone`, `test_changed_source_is_detected_by_edit_time` |
 | Prompt-injection text from a Notion page | bounded, control-character-stripped, labelled as untrusted data — contained, **not** neutralized | `test_sanitize_external_text_strips_control_characters` |
 
@@ -191,6 +223,7 @@ KDO_NOTION_MAX_SOURCE_AGE_SECONDS=2592000
 KDO_NOTION_MAX_RESULTS=5
 KDO_NOTION_INCLUDE_CONTENT=true
 KDO_NOTION_SEARCH_OBJECT_TYPES=page
+KDO_NOTION_MAX_VERIFICATION_REQUESTS=24
 ```
 
 A malformed `KDO_NOTION_WORKSPACE_BINDINGS` payload yields **no** bindings at all
@@ -221,7 +254,14 @@ native KB data is involved; the provider is constructed only when the flag is on
   `unauthorized`, `unavailable`, `ok`.
 - `retrieve(...)` returns a status + stable reason code, never an exception, plus
   `exclusions` explaining each refused candidate
-  (`outside_workspace_scope`, `source_trashed`, `ancestry_verification_budget_exhausted`, ...).
+  (`outside_workspace_scope`, `source_trashed`, `source_inaccessible`,
+  `source_content_unavailable`, `excerpt_budget_exhausted`,
+  `ancestry_verification_budget_exhausted`, ...).
+- Whole-retrieval failures use the client's reason codes directly
+  (`notion_authentication_failed`, `notion_restricted`, `notion_rate_limited`,
+  `notion_provider_unavailable`, `notion_timeout`, `notion_transport_error`) so
+  an operator can alert on revocation and outage separately. Never-retried
+  statuses are reported, not hidden.
 - Audit entries (`ExternalRetrievalAuditEntry`) are append-only records of
   workspace, outcome, reason, snippet ids and a **query fingerprint** — never the
   raw query text and never a credential. A sink failure cannot break retrieval.
@@ -232,14 +272,41 @@ native KB data is involved; the provider is constructed only when the flag is on
 
 ```
 python -m pytest -q tests/test_notion_knowledge_provider.py
-# 67 passed
+# 81 passed
 
-python -m pytest -q tests/test_notion_knowledge_provider.py tests/test_telemetry_sanitize.py
-# 83 passed
+python -m pytest -q tests/test_notion_knowledge_provider.py tests/test_telemetry_sanitize.py \
+  tests/test_knowledge_base_retrieval.py tests/test_knowledge_repository_workspace_scope.py \
+  tests/test_knowledge_repository_fail_closed.py tests/test_lightweight_knowledge_checks.py \
+  tests/test_director_brand_knowledge_base_adapter.py tests/test_director_brand_knowledge_retrieval_boundary.py
+# 131 passed
 ```
 
 No test performs network I/O (`httpx.MockTransport`) and no real credential is
 used.
+
+The CI job `.github/workflows/notion-knowledge-tests.yml` runs **exactly the
+combined command above** (131 tests) with a focused dependency set
+(`pytest`, `pytest-asyncio`, `httpx`, `pydantic`, `pyyaml`, `fastapi`,
+`cryptography`). That dependency set was verified by running the same command in
+a clean virtualenv containing only those packages. CI does not run the whole
+repository suite; other suites have their own workflows.
+
+### API version verification
+
+`2026-12-01` was re-checked against the official documentation on 2026-12-26:
+
+- `https://developers.notion.com/reference/versioning.md` — every request example
+  sends `Notion-Version: 2026-12-01`, and the upgrade-guide list tops out at
+  `2026-12-01` (then `2026-03-11`, `2025-09-03`).
+- `https://developers.notion.com/page/changelog.md` — newest entries are December
+  2026; no newer API version is announced.
+- `https://developers.notion.com/llms-full.txt` — `Notion-Version: 2026-12-01`
+  appears in the search, retrieve-page and block-children examples this provider
+  uses.
+
+The value is pinned in `DEFAULT_API_VERSION` and asserted by
+`test_api_version_default_matches_pinned_documented_version`, so a change is a
+deliberate, reviewed edit rather than a drift.
 
 ## 9. Residual risks and open items
 
@@ -254,9 +321,10 @@ used.
    deployment history, and not editable per tenant without a redeploy. A durable,
    operator-approved binding record is required before scale.
 4. **Ancestry cost.** Verifying a page's root costs one `GET /v1/pages/{id}` per
-   ancestor level, bounded by a per-retrieval request budget
-   (`ancestry_verification_budget_exhausted` is a refusal, not a silent pass).
-   Deep hierarchies will surface as exclusions; a cached ancestry map would help.
+   ancestor level, bounded by `KDO_NOTION_MAX_VERIFICATION_REQUESTS`
+   (`ancestry_verification_budget_exhausted` / `excerpt_budget_exhausted` are
+   refusals, not silent passes). Deep hierarchies surface as exclusions; a cached
+   ancestry map would help.
 5. **Notion 404 is ambiguous.** A deleted page and a page that was never shared
    are reported identically, so `verify_sources` says `inaccessible` instead of
    guessing. Deletion is therefore detected, not distinguished.
@@ -272,3 +340,9 @@ used.
    sources as stale during verification; nothing yet acts on that automatically.
 9. **No engagement/outcome feedback loop** from external evidence into
    calibration. Out of scope for phase 1.
+10. **A 403 mid-content-read fails the whole retrieval.** That is deliberate (a
+    page already proven to be in scope being refused is a capability
+    regression), but it means one over-permissioned page cannot take down a
+    query — a *revoked capability* can. The cost of a false positive here is a
+    native-only answer with a loud reason code; the cost of the alternative is
+    emitting unverified evidence.

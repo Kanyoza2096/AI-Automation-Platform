@@ -876,6 +876,219 @@ async def test_empty_result_set_is_a_normal_ok_outcome():
 
 
 # --------------------------------------------------------------------------
+# 7b. Content-retrieval failures must fail closed, never degrade to title-only
+# --------------------------------------------------------------------------
+P1 = "3" * 32
+P2 = "4" * 32
+P3 = "5" * 32
+
+
+def _in_scope_search(count: int = 1) -> dict:
+    return search_payload(
+        [
+            page_payload(f"{index:032x}", parent=parent_page(ROOT_A), title=f"Doc {index}")
+            for index in range(1, count + 1)
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_status", "expected_reason"),
+    [
+        (401, STATUS_UNAUTHORIZED, "notion_authentication_failed"),
+        (403, STATUS_UNAVAILABLE, "notion_restricted"),
+        (429, STATUS_UNAVAILABLE, "notion_rate_limited"),
+        (500, STATUS_UNAVAILABLE, "notion_provider_unavailable"),
+        (503, STATUS_UNAVAILABLE, "notion_provider_unavailable"),
+    ],
+)
+async def test_content_fetch_failure_withholds_every_snippet(
+    status_code: int, expected_status: str, expected_reason: str
+):
+    """401/403/429/5xx on block fetch must not become title-only evidence."""
+    page_id = f"{1:032x}"
+    fake = FakeNotion(
+        search=_in_scope_search(1),
+        overrides={
+            ("GET", f"/v1/blocks/{page_id}/children"): httpx.Response(
+                status_code, json={"object": "error", "status": status_code}
+            )
+        },
+    )
+    audit = ListAuditSink()
+    provider = _provider(fake, audit=audit)
+
+    result = await provider.retrieve(workspace_id=WORKSPACE_A, query="alpha")
+
+    assert result.status == expected_status
+    assert result.reason_code == expected_reason
+    assert result.snippets == ()
+    assert audit.entries[-1].outcome == expected_status
+    assert audit.entries[-1].snippet_count == 0
+
+
+async def test_token_revoked_between_search_and_block_fetch_stops_retrieval():
+    """The search succeeded, then the token was revoked: withhold everything."""
+    first, second = f"{1:032x}", f"{2:032x}"
+    fake = FakeNotion(
+        search=_in_scope_search(2),
+        overrides={
+            ("GET", f"/v1/blocks/{first}/children"): httpx.Response(
+                200, json=blocks_payload("first body")
+            ),
+            ("GET", f"/v1/blocks/{second}/children"): httpx.Response(
+                401, json={"object": "error", "status": 401, "code": "unauthorized"}
+            ),
+        },
+    )
+    provider = _provider(fake)
+
+    result = await provider.retrieve(workspace_id=WORKSPACE_A, query="alpha")
+
+    # The already-read body is withheld too: after a 401 nothing else is proven.
+    assert result.status == STATUS_UNAUTHORIZED
+    assert result.snippets == ()
+    # Retrieval stopped; the second page was the last call made.
+    assert fake.paths()[-1] == f"GET /v1/blocks/{second}/children"
+
+
+async def test_inaccessible_page_content_is_excluded_not_title_only():
+    page_id = f"{1:032x}"
+    fake = FakeNotion(
+        search=_in_scope_search(1),
+        overrides={
+            ("GET", f"/v1/blocks/{page_id}/children"): httpx.Response(
+                404, json={"object": "error", "status": 404, "code": "object_not_found"}
+            )
+        },
+    )
+    provider = _provider(fake)
+
+    result = await provider.retrieve(workspace_id=WORKSPACE_A, query="alpha")
+
+    assert result.snippets == ()
+    assert any(item.reason == "source_inaccessible" for item in result.exclusions)
+    assert result.status == STATUS_UNAVAILABLE
+
+
+async def test_transport_error_on_content_fetch_fails_closed():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/children"):
+            raise httpx.ReadTimeout("timed out", request=request)
+        return FakeNotion(search=_in_scope_search(1)).handler(request)
+
+    provider = NotionKnowledgeProvider(
+        settings=_settings(),
+        bindings=DictBindingStore({WORKSPACE_A: binding_a()}),
+        credential_resolver=SpyResolver(NotionCredential(token=TOKEN)),
+        transport=httpx.MockTransport(handler),
+    )
+
+    result = await provider.retrieve(workspace_id=WORKSPACE_A, query="alpha")
+
+    assert result.status == STATUS_UNAVAILABLE
+    assert result.reason_code == "notion_timeout"
+    assert result.snippets == ()
+
+
+# --------------------------------------------------------------------------
+# 7c. Request budget exhaustion is an exclusion, never an escaping exception
+# --------------------------------------------------------------------------
+async def test_excerpt_budget_exhaustion_becomes_an_exclusion():
+    fake = FakeNotion(
+        search=_in_scope_search(3),
+        blocks={
+            f"{index:032x}": blocks_payload(f"body {index}") for index in range(1, 4)
+        },
+    )
+    provider = _provider(fake, settings=_settings(max_verification_requests=2))
+
+    result = await provider.retrieve(workspace_id=WORKSPACE_A, query="alpha")
+
+    assert result.status == STATUS_PARTIAL
+    assert len(result.snippets) == 2
+    assert any(item.reason == "excerpt_budget_exhausted" for item in result.exclusions)
+    # The third page's body was never requested: the budget stopped it.
+    assert f"GET /v1/blocks/{3:032x}/children" not in fake.paths()
+
+
+async def test_ancestry_budget_exhaustion_is_an_exclusion():
+    fake = FakeNotion(
+        search=search_payload([page_payload(CHILD_A, parent=parent_page(P1))]),
+        pages={
+            P1: page_payload(P1, parent=parent_page(P2)),
+            P2: page_payload(P2, parent=parent_page(P3)),
+            P3: page_payload(P3, parent=parent_workspace()),
+        },
+    )
+    provider = _provider(fake, settings=_settings(max_verification_requests=2))
+
+    result = await provider.retrieve(workspace_id=WORKSPACE_A, query="alpha")
+
+    assert result.snippets == ()
+    assert any(
+        item.reason == "ancestry_verification_budget_exhausted" for item in result.exclusions
+    )
+
+
+async def test_budget_exhaustion_never_escapes_retrieve(monkeypatch):
+    """Defence in depth: a future spend site cannot leak _BudgetExhausted."""
+    from services.knowledge_providers.notion import _BudgetExhausted
+
+    async def exploding(*args, **kwargs):
+        raise _BudgetExhausted("simulated")
+
+    fake = FakeNotion(search=_in_scope_search(1))
+    provider = _provider(fake)
+    monkeypatch.setattr(provider, "_build_snippet", exploding)
+
+    result = await provider.retrieve(workspace_id=WORKSPACE_A, query="alpha")
+
+    assert result.status == STATUS_UNAVAILABLE
+    assert result.reason_code == "notion_request_budget_exhausted"
+    assert result.snippets == ()
+
+
+async def test_source_verification_is_bounded_by_the_request_budget():
+    fake = FakeNotion(pages={ROOT_A: page_payload(ROOT_A, parent=parent_workspace())})
+    provider = _provider(fake, settings=_settings(max_verification_requests=2))
+
+    verifications = await provider.verify_sources(
+        workspace_id=WORKSPACE_A,
+        sources=[NotionSourceRef(source_id=ROOT_A) for _ in range(5)],
+    )
+
+    assert len(verifications) == 5
+    assert [item.reason_code for item in verifications[2:]] == [
+        "verification_budget_exhausted",
+        "verification_budget_exhausted",
+        "verification_budget_exhausted",
+    ]
+    assert len(fake.calls) == 2
+
+
+def test_verification_budget_setting_is_bounded():
+    assert NotionKnowledgeSettings(enabled=True).max_verification_requests == 24
+    for value in (1, 0, 201, 10_000):
+        with pytest.raises(NotionKnowledgeError):
+            NotionKnowledgeSettings(enabled=True, max_verification_requests=value)
+    parsed = NotionKnowledgeSettings.from_environment(
+        {"KDO_NOTION_MAX_VERIFICATION_REQUESTS": "7"}
+    )
+    assert parsed.max_verification_requests == 7
+    assert parsed.redacted()["max_verification_requests"] == 7
+
+
+def test_api_version_default_matches_pinned_documented_version():
+    """Pinned to the version documented at developers.notion.com (2026-12-01)."""
+    from services.knowledge_providers.notion import DEFAULT_API_VERSION
+
+    assert DEFAULT_API_VERSION == "2026-12-01"
+    assert NotionKnowledgeSettings(enabled=True).api_version == DEFAULT_API_VERSION
+    assert NotionKnowledgeSettings.from_environment({}).api_version == DEFAULT_API_VERSION
+
+
+# --------------------------------------------------------------------------
 # 8. Read-only enforcement and secret safety
 # --------------------------------------------------------------------------
 async def test_write_operation_is_refused_before_any_request_is_sent():
