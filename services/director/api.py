@@ -142,6 +142,9 @@ class StrategicObjectiveBody(BaseModel):
     description: str = Field(..., min_length=1, max_length=4000)
     success_criteria: list[str] = Field(..., min_length=1, max_length=20)
     constraints: list[str] = Field(default_factory=list, max_length=20)
+    # Optional, versioned metadata from the natural-language intent capture UI.
+    # The planning domain validates it independently; it never grants authority.
+    intent_context: Optional[dict] = Field(default=None)
 
 
 class StrategicPlanRevisionBody(BaseModel):
