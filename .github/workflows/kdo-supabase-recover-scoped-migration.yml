@@ -116,22 +116,17 @@ jobs:
             recovery-artifact/destination-before-scoped-migration.dump
           sed -i 's/COPY public\\.workspaces (/COPY backup_workspaces (/g' recovery-artifact/workspaces.sql
           sed -i 's/COPY public\\.brands (/COPY backup_brands (/g' recovery-artifact/brands.sql
-          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
-          BEGIN;
-          CREATE TEMP TABLE backup_workspaces (LIKE public.workspaces INCLUDING DEFAULTS);
-          CREATE TEMP TABLE backup_brands (LIKE public.brands INCLUDING DEFAULTS);
-          COMMIT;
-          SQL
-          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -f recovery-artifact/workspaces.sql
-          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -f recovery-artifact/brands.sql
-          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
-          UPDATE public.workspaces w
-             SET status=b.status, updated_at=b.updated_at
-            FROM backup_workspaces b WHERE b.id=w.id;
-          UPDATE public.brands x
-             SET status=b.status, updated_at=b.updated_at
-            FROM backup_brands b WHERE b.id=x.id;
-          SQL
+          {
+            echo "BEGIN;"
+            echo "CREATE TEMP TABLE backup_workspaces (LIKE public.workspaces INCLUDING DEFAULTS);"
+            echo "CREATE TEMP TABLE backup_brands (LIKE public.brands INCLUDING DEFAULTS);"
+            cat recovery-artifact/workspaces.sql
+            cat recovery-artifact/brands.sql
+            echo "UPDATE public.workspaces w SET status=b.status, updated_at=b.updated_at FROM backup_workspaces b WHERE b.id=w.id;"
+            echo "UPDATE public.brands x SET status=b.status, updated_at=b.updated_at FROM backup_brands b WHERE b.id=x.id;"
+            echo "COMMIT;"
+          } > recovery-artifact/restore-status.sql
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -f recovery-artifact/restore-status.sql
 
       - name: Verify recovery
         shell: bash
