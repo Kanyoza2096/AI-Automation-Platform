@@ -78,6 +78,25 @@ jobs:
             --file=migration-artifacts/source-approved-data.dump
           pg_restore --list migration-artifacts/source-approved-data.dump >/dev/null
 
+          # Match workspace members by normalized email fingerprint, not by source auth UUID.
+          # Auth users themselves are not copied; this maps membership to the existing destination identity.
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "SELECT m.user_id, md5(lower(u.email)) FROM public.workspace_members m JOIN auth.users u ON u.id::text=m.user_id ORDER BY m.user_id" \
+            > migration-artifacts/source-member-fingerprints.txt
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "SELECT id::text, md5(lower(email)) FROM auth.users" \
+            > migration-artifacts/destination-member-fingerprints.txt
+          : > migration-artifacts/member-id-map.txt
+          while IFS='|' read -r source_user_id fingerprint; do
+            [ -z "$source_user_id" ] && continue
+            destination_user_id=$(awk -F '|' -v fp="$fingerprint" '$2 == fp {print $1; exit}' migration-artifacts/destination-member-fingerprints.txt)
+            if [ -z "$destination_user_id" ]; then
+              echo "::error::A source workspace member has no matching destination auth identity; stopping before data changes."
+              exit 1
+            fi
+            printf '%s|%s\\n' "$source_user_id" "$destination_user_id" >> migration-artifacts/member-id-map.txt
+          done < migration-artifacts/source-member-fingerprints.txt
+
           # Only two approved tables are absent from the destination schema.
           missing=()
           for table in director_engine_capacity_policies knowledge_evidence_review_sweep_state; do
@@ -163,6 +182,16 @@ jobs:
           pg_restore --dbname="$DESTINATION_URL" --data-only --no-owner --no-acl \
             --exit-on-error --single-transaction \
             migration-artifacts/source-approved-data.dump
+
+          # Rebind imported workspace memberships to the matching destination auth user IDs.
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TEMP TABLE member_id_map(source_user_id text, destination_user_id text);
+          \\copy member_id_map FROM 'migration-artifacts/member-id-map.txt' WITH (FORMAT csv, DELIMITER '|')
+          UPDATE public.workspace_members wm
+             SET user_id = m.destination_user_id
+            FROM member_id_map m
+           WHERE wm.user_id = m.source_user_id;
+          SQL
 
       - name: Verify source rows and destination migration
         shell: bash
