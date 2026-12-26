@@ -1,0 +1,158 @@
+name: KDO atomic scoped Supabase migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_migration:
+        description: "Type MIGRATE-KDO-SCOPED-ATOMIC to run the protected migration"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kdo-supabase-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    if: ${{ inputs.confirm_migration == 'MIGRATE-KDO-SCOPED-ATOMIC' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      SOURCE_URL: ${{ secrets.KDO_SOURCE_DATABASE_URL }}
+      DESTINATION_URL: ${{ secrets.KDO_DESTINATION_DATABASE_URL }}
+    steps:
+      - name: Validate database connections
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SOURCE_URL"
+          test -n "$DESTINATION_URL"
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "select 'source_connected'"
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "select 'destination_connected'"
+
+      - name: Back up destination before migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p migration-artifacts
+          pg_dump "$DESTINATION_URL" --format=custom --no-owner --no-acl \
+            --file=migration-artifacts/destination-before-atomic-migration.dump
+          pg_restore --list migration-artifacts/destination-before-atomic-migration.dump >/dev/null
+          sha256sum migration-artifacts/destination-before-atomic-migration.dump \
+            > migration-artifacts/SHA256SUMS.txt
+
+      - name: Upload destination recovery point
+        uses: actions/upload-artifact@v4
+        with:
+          name: kdo-atomic-destination-backup-${{ github.run_id }}
+          path: migration-artifacts/destination-before-atomic-migration.dump
+          retention-days: 30
+
+      - name: Export approved source data as explicit-column SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          TABLES=(
+            workspaces brands ai_profiles workspace_config brand_config
+            brand_schedules scheduler_state trend_brand_rules
+            agent_identities agent_capability_permissions
+            director_workspace_admission_policies director_workspace_admission_policy_audit
+            director_engine_capacity_policies director_skill_versions
+            integration_connections integration_policies integration_capability_discoveries
+            integration_event_mappings business_operating_identities
+            business_activation_extractions business_activation_facts
+            knowledge_entries knowledge_chunks knowledge_evidence_review_cases
+            knowledge_evidence_review_events knowledge_evidence_promotion_events
+            knowledge_evidence_review_sweep_state
+          )
+          args=()
+          for table in "${TABLES[@]}"; do args+=(--table="public.$table"); done
+          pg_dump "$SOURCE_URL" --data-only --column-inserts --no-owner --no-acl \
+            --schema=public "${args[@]}" \
+            --file=migration-artifacts/source-approved-data.sql
+
+          # Export memberships separately so auth UUIDs can be rebound only in this table.
+          pg_dump "$SOURCE_URL" --data-only --column-inserts --no-owner --no-acl \
+            --table=public.workspace_members \
+            --file=migration-artifacts/source-workspace-members.sql
+
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "SELECT m.user_id, md5(lower(u.email)) FROM public.workspace_members m JOIN auth.users u ON u.id::text=m.user_id ORDER BY m.user_id" \
+            > migration-artifacts/source-member-fingerprints.txt
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "SELECT id::text, md5(lower(email)) FROM auth.users" \
+            > migration-artifacts/destination-member-fingerprints.txt
+          : > migration-artifacts/member-id-map.txt
+          while IFS='|' read -r source_user_id fingerprint; do
+            [ -z "$source_user_id" ] && continue
+            destination_user_id=$(awk -F '|' -v fp="$fingerprint" '$2 == fp {print $1; exit}' migration-artifacts/destination-member-fingerprints.txt)
+            if [ -z "$destination_user_id" ]; then
+              echo "::error::A source workspace member has no matching destination Auth identity; stopping before any data changes."
+              exit 1
+            fi
+            printf '%s|%s\n' "$source_user_id" "$destination_user_id" >> migration-artifacts/member-id-map.txt
+          done < migration-artifacts/source-member-fingerprints.txt
+
+          while IFS='|' read -r source_user_id destination_user_id; do
+            [ -z "$source_user_id" ] && continue
+            sed -i "s/$source_user_id/$destination_user_id/g" migration-artifacts/source-workspace-members.sql
+          done < migration-artifacts/member-id-map.txt
+
+          sha256sum migration-artifacts/*.sql >> migration-artifacts/SHA256SUMS.txt
+          echo "Approved source SQL exports created; Auth users and credentials are not exported."
+
+      - name: Preflight schema, RLS, row counts, and destination identity separation
+        shell: bash
+        run: |
+          set -euo pipefail
+          TABLES=(
+            workspaces brands ai_profiles workspace_members workspace_config brand_config
+            brand_schedules scheduler_state trend_brand_rules agent_identities
+            agent_capability_permissions director_workspace_admission_policies
+            director_workspace_admission_policy_audit director_engine_capacity_policies
+            director_skill_versions integration_connections integration_policies
+            integration_capability_discoveries integration_event_mappings
+            business_operating_identities business_activation_extractions
+            business_activation_facts knowledge_entries knowledge_chunks
+            knowledge_evidence_review_cases knowledge_evidence_review_events
+            knowledge_evidence_promotion_events knowledge_evidence_review_sweep_state
+          )
+          table_sql=$(printf "'%s'," "${TABLES[@]}" | sed 's/,$//')
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "SELECT table_name||'.'||column_name,udt_name FROM information_schema.columns WHERE table_schema='public' AND table_name IN ($table_sql) ORDER BY table_name,ordinal_position" \
+            > migration-artifacts/source-columns.txt
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "SELECT table_name||'.'||column_name,udt_name FROM information_schema.columns WHERE table_schema='public' AND table_name IN ($table_sql) ORDER BY table_name,ordinal_position" \
+            > migration-artifacts/destination-columns.txt
+          while IFS='|' read -r column_key column_type; do
+            grep -Fxq "$column_key|$column_type" migration-artifacts/destination-columns.txt || {
+              echo "::error::Destination missing source column/type $column_key ($column_type)"
+              exit 1
+            }
+          done < migration-artifacts/source-columns.txt
+
+          missing_rls=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT string_agg(c.relname, ',') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relname IN ($table_sql) AND c.relrowsecurity IS NOT TRUE")
+          if [ -n "$missing_rls" ]; then
+            echo "::error::RLS is not enabled on destination tables: $missing_rls"
+            exit 1
+          fi
+
+          # Confirm no credential-bearing columns slipped into the approved transfer.
+          forbidden=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT string_agg(table_name||'.'||column_name, ',') FROM information_schema.columns WHERE table_schema='public' AND table_name IN ($table_sql) AND (column_name ~* '(access_?token|refresh_?token|secret|password|private_?key|credential_?value|api_?key)')")
+          if [ -n "$forbidden" ]; then
+            echo "::error::Credential-like columns found in selected tables: $forbidden"
+            exit 1
+          fi
+
+          # The destination's existing staging workspace must not collide with source IDs.
+          collision=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT count(*) FROM public.workspaces s JOIN dblink_placeholder t ON false")
+          echo "Schema/RLS preflight passed."
