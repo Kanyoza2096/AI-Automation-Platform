@@ -165,6 +165,12 @@ jobs:
             echo "::error::Unsupported source knowledge evidence review statuses: $unsupported_review_statuses"
             exit 1
           fi
+          unsupported_review_event_types=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT string_agg(DISTINCT event_type, ',') FROM public.knowledge_evidence_review_events WHERE event_type NOT IN ('submitted','approved','rejected','reopened','superseded','quarantined')")
+          if [ -n "$unsupported_review_event_types" ]; then
+            echo "::error::Unsupported source knowledge evidence review event types: $unsupported_review_event_types"
+            exit 1
+          fi
           psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.workspaces ORDER BY id" | sort > migration-artifacts/source-workspace-ids.txt
           psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.workspaces ORDER BY id" | sort > migration-artifacts/destination-workspace-ids.txt
           psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.brands ORDER BY id" | sort > migration-artifacts/source-brand-ids.txt
@@ -200,6 +206,11 @@ jobs:
           ALTER TABLE public.knowledge_evidence_review_cases
             ADD CONSTRAINT knowledge_evidence_review_cases_review_status_check
             CHECK (review_status IN ('pending','approved','rejected','superseded','quarantined'));
+          ALTER TABLE public.knowledge_evidence_review_events
+            DROP CONSTRAINT IF EXISTS knowledge_evidence_review_events_event_type_check;
+          ALTER TABLE public.knowledge_evidence_review_events
+            ADD CONSTRAINT knowledge_evidence_review_events_event_type_check
+            CHECK (event_type IN ('submitted','approved','rejected','reopened','superseded','quarantined'));
           DELETE FROM public.knowledge_evidence_review_events;
           DELETE FROM public.knowledge_evidence_promotion_events;
           DELETE FROM public.knowledge_evidence_review_cases;
