@@ -1,0 +1,209 @@
+name: KDO scoped Supabase migration
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_migration:
+        description: "Type MIGRATE-KDO-SCOPED-DATA to replace scoped destination data"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kdo-supabase-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    if: ${{ inputs.confirm_migration == 'MIGRATE-KDO-SCOPED-DATA' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      SOURCE_URL: ${{ secrets.KDO_SOURCE_DATABASE_URL }}
+      DESTINATION_URL: ${{ secrets.KDO_DESTINATION_DATABASE_URL }}
+    steps:
+      - name: Validate database connections
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SOURCE_URL"
+          test -n "$DESTINATION_URL"
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "select 'source_connected'"
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "select 'destination_connected'"
+          echo "Both databases connected. Secret values are not displayed."
+
+      - name: Back up destination before any changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p migration-artifacts
+          pg_dump "$DESTINATION_URL" --format=custom --no-owner --no-acl \
+            --file=migration-artifacts/destination-before-scoped-migration.dump
+          pg_restore --list migration-artifacts/destination-before-scoped-migration.dump >/dev/null
+          sha256sum migration-artifacts/destination-before-scoped-migration.dump \
+            > migration-artifacts/SHA256SUMS.txt
+
+      - name: Export only approved KDO tables from main database
+        shell: bash
+        run: |
+          set -euo pipefail
+          TABLES=(
+            workspaces brands ai_profiles workspace_members workspace_config
+            brand_config brand_schedules scheduler_state trend_brand_rules
+            agent_identities agent_capability_permissions
+            director_workspace_admission_policies director_workspace_admission_policy_audit
+            director_engine_capacity_policies director_skill_versions
+            integration_connections integration_policies integration_capability_discoveries
+            integration_event_mappings business_operating_identities
+            business_activation_extractions business_activation_facts
+            knowledge_entries knowledge_chunks knowledge_evidence_review_cases
+            knowledge_evidence_review_events knowledge_evidence_promotion_events
+            knowledge_evidence_review_sweep_state
+          )
+          args=()
+          for table in "${TABLES[@]}"; do args+=(--table="public.$table"); done
+          pg_dump "$SOURCE_URL" --format=custom --data-only --column-inserts \
+            --no-owner --no-acl "${args[@]}" \
+            --file=migration-artifacts/source-approved-data.dump
+          pg_restore --list migration-artifacts/source-approved-data.dump >/dev/null
+
+          # Only two approved tables are absent from the destination schema.
+          missing=()
+          for table in director_engine_capacity_policies knowledge_evidence_review_sweep_state; do
+            exists=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc \
+              "select to_regclass('public.$table') is not null")
+            if [ "$exists" = "f" ]; then missing+=(--table="public.$table"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            pg_dump "$SOURCE_URL" --format=custom --schema-only --no-owner --no-acl \
+              "${missing[@]}" --file=migration-artifacts/missing-approved-tables.dump
+            pg_restore --list migration-artifacts/missing-approved-tables.dump >/dev/null
+          fi
+
+      - name: Add missing knowledge review columns and create missing approved tables
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f migration-artifacts/missing-approved-tables.dump ]; then
+            pg_restore --dbname="$DESTINATION_URL" --no-owner --no-acl \
+              --exit-on-error --single-transaction \
+              migration-artifacts/missing-approved-tables.dump
+          fi
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          ALTER TABLE public.knowledge_evidence_review_cases
+            ADD COLUMN IF NOT EXISTS review_mode text NOT NULL DEFAULT 'human',
+            ADD COLUMN IF NOT EXISTS review_confidence numeric,
+            ADD COLUMN IF NOT EXISTS review_evidence jsonb NOT NULL DEFAULT '{}'::jsonb;
+          SQL
+
+      - name: Replace scoped configuration and knowledge data
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Preserve destination API tokens and historical workspace references:
+          # retire the old staging workspace/brand rather than deleting their parents.
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          BEGIN;
+          DELETE FROM public.knowledge_evidence_review_events;
+          DELETE FROM public.knowledge_evidence_promotion_events;
+          DELETE FROM public.knowledge_evidence_review_cases;
+          DELETE FROM public.knowledge_evidence_review_sweep_state;
+          DELETE FROM public.knowledge_chunks;
+          DELETE FROM public.knowledge_entries;
+
+          DELETE FROM public.business_activation_facts;
+          DELETE FROM public.business_activation_extractions;
+          DELETE FROM public.business_operating_identities;
+
+          DELETE FROM public.integration_event_mappings;
+          DELETE FROM public.integration_capability_discoveries;
+          DELETE FROM public.integration_policies;
+          DELETE FROM public.connector_certification_registry;
+          DELETE FROM public.connector_health_observations;
+          DELETE FROM public.integration_evidence;
+          DELETE FROM public.integration_recovery_cases;
+          DELETE FROM public.integration_connections;
+
+          DELETE FROM public.director_workspace_admission_policy_audit;
+          DELETE FROM public.director_workspace_admission_policies;
+          DELETE FROM public.director_engine_capacity_policies;
+          DELETE FROM public.director_skill_versions;
+
+          DELETE FROM public.agent_capability_permissions;
+          DELETE FROM public.agent_identities;
+          DELETE FROM public.brand_config;
+          DELETE FROM public.brand_schedules;
+          DELETE FROM public.trend_brand_rules;
+          DELETE FROM public.scheduler_state;
+          DELETE FROM public.workspace_config;
+          DELETE FROM public.workspace_members;
+          DELETE FROM public.ai_profiles;
+
+          UPDATE public.workspaces
+             SET status='archived', updated_at=now()
+           WHERE id NOT IN ('ws-e6eb6528d5b9','KDO_WS_79063f93b99a42689dc9f7e83d551831');
+          UPDATE public.brands
+             SET status='retired', updated_at=now()
+           WHERE workspace_id NOT IN ('ws-e6eb6528d5b9','KDO_WS_79063f93b99a42689dc9f7e83d551831');
+          COMMIT;
+          SQL
+
+          pg_restore --dbname="$DESTINATION_URL" --data-only --no-owner --no-acl \
+            --exit-on-error --single-transaction \
+            migration-artifacts/source-approved-data.dump
+
+      - name: Verify source rows and destination migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          TABLES=(
+            ai_profiles workspace_members workspace_config brand_config
+            brand_schedules scheduler_state trend_brand_rules agent_identities
+            agent_capability_permissions director_workspace_admission_policies
+            director_workspace_admission_policy_audit director_engine_capacity_policies
+            director_skill_versions integration_connections integration_policies
+            integration_capability_discoveries integration_event_mappings
+            business_operating_identities business_activation_extractions
+            business_activation_facts knowledge_entries knowledge_chunks
+            knowledge_evidence_review_cases knowledge_evidence_review_events
+            knowledge_evidence_promotion_events knowledge_evidence_review_sweep_state
+          )
+          for table in "${TABLES[@]}"; do
+            source_count=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.$table")
+            destination_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.$table")
+            printf '%s source=%s destination=%s\n' "$table" "$source_count" "$destination_count"
+            test "$source_count" = "$destination_count" || {
+              echo "::error::Row count mismatch for $table"
+              exit 1
+            }
+          done
+
+          for table in workspaces brands; do
+            while IFS= read -r row_id; do
+              [ -z "$row_id" ] && continue
+              present=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc \
+                "SELECT count(*) FROM public.$table WHERE id = '$row_id'")
+              test "$present" = "1" || {
+                echo "::error::Source $table row missing on destination: $row_id"
+                exit 1
+              }
+            done < <(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.$table ORDER BY id")
+          done
+
+          kb_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.knowledge_entries")
+          test "$kb_count" = "31952" || {
+            echo "::error::Expected 31952 source knowledge entries, found $kb_count"
+            exit 1
+          }
+          echo "Scoped migration verification passed."
+
+      - name: Upload destination recovery backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: kdo-scoped-destination-backup-${{ github.run_id }}
+          path: migration-artifacts/
+          retention-days: 30
