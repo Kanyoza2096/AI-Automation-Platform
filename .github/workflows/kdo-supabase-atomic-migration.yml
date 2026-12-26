@@ -148,8 +148,6 @@ jobs:
             exit 1
           fi
 
-          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
-            "SELECT table_name,count(*) FROM information_schema.tables t JOIN LATERAL (SELECT 1) x ON true WHERE false" >/dev/null
           for table in "${TABLES[@]}"; do
             count=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.$table")
             printf '%s|%s\n' "$table" "$count" >> migration-artifacts/source-counts.txt
