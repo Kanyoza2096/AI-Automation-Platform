@@ -94,7 +94,7 @@ jobs:
               echo "::error::A source workspace member has no matching destination auth identity; stopping before data changes."
               exit 1
             fi
-            printf '%s|%s\\n' "$source_user_id" "$destination_user_id" >> migration-artifacts/member-id-map.txt
+            printf '%s|%s\n' "$source_user_id" "$destination_user_id" >> migration-artifacts/member-id-map.txt
           done < migration-artifacts/source-member-fingerprints.txt
 
           # Only two approved tables are absent from the destination schema.
@@ -186,7 +186,7 @@ jobs:
           # Rebind imported workspace memberships to the matching destination auth user IDs.
           psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           CREATE TEMP TABLE member_id_map(source_user_id text, destination_user_id text);
-          \\copy member_id_map FROM 'migration-artifacts/member-id-map.txt' WITH (FORMAT csv, DELIMITER '|')
+          \copy member_id_map FROM 'migration-artifacts/member-id-map.txt' WITH (FORMAT csv, DELIMITER '|')
           UPDATE public.workspace_members wm
              SET user_id = m.destination_user_id
             FROM member_id_map m
