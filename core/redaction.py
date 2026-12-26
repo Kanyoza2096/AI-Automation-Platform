@@ -30,6 +30,8 @@ _REDACTIONS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b"), "[jwt]"),
     # Well-known API key prefixes
     (re.compile(r"\b(?:sk|pk|rk|ghp|ghs|gho|ghu|xox[baprs]|glpat)-[A-Za-z0-9_\-]{10,}\b"), "[secret]"),
+    # Notion integration tokens use an underscore separator (ntn_/secret_).
+    (re.compile(r"\b(?:ntn|secret)_[A-Za-z0-9]{16,}\b"), "[secret]"),
     # Supabase-style anon/service keys (JWT already covered, but legacy keys are base64)
     (re.compile(r"\bsb_[a-z0-9_]{20,}\b"), "[secret]"),
     # Authorization headers

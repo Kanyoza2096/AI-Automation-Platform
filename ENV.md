@@ -75,3 +75,27 @@ Uses Gemini/orchestrator + Web Intelligence. No extra keys beyond LLM + optional
 |----------|---------|--------|
 | `CHAT_TOOL_AGENT` | true | Route current-fact questions through tool agent |
 | `CHAT_TOOL_AGENT_IN_GEMINI` | false | Also route inside gemini.generate_chat_response |
+
+## Optional external knowledge: Notion (read-only, disabled by default)
+
+Notion is an optional external knowledge provider. The KDO native Knowledge
+Engine stays the retrieval authority. Nothing here is required for normal KDO
+operation. See `docs/NOTION_KNOWLEDGE_PROVIDER.md` for the prerequisites,
+activation checklist and threat model.
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `KDO_NOTION_KNOWLEDGE_ENABLED` | `false` | Master switch. Off means no credential read and no HTTP client. |
+| `KDO_NOTION_INTEGRATION_TOKEN` | — | Notion integration secret. Deployment secret store only; never commit. |
+| `KDO_NOTION_ALLOWED_WORKSPACES` | — | Comma-separated KDO workspace ids the single environment credential may serve. |
+| `KDO_NOTION_WORKSPACE_BINDINGS` | — | JSON map of workspace id to `{"label", "allowed_root_page_ids", "allowed_data_source_ids"}`. Malformed values yield no bindings (fail closed). |
+| `KDO_NOTION_API_VERSION` | `2026-12-01` | Sent as the required `Notion-Version` header. |
+| `KDO_NOTION_BASE_URL` | `https://api.notion.com` | Any other host is rejected so the token cannot be sent elsewhere. |
+| `KDO_NOTION_CONNECT_TIMEOUT_SECONDS` | `5` | 0.5–30 |
+| `KDO_NOTION_READ_TIMEOUT_SECONDS` | `20` | 1–120 |
+| `KDO_NOTION_MAX_SOURCE_AGE_SECONDS` | `2592000` | Sources older than this are reported `stale` during verification. |
+| `KDO_NOTION_MAX_RESULTS` | `5` | 1–20 |
+| `KDO_NOTION_INCLUDE_CONTENT` | `true` | Read page bodies for excerpts; `false` returns titles only. |
+| `KDO_NOTION_SEARCH_OBJECT_TYPES` | `page` | `page`, `data_source`, or both. |
+
+Required Notion capability: **Read content** only.
