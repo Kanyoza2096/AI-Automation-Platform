@@ -114,8 +114,8 @@ jobs:
           pg_restore --data-only --table=public.brands \
             --file=recovery-artifact/brands.sql \
             recovery-artifact/destination-before-scoped-migration.dump
-          sed -i 's/COPY public\\.workspaces (/COPY backup_workspaces (/g' recovery-artifact/workspaces.sql
-          sed -i 's/COPY public\\.brands (/COPY backup_brands (/g' recovery-artifact/brands.sql
+          sed -i 's/COPY public\.workspaces (/COPY backup_workspaces (/g' recovery-artifact/workspaces.sql
+          sed -i 's/COPY public\.brands (/COPY backup_brands (/g' recovery-artifact/brands.sql
           {
             echo "BEGIN;"
             echo "CREATE TEMP TABLE backup_workspaces (LIKE public.workspaces INCLUDING DEFAULTS);"
