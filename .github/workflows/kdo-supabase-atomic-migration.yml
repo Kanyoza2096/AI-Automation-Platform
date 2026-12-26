@@ -77,7 +77,7 @@ jobs:
             --schema=public "${args[@]}" \
             --file=migration-artifacts/source-approved-data.sql
 
-          # Export memberships separately so auth UUIDs can be rebound only in this table.
+          # Export memberships separately so auth UUIDs are rebound only in this table.
           pg_dump "$SOURCE_URL" --data-only --column-inserts --no-owner --no-acl \
             --table=public.workspace_members \
             --file=migration-artifacts/source-workspace-members.sql
@@ -104,10 +104,7 @@ jobs:
             sed -i "s/$source_user_id/$destination_user_id/g" migration-artifacts/source-workspace-members.sql
           done < migration-artifacts/member-id-map.txt
 
-          sha256sum migration-artifacts/*.sql >> migration-artifacts/SHA256SUMS.txt
-          echo "Approved source SQL exports created; Auth users and credentials are not exported."
-
-      - name: Preflight schema, RLS, row counts, and destination identity separation
+      - name: Preflight schema, RLS, sensitive columns, counts, and ID collisions
         shell: bash
         run: |
           set -euo pipefail
@@ -144,15 +141,110 @@ jobs:
             exit 1
           fi
 
-          # Confirm no credential-bearing columns slipped into the approved transfer.
           forbidden=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc \
-            "SELECT string_agg(table_name||'.'||column_name, ',') FROM information_schema.columns WHERE table_schema='public' AND table_name IN ($table_sql) AND (column_name ~* '(access_?token|refresh_?token|secret|password|private_?key|credential_?value|api_?key)')")
+            "SELECT string_agg(table_name||'.'||column_name, ',') FROM information_schema.columns WHERE table_schema='public' AND table_name IN ($table_sql) AND column_name ~* '(access_?token|refresh_?token|secret|password|private_?key|credential_?value|api_?key)'")
           if [ -n "$forbidden" ]; then
             echo "::error::Credential-like columns found in selected tables: $forbidden"
             exit 1
           fi
 
-          # The destination's existing staging workspace must not collide with source IDs.
-          collision=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc \
-            "SELECT count(*) FROM public.workspaces s JOIN dblink_placeholder t ON false")
-          echo "Schema/RLS preflight passed."
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "SELECT table_name,count(*) FROM information_schema.tables t JOIN LATERAL (SELECT 1) x ON true WHERE false" >/dev/null
+          for table in "${TABLES[@]}"; do
+            count=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.$table")
+            printf '%s|%s\n' "$table" "$count" >> migration-artifacts/source-counts.txt
+          done
+
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.workspaces ORDER BY id" | sort > migration-artifacts/source-workspace-ids.txt
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.workspaces ORDER BY id" | sort > migration-artifacts/destination-workspace-ids.txt
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.brands ORDER BY id" | sort > migration-artifacts/source-brand-ids.txt
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT id FROM public.brands ORDER BY id" | sort > migration-artifacts/destination-brand-ids.txt
+          if comm -12 migration-artifacts/source-workspace-ids.txt migration-artifacts/destination-workspace-ids.txt | grep -q .; then
+            echo "::error::Source and destination workspace IDs collide; stop for manual reconciliation."
+            exit 1
+          fi
+          if comm -12 migration-artifacts/source-brand-ids.txt migration-artifacts/destination-brand-ids.txt | grep -q .; then
+            echo "::error::Source and destination brand IDs collide; stop for manual reconciliation."
+            exit 1
+          fi
+          test -s migration-artifacts/source-workspace-ids.txt
+          test -s migration-artifacts/source-brand-ids.txt
+          echo "Preflight passed. No destination data has been changed."
+
+      - name: Replace scoped data and import source data in one transaction
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_workspace_ids=$(sed "s/.*/'&'/" migration-artifacts/source-workspace-ids.txt | paste -sd, -)
+          {
+            echo "BEGIN;"
+            cat <<SQL
+          DELETE FROM public.knowledge_evidence_review_events;
+          DELETE FROM public.knowledge_evidence_promotion_events;
+          DELETE FROM public.knowledge_evidence_review_cases;
+          DELETE FROM public.knowledge_evidence_review_sweep_state;
+          DELETE FROM public.knowledge_chunks;
+          DELETE FROM public.knowledge_entries;
+          UPDATE public.business_activation_facts SET superseded_by=NULL;
+          DELETE FROM public.business_activation_facts;
+          DELETE FROM public.business_activation_extractions;
+          DELETE FROM public.business_operating_identities;
+          DELETE FROM public.integration_event_mappings;
+          DELETE FROM public.integration_capability_discoveries;
+          DELETE FROM public.integration_policies;
+          DELETE FROM public.integration_connections;
+          DELETE FROM public.director_workspace_admission_policy_audit;
+          DELETE FROM public.director_workspace_admission_policies;
+          DELETE FROM public.director_engine_capacity_policies;
+          DELETE FROM public.director_skill_versions;
+          DELETE FROM public.agent_capability_permissions;
+          DELETE FROM public.agent_identities;
+          DELETE FROM public.brand_config;
+          DELETE FROM public.brand_schedules;
+          DELETE FROM public.trend_brand_rules;
+          DELETE FROM public.scheduler_state;
+          DELETE FROM public.workspace_config;
+          DELETE FROM public.ai_profiles;
+          DELETE FROM public.workspace_members WHERE workspace_id::text IN ($source_workspace_ids);
+          UPDATE public.workspaces SET status='archived', updated_at=now() WHERE id::text NOT IN ($source_workspace_ids);
+          UPDATE public.brands SET status='retired', updated_at=now() WHERE workspace_id::text NOT IN ($source_workspace_ids);
+          SQL
+            cat migration-artifacts/source-approved-data.sql
+            cat migration-artifacts/source-workspace-members.sql
+            echo "COMMIT;"
+          } | psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -f -
+
+      - name: Verify imported source rows and preserved destination membership
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_workspace_ids=$(sed "s/.*/'&'/" migration-artifacts/source-workspace-ids.txt | paste -sd, -)
+          source_brand_ids=$(sed "s/.*/'&'/" migration-artifacts/source-brand-ids.txt | paste -sd, -)
+          while IFS='|' read -r table source_count; do
+            case "$table" in
+              workspaces|brands|workspace_members) continue ;;
+            esac
+            destination_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.$table")
+            echo "$table source=$source_count destination=$destination_count"
+            test "$source_count" = "$destination_count" || {
+              echo "::error::Row count mismatch for $table"
+              exit 1
+            }
+          done < migration-artifacts/source-counts.txt
+
+          source_workspace_count=$(wc -l < migration-artifacts/source-workspace-ids.txt)
+          source_brand_count=$(wc -l < migration-artifacts/source-brand-ids.txt)
+          destination_workspace_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.workspaces WHERE id::text IN ($source_workspace_ids)")
+          destination_brand_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.brands WHERE id::text IN ($source_brand_ids)")
+          test "$source_workspace_count" = "$destination_workspace_count"
+          test "$source_brand_count" = "$destination_brand_count"
+
+          source_member_count=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.workspace_members")
+          destination_member_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.workspace_members WHERE workspace_id::text IN ($source_workspace_ids)")
+          test "$source_member_count" = "$destination_member_count"
+
+          orphaned_members=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT count(*) FROM public.workspace_members wm WHERE NOT EXISTS (SELECT 1 FROM auth.users u WHERE u.id::text=wm.user_id)")
+          test "$orphaned_members" = "0"
+
+          echo "Scoped data import verified. Existing destination workspace membership was preserved."
