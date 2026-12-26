@@ -126,6 +126,44 @@ jobs:
             ADD COLUMN IF NOT EXISTS review_evidence jsonb NOT NULL DEFAULT '{}'::jsonb;
           SQL
 
+      - name: Validate scoped schema and RLS before replacing data
+        shell: bash
+        run: |
+          set -euo pipefail
+          TABLES=(
+            workspaces brands ai_profiles workspace_members workspace_config
+            brand_config brand_schedules scheduler_state trend_brand_rules
+            agent_identities agent_capability_permissions
+            director_workspace_admission_policies director_workspace_admission_policy_audit
+            director_engine_capacity_policies director_skill_versions
+            integration_connections integration_policies integration_capability_discoveries
+            integration_event_mappings business_operating_identities
+            business_activation_extractions business_activation_facts
+            knowledge_entries knowledge_chunks knowledge_evidence_review_cases
+            knowledge_evidence_review_events knowledge_evidence_promotion_events
+            knowledge_evidence_review_sweep_state
+          )
+          table_sql=$(printf "'%s'," "${TABLES[@]}" | sed 's/,$//')
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "SELECT table_name||'.'||column_name,udt_name FROM information_schema.columns WHERE table_schema='public' AND table_name IN ($table_sql) ORDER BY table_name,ordinal_position" \
+            > migration-artifacts/source-columns.txt
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "SELECT table_name||'.'||column_name,udt_name FROM information_schema.columns WHERE table_schema='public' AND table_name IN ($table_sql) ORDER BY table_name,ordinal_position" \
+            > migration-artifacts/destination-columns.txt
+          while IFS='|' read -r column_key column_type; do
+            grep -Fxq "$column_key|$column_type" migration-artifacts/destination-columns.txt || {
+              echo "::error::Destination is missing source column/type $column_key ($column_type)"
+              exit 1
+            }
+          done < migration-artifacts/source-columns.txt
+          missing_rls=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT string_agg(c.relname, ',') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relname IN ($table_sql) AND c.relrowsecurity IS NOT TRUE")
+          if [ -n "$missing_rls" ]; then
+            echo "::error::RLS is not enabled on destination tables: $missing_rls"
+            exit 1
+          fi
+          echo "All approved source columns exist on destination and RLS is enabled."
+
       - name: Replace scoped configuration and knowledge data
         shell: bash
         run: |
@@ -235,6 +273,12 @@ jobs:
           destination_kb_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.knowledge_entries")
           test "$destination_kb_count" = "$source_kb_count" || {
             echo "::error::Knowledge entry count mismatch: source=$source_kb_count destination=$destination_kb_count"
+            exit 1
+          }
+          orphaned_members=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT count(*) FROM public.workspace_members wm WHERE NOT EXISTS (SELECT 1 FROM auth.users u WHERE u.id::text=wm.user_id)")
+          test "$orphaned_members" = "0" || {
+            echo "::error::Workspace membership contains users absent from destination Auth"
             exit 1
           }
           echo "Scoped migration verification passed."
