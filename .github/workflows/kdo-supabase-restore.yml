@@ -50,17 +50,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd migration-artifacts
-          sha256sum -c SHA256SUMS.txt
+          # Checksums contain migration-artifacts/ paths; run from repository root.
+          sha256sum -c migration-artifacts/SHA256SUMS.txt
           sudo apt-get update
           sudo apt-get install -y postgresql-client
-          pg_restore --list destination-before-migration.dump >/dev/null
-          pg_restore --list source-public-schema.dump > source-schema.toc
-          pg_restore --list source-selected-data.dump >/dev/null
+          pg_restore --list migration-artifacts/destination-before-migration.dump >/dev/null
+          pg_restore --list migration-artifacts/source-public-schema.dump > migration-artifacts/source-schema.toc
+          pg_restore --list migration-artifacts/source-selected-data.dump >/dev/null
           # Keep destination-installed Supabase extensions intact. The preflight
           # confirmed source-required extensions are installed on the destination.
-          awk '!/ EXTENSION /' source-schema.toc > source-schema-no-extensions.toc
-          test -s source-schema-no-extensions.toc
+          awk '!/ EXTENSION /' migration-artifacts/source-schema.toc > migration-artifacts/source-schema-no-extensions.toc
+          test -s migration-artifacts/source-schema-no-extensions.toc
 
       - name: Verify source and destination and required extensions
         shell: bash
