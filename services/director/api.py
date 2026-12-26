@@ -34,7 +34,8 @@ from typing import Any, Dict, Mapping, Optional
 # "query.request is required" error that appeared on every
 # /director/* endpoint with a Request parameter.
 from starlette.requests import Request
-from pydantic import BaseModel, Field
+from starlette.responses import Response
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .utils import safe
 from .models import (
@@ -250,6 +251,12 @@ class MissionWorkforceBody(BaseModel):
 class MissionWorkforceSpawnBody(MissionWorkforceBody):
     idempotency_prefix: str = Field(..., min_length=8, max_length=31)
     correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionWorkforcePreviewAccessBody(MissionWorkforceBody):
+    """Planning inputs only; unknown fields (e.g. idempotency keys) are refused."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class MissionWorkforceReplanBody(MissionWorkforceBody):
@@ -838,6 +845,35 @@ def create_app(director: Director, *, redis_client=None):
         app.state.director_editorial_draft_store = DraftStore(redis_client=redis_client)
     else:
         app.state.director_editorial_draft_store = None
+
+    # Temporary workforce preview access: shared limiter and audit sink.
+    # The route is inert until the opt-in flag is enabled, and it fails closed
+    # with HTTP 503 if no limiter can be constructed.
+    try:
+        from core.rate_limiter import RateLimiter
+
+        app.state.director_workforce_preview_rate_limiter = RateLimiter(redis_client)
+    except Exception as exc:
+        log.warning(
+            "Director workforce preview rate limiter unavailable: %s",
+            type(exc).__name__,
+        )
+        app.state.director_workforce_preview_rate_limiter = None
+    app.state.director_workforce_preview_audit_sink = None
+    try:
+        from core.audit_service import audit_service as canonical_audit_service
+
+        audit_client = getattr(getattr(director, "store", None), "supabase", None)
+        if (
+            audit_client is not None
+            and getattr(canonical_audit_service, "_db", None) is None
+        ):
+            canonical_audit_service.set_supabase_client(audit_client)
+    except Exception as exc:
+        log.warning(
+            "Director canonical audit service wiring unavailable: %s",
+            type(exc).__name__,
+        )
 
     workload_authenticator = None
     workload_replay_store = None
@@ -4582,6 +4618,305 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             log.warning("Director workforce preview failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission workforce preview is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/workforce/preview-access")
+    async def preview_mission_workforce_access(
+        mission_id: str,
+        request: Request,
+        response: Response,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Temporary, audited, Design/Preview-only access for one mission.
+
+        The route accepts no workspace and no execution input. It resolves the
+        verified human principal from the canonical request context, enforces
+        the fixed workspace/mission binding, the dedicated permission and the
+        opt-in flag, then calls the same read-only workforce preview service as
+        the standard preview route. It never admits, executes, spawns,
+        dispatches, mutates or publishes anything.
+        """
+        from .orchestration import MissionRuntimeNotFound
+        from .workforce import WorkforceContractError, WorkforceRuntimeError
+        from .workforce import preview_access as access
+
+        context = getattr(request.state, "request_context", None)
+        correlation_id = access.correlation_id_for(request, context)
+        audit_sink = getattr(app.state, "director_workforce_preview_audit_sink", None)
+
+        def _context_value(name: str) -> str | None:
+            value = getattr(context, name, None) if context is not None else None
+            return str(value) if value else None
+
+        async def _deny(
+            reason: str,
+            status_code: int,
+            detail: str,
+            *,
+            actor_id: str | None = None,
+            workspace_id: str | None = None,
+            role: str | None = None,
+        ):
+            await access.record_preview_access(
+                allowed=False,
+                reason=reason,
+                actor_id=actor_id,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                correlation_id=correlation_id,
+                role=role,
+                http_status=status_code,
+                sink=audit_sink,
+            )
+            raise HTTPException(status_code, detail)
+
+        response.headers["X-Correlation-ID"] = correlation_id
+        response.headers["X-KDO-Workforce-Preview-Access"] = "design-preview-only"
+
+        if not access.preview_access_enabled():
+            await _deny(
+                "preview_access_disabled",
+                404,
+                "Workforce preview access is not enabled",
+                actor_id=_context_value("principal_id"),
+                workspace_id=_context_value("workspace_id"),
+                role=_context_value("role"),
+            )
+
+        try:
+            await _require_auth(request, credentials)
+        except HTTPException as exc:
+            reason = {
+                401: "authentication_required",
+                403: "authentication_failed",
+                503: "authentication_unavailable",
+            }.get(exc.status_code, "authentication_failed")
+            detail = str(exc.detail)[:200] if isinstance(exc.detail, str) else "Authentication required"
+            await _deny(
+                reason,
+                exc.status_code,
+                detail,
+                actor_id=_context_value("principal_id"),
+                workspace_id=_context_value("workspace_id"),
+                role=_context_value("role"),
+            )
+
+        bound_context = getattr(request.state, "request_context", None)
+        gateway_headers = any(
+            request.headers.get(name)
+            for name in (
+                "X-KCPG-Context-Timestamp",
+                "X-KCPG-Context-Signature",
+                "X-KCPG-Context-Actor-ID",
+            )
+        )
+        if bound_context is not None and (
+            getattr(bound_context, "species_privileges", False) or gateway_headers
+        ):
+            try:
+                from core.security.deps import require_auth_context
+
+                await require_auth_context(request)
+            except HTTPException as exc:
+                await _deny(
+                    "gateway_context_invalid",
+                    exc.status_code,
+                    "A verified human workspace identity is required",
+                    actor_id=_context_value("principal_id"),
+                    workspace_id=_context_value("workspace_id"),
+                    role=_context_value("role"),
+                )
+            context = getattr(request.state, "request_context", None)
+
+        try:
+            principal = access.authorize_preview_access(
+                context=getattr(request.state, "request_context", None),
+                identity=getattr(request.state, "auth_identity", None),
+                mission_id=mission_id,
+                correlation_id=correlation_id,
+            )
+        except access.PreviewAccessDenied as exc:
+            await _deny(
+                exc.reason,
+                exc.status_code,
+                exc.detail,
+                actor_id=_context_value("principal_id"),
+                workspace_id=_context_value("workspace_id"),
+                role=_context_value("role"),
+            )
+
+        limiter = getattr(app.state, "director_workforce_preview_rate_limiter", None)
+        if limiter is None:
+            # Fail closed: a missing limiter must never silently bypass the
+            # documented rate-limit contract.
+            await _deny(
+                "rate_limit_unavailable",
+                503,
+                "Workforce preview rate limiting is unavailable",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        try:
+            allowed = await asyncio.to_thread(
+                limiter.is_allowed,
+                access.rate_limit_key(principal),
+                access.preview_access_rate_limit_per_minute(),
+            )
+        except Exception as exc:
+            log.warning(
+                "Director workforce preview rate limiter failed: %s",
+                type(exc).__name__,
+            )
+            await _deny(
+                "rate_limit_unavailable",
+                503,
+                "Workforce preview rate limiting is unavailable",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        if not allowed:
+            await _deny(
+                "rate_limited",
+                429,
+                "Too many workforce preview requests",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+
+        try:
+            payload = await access.read_bounded_json_body(
+                request, access.preview_access_max_body_bytes()
+            )
+        except access.PreviewAccessDenied as exc:
+            await _deny(
+                exc.reason,
+                exc.status_code,
+                exc.detail,
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        try:
+            body = MissionWorkforcePreviewAccessBody.model_validate(payload)
+        except ValidationError:
+            await _deny(
+                "invalid_request_body",
+                422,
+                "Invalid workforce preview request body",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+
+        try:
+            result = await _workforce_service().preview(
+                mission_id=mission_id,
+                workspace_id=principal.workspace_id,
+                actor_id=principal.actor_id,
+                identity_verified=True,
+                **_workforce_planning_kwargs(body),
+            )
+        except MissionRuntimeNotFound:
+            await _deny(
+                "mission_not_found",
+                404,
+                "Mission not found in the permitted workspace",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        except WorkforceContractError as exc:
+            await _deny(
+                "workforce_contract_rejected",
+                422,
+                str(exc)[:200],
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        except WorkforceRuntimeError as exc:
+            await _deny(
+                "workforce_runtime_rejected",
+                409,
+                str(exc)[:200],
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        except (ValueError, LookupError) as exc:
+            await _deny(
+                "workforce_request_rejected",
+                409,
+                str(exc)[:200],
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        except PermissionError:
+            await _deny(
+                "workforce_permission_denied",
+                403,
+                "Workforce preview is not permitted",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+        except Exception as exc:
+            log.warning(
+                "Director workforce preview access failed: %s", type(exc).__name__
+            )
+            await _deny(
+                "workforce_preview_unavailable",
+                503,
+                "Mission workforce preview is temporarily unavailable",
+                actor_id=principal.actor_id,
+                workspace_id=principal.workspace_id,
+                role=principal.role,
+            )
+
+        operator_view = result.to_operator_view()
+        design_view = operator_view.get("design") if isinstance(operator_view, dict) else None
+        validation_view = operator_view.get("validation") if isinstance(operator_view, dict) else None
+        preview_view = operator_view.get("preview") if isinstance(operator_view, dict) else None
+        await access.record_preview_access(
+            allowed=True,
+            reason="preview_allowed",
+            actor_id=principal.actor_id,
+            workspace_id=principal.workspace_id,
+            mission_id=mission_id,
+            correlation_id=correlation_id,
+            role=principal.role,
+            http_status=200,
+            sink=audit_sink,
+            extra={
+                "design_status": str((design_view or {}).get("status") or ""),
+                "validation_status": str((validation_view or {}).get("status") or ""),
+                "selected_agent_count": len((preview_view or {}).get("selected_agents") or []),
+                "deferred_agent_count": len((preview_view or {}).get("deferred_agents") or []),
+            },
+        )
+        return {
+            "accepted": True,
+            "mission_id": mission_id,
+            **operator_view,
+            "preview_access": {
+                "scope": "design_preview_only",
+                "workspace_id": principal.workspace_id,
+                "mission_id": mission_id,
+                "permission": access.PREVIEW_ACCESS_PERMISSION,
+                "feature_flag": access.PREVIEW_ACCESS_ENABLED_ENV,
+                "correlation_id": correlation_id,
+                "mission_admission_allowed": False,
+                "task_execution_allowed": False,
+                "agent_spawn_allowed": False,
+                "dispatch_allowed": False,
+                "mutation_allowed": False,
+                "publish_allowed": False,
+                "execution_authority_granted": False,
+            },
+        }
 
     @app.post("/missions/{mission_id}/orchestration/workforce/spawn")
     async def spawn_mission_workforce(
