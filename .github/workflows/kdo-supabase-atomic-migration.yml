@@ -201,6 +201,10 @@ jobs:
           {
             echo "BEGIN;"
             cat <<SQL
+          -- Prevent the case-audit trigger from synthesizing duplicate events;
+          -- the source event history is imported explicitly below.
+          ALTER TABLE public.knowledge_evidence_review_cases
+            DISABLE TRIGGER knowledge_evidence_review_case_audit;
           ALTER TABLE public.knowledge_evidence_review_cases
             DROP CONSTRAINT IF EXISTS knowledge_evidence_review_cases_review_status_check;
           ALTER TABLE public.knowledge_evidence_review_cases
@@ -243,6 +247,7 @@ jobs:
           SQL
             cat migration-artifacts/source-approved-data.sql
             cat migration-artifacts/source-workspace-members.sql
+            echo "ALTER TABLE public.knowledge_evidence_review_cases ENABLE TRIGGER knowledge_evidence_review_case_audit;"
             echo "COMMIT;"
           } | psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -f -
 
