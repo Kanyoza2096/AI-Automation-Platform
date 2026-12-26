@@ -1,0 +1,89 @@
+name: KDO Supabase migration - protected export
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_export:
+        description: "Type EXPORT-KDO-DATABASES to start the read-only export and destination backup"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kdo-supabase-migration
+  cancel-in-progress: false
+
+jobs:
+  export-and-backup:
+    if: ${{ inputs.confirm_export == 'EXPORT-KDO-DATABASES' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      SOURCE_URL: ${{ secrets.KDO_SOURCE_DATABASE_URL }}
+      DESTINATION_URL: ${{ secrets.KDO_DESTINATION_DATABASE_URL }}
+    steps:
+      - name: Validate secrets are configured
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SOURCE_URL" || { echo "::error::KDO_SOURCE_DATABASE_URL is missing"; exit 1; }
+          test -n "$DESTINATION_URL" || { echo "::error::KDO_DESTINATION_DATABASE_URL is missing"; exit 1; }
+          echo "Both connection secrets are present; values are not displayed."
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Verify both database connections
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "select 'source_connected'"
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "select 'destination_connected'"
+
+      - name: Create destination backup and source exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p migration-artifacts
+          pg_dump "$DESTINATION_URL" --format=custom --no-owner --no-acl \
+            --file=migration-artifacts/destination-before-migration.dump
+          pg_dump "$SOURCE_URL" --format=custom --schema-only --schema=public \
+            --no-owner --no-acl --file=migration-artifacts/source-public-schema.dump
+          TABLES=(
+            workspaces brands ai_profiles workspace_members workspace_config
+            brand_config brand_schedules scheduler_state trend_brand_rules
+            agent_identities agent_capability_permissions
+            director_workspace_admission_policies director_workspace_admission_policy_audit
+            director_engine_capacity_policies director_skill_versions
+            integration_connections integration_policies integration_capability_discoveries
+            integration_event_mappings business_operating_identities
+            business_activation_extractions business_activation_facts
+            knowledge_entries knowledge_chunks knowledge_evidence_review_cases
+            knowledge_evidence_review_events knowledge_evidence_promotion_events
+            knowledge_evidence_review_sweep_state
+          )
+          args=()
+          for table in "${TABLES[@]}"; do
+            args+=(--table="public.$table")
+          done
+          pg_dump "$SOURCE_URL" --format=custom --data-only --schema=public \
+            --no-owner --no-acl "${args[@]}" \
+            --file=migration-artifacts/source-selected-data.dump
+          pg_restore --list migration-artifacts/destination-before-migration.dump >/dev/null
+          pg_restore --list migration-artifacts/source-public-schema.dump >/dev/null
+          pg_restore --list migration-artifacts/source-selected-data.dump >/dev/null
+          sha256sum migration-artifacts/*.dump | tee migration-artifacts/SHA256SUMS.txt
+          du -h migration-artifacts/*
+
+      - name: Upload protected migration artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kdo-supabase-migration-export
+          path: migration-artifacts/
+          if-no-files-found: error
+          retention-days: 7
