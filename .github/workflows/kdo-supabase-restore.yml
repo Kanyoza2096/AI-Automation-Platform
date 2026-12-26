@@ -1,0 +1,131 @@
+name: KDO Supabase destination restore
+on:
+  workflow_dispatch:
+    inputs:
+      export_run_id:
+        description: "Successful export workflow run ID"
+        required: true
+        default: "51946495064"
+        type: string
+      confirm_restore:
+        description: "Type RESTORE-KDO-DESTINATION to replace the destination public schema and selected data"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: kdo-supabase-migration
+  cancel-in-progress: false
+
+jobs:
+  restore-destination:
+    if: ${{ inputs.confirm_restore == 'RESTORE-KDO-DESTINATION' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      SOURCE_URL: ${{ secrets.KDO_SOURCE_DATABASE_URL }}
+      DESTINATION_URL: ${{ secrets.KDO_DESTINATION_DATABASE_URL }}
+    steps:
+      - name: Validate connection secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SOURCE_URL"
+          test -n "$DESTINATION_URL"
+          echo "Connection secrets are present; values are not displayed."
+
+      - name: Download verified export and destination backup
+        uses: actions/download-artifact@v4
+        with:
+          name: kdo-supabase-migration-export
+          run-id: ${{ inputs.export_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: migration-artifacts
+
+      - name: Verify archives and install PostgreSQL client
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd migration-artifacts
+          sha256sum -c SHA256SUMS.txt
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          pg_restore --list destination-before-migration.dump >/dev/null
+          pg_restore --list source-public-schema.dump > source-schema.toc
+          pg_restore --list source-selected-data.dump >/dev/null
+          # Keep destination-installed Supabase extensions intact. The preflight
+          # confirmed source-required extensions are installed on the destination.
+          awk '!/ EXTENSION /' source-schema.toc > source-schema-no-extensions.toc
+          test -s source-schema-no-extensions.toc
+
+      - name: Verify source and destination and required extensions
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "select 'source_connected'"
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "select 'destination_connected'"
+          missing=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "
+            with required(name) as (values
+              ('dblink'),('pg_cron'),('pg_trgm'),('pgcrypto'),
+              ('uuid-ossp'),('pg_stat_statements'),('supabase_vault'),
+              ('vector'),('plpgsql')
+            )
+            select string_agg(r.name, ',')
+            from required r
+            left join pg_extension e on e.extname=r.name
+            where e.extname is null")
+          if [ -n "$missing" ]; then
+            echo "::error::Required destination extensions are missing: $missing"
+            exit 1
+          fi
+          echo "All required extensions are installed."
+
+      - name: Restore source public schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_restore --dbname="$DESTINATION_URL"             --use-list=migration-artifacts/source-schema-no-extensions.toc             --clean --if-exists --no-owner --no-acl             --exit-on-error --single-transaction             migration-artifacts/source-public-schema.dump
+
+      - name: Restore selected KDO configuration and knowledge data
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_restore --dbname="$DESTINATION_URL"             --data-only --no-owner --no-acl             --exit-on-error --single-transaction             migration-artifacts/source-selected-data.dump
+          # This destination-only operational delivery table is not part of the
+          # source KDO schema and has no inbound FK or view dependencies.
+          psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -c             "DROP TABLE IF EXISTS public.event_handler_deliveries"
+
+      - name: Verify migrated table counts
+        shell: bash
+        run: |
+          set -euo pipefail
+          TABLES=(
+            workspaces brands ai_profiles workspace_members workspace_config
+            brand_config brand_schedules scheduler_state trend_brand_rules
+            agent_identities agent_capability_permissions
+            director_workspace_admission_policies director_workspace_admission_policy_audit
+            director_engine_capacity_policies director_skill_versions
+            integration_connections integration_policies integration_capability_discoveries
+            integration_event_mappings business_operating_identities
+            business_activation_extractions business_activation_facts
+            knowledge_entries knowledge_chunks knowledge_evidence_review_cases
+            knowledge_evidence_review_events knowledge_evidence_promotion_events
+            knowledge_evidence_review_sweep_state
+          )
+          for table in "${TABLES[@]}"; do
+            source_count=$(psql "$SOURCE_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.$table")
+            destination_count=$(psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.$table")
+            printf '%s source=%s destination=%s\n' "$table" "$source_count" "$destination_count"
+            test "$source_count" = "$destination_count" || {
+              echo "::error::Row count mismatch for $table"
+              exit 1
+            }
+          done
+          echo "All selected table row counts match the source."
+
+      - name: Confirm destination backup remains available
+        run: echo "Original destination backup remains in the retained export artifact."
