@@ -99,8 +99,8 @@ jobs:
           # their definitions are recreated in the dependent-object pass below.
           psql "$DESTINATION_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           CREATE TEMP TABLE source_index_names(name text);
-          \\copy source_index_names FROM 'migration-artifacts/source-index-names.txt'
-          DO $
+          \copy source_index_names FROM 'migration-artifacts/source-index-names.txt'
+          DO $do$
           DECLARE r record;
           BEGIN
             FOR r IN
@@ -114,7 +114,7 @@ jobs:
             LOOP
               EXECUTE format('ALTER TABLE %I.%I DROP CONSTRAINT %I', r.schema_name, r.table_name, r.constraint_name);
             END LOOP;
-          END $;
+          END $do$;
           SQL
           # First replace/create schemas, tables, functions, indexes and other
           # base objects. Table-dependent objects are deferred until tables exist.
