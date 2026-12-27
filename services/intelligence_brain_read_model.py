@@ -22,10 +22,14 @@ Sources, in canonical order:
   * ``intelligence_decision_replays`` — durable decision snapshots.
   * ``intelligence_ai_chain_manifests`` — recoverable AI chain manifests.
 
-The SQLite-backed Phase 5 stores are opened only when
-``KDO_INTELLIGENCE_STORE_PATH`` names a durable file. When it is absent the
-read model reports those sources as ``UNAVAILABLE`` instead of fabricating
-rows. No schema is created in a production database by this module.
+The Phase 5 stores are durable in PostgreSQL/Supabase through the server-side
+service-role client (``services.intelligence_postgres_repositories``). When a
+service client is configured the Brain reads those tables by default. A local
+SQLite file remains supported only when ``KDO_INTELLIGENCE_STORE_PATH`` is set
+explicitly for isolated tests or backward compatibility; production must not
+set it. When neither backend is configured the read model reports those sources
+as ``UNAVAILABLE`` instead of fabricating rows. No schema is created in a
+production database by this module.
 """
 from __future__ import annotations
 
@@ -256,7 +260,7 @@ class SupabaseTableSource:
 
 @dataclass(frozen=True)
 class BrainRepositories:
-    """Canonical SQLite repositories, or None when the durable store is absent."""
+    """Canonical repositories for one backend, or None when none is configured."""
 
     evidence: Any | None = None
     receipts: Any | None = None
@@ -264,6 +268,7 @@ class BrainRepositories:
     chains: Any | None = None
     store_path: str | None = None
     store_error: str | None = None
+    backend: str | None = None
 
 
 _REPO_LOCK = threading.Lock()
@@ -290,17 +295,48 @@ def _open_repositories(path: str) -> BrainRepositories:
         replays=IntelligenceDecisionReplayRepository(path),
         chains=IntelligenceAIChainRecoveryRepository(path),
         store_path=path,
+        backend="sqlite",
     )
 
 
-def get_brain_repositories() -> BrainRepositories:
-    """Return the configured canonical repositories, cached per path.
+def _open_postgres_repositories(client: Any) -> BrainRepositories:
+    from services.intelligence_postgres_repositories import (
+        PostgresAIReceiptRepository,
+        PostgresIntelligenceAIChainRecoveryRepository,
+        PostgresIntelligenceDecisionReplayRepository,
+        PostgresIntelligenceEvidenceRepository,
+    )
 
-    The Phase 5 repositories default to ``:memory:`` and are not instantiated
-    by the runtime. This resolver makes their durable file opt-in through an
-    environment variable; when it is unset, callers receive an explicit
-    "not configured" bundle and report UNAVAILABLE.
+    return BrainRepositories(
+        evidence=PostgresIntelligenceEvidenceRepository(client),
+        receipts=PostgresAIReceiptRepository(client),
+        replays=PostgresIntelligenceDecisionReplayRepository(client),
+        chains=PostgresIntelligenceAIChainRecoveryRepository(client),
+        backend="postgres",
+    )
+
+
+def get_brain_repositories(client: Any | None = None) -> BrainRepositories:
+    """Return the canonical repositories for the configured backend.
+
+    Selection order:
+
+    1. An explicit ``KDO_INTELLIGENCE_STORE_PATH`` keeps the SQLite repositories
+       for isolated tests and backward compatibility. Production must not set
+       it (Render's filesystem is ephemeral).
+    2. A configured server-side Supabase service client selects the PostgreSQL
+       adapters. This is the production default and the only backend that uses
+       a shared durable store.
+    3. Otherwise no backend is configured and callers report ``UNAVAILABLE``.
+
+    SQLite bundles are cached per (path, thread) because a sqlite3 connection
+    must not cross threads. Postgres adapters own no connection and are cheap.
     """
+    if not (os.getenv("KDO_INTELLIGENCE_STORE_PATH") or "").strip():
+        resolved = client if client is not None else default_supabase_client()
+        if resolved is not None:
+            return _open_postgres_repositories(resolved)
+
     path = intelligence_store_path()
     if not path:
         return BrainRepositories()
@@ -313,7 +349,9 @@ def get_brain_repositories() -> BrainRepositories:
             bundle = _open_repositories(path)
         except Exception as exc:  # noqa: BLE001 - report, never fabricate
             logger.warning("Intelligence brain store unavailable: %s", type(exc).__name__)
-            bundle = BrainRepositories(store_path=path, store_error=type(exc).__name__)
+            bundle = BrainRepositories(
+                store_path=path, store_error=type(exc).__name__, backend="sqlite"
+            )
         _REPO_CACHE[key] = bundle
         return bundle
 
@@ -331,8 +369,8 @@ def default_supabase_client() -> Any:
 
 
 def build_default_brain_model(workspace_id: str) -> "IntelligenceBrainReadModel":
-    repositories = get_brain_repositories()
     client = default_supabase_client()
+    repositories = get_brain_repositories(client)
     council_source = (
         SupabaseTableSource(
             client,
