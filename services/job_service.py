@@ -373,6 +373,87 @@ class JobService:
                 )
             raise DatabaseQueryError(message=f"Failed to create job: {job_id}", cause=e)
 
+    async def create_scheduled_post_job(
+        self,
+        *,
+        brand_id: str,
+        workspace_id: str,
+        source_record_id: str,
+        scheduled_for: str,
+        job_id: str,
+        platform: str = "facebook",
+    ) -> AutomationJob:
+        """Create or reuse the single durable job for one scheduled_posts row."""
+        from models.automation_job import AutomationJob
+
+        candidate = AutomationJob.for_scheduled_post(
+            brand_id=brand_id,
+            workspace_id=workspace_id,
+            source_record_id=source_record_id,
+            scheduled_for=scheduled_for,
+            job_id=job_id,
+            platform=platform,
+        )
+        existing = await self.find_by_idempotency_key(
+            candidate.idempotency_key,
+            brand_id=brand_id,
+            workspace_id=workspace_id,
+        )
+        if existing is not None:
+            if (
+                str(existing.brand_id) != str(brand_id)
+                or str(existing.workspace_id) != str(workspace_id)
+                or str(existing.source) != "scheduled_post"
+            ):
+                raise DuplicateJobError(
+                    message="Scheduled-post job identity is already bound to another source",
+                    context={"brand_id": brand_id, "workspace_id": workspace_id},
+                )
+            return existing
+
+        client = self._require_client()
+        try:
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(
+                None,
+                lambda: client.table(self._table).insert(candidate.to_db_dict()).execute(),
+            )
+            if result.data:
+                saved = AutomationJob(**result.data[0])
+                await self._emit("job.created", {
+                    "job_id": saved.job_id,
+                    "brand_id": brand_id,
+                    "workspace_id": workspace_id,
+                    "workflow_type": "scheduled_post",
+                    "platform": platform,
+                })
+                return saved
+            raise DatabaseQueryError(
+                message="Scheduled-post job insert returned no data",
+                context={"job_id": job_id},
+            )
+        except Exception as exc:
+            error_text = str(exc).lower()
+            if "duplicate" in error_text or "unique" in error_text or "23505" in error_text:
+                existing = await self.find_by_idempotency_key(
+                    candidate.idempotency_key,
+                    brand_id=brand_id,
+                    workspace_id=workspace_id,
+                )
+                if existing is not None and str(existing.source) == "scheduled_post":
+                    return existing
+                raise DuplicateJobError(
+                    message="Scheduled-post job idempotency identity conflict",
+                    context={"brand_id": brand_id, "workspace_id": workspace_id},
+                ) from exc
+            if isinstance(exc, DatabaseQueryError):
+                raise
+            raise DatabaseQueryError(
+                message="Failed to create scheduled-post automation job",
+                context={"job_id": job_id},
+                cause=exc,
+            ) from exc
+
     async def create_manual_job(
         self,
         brand_id: str,
