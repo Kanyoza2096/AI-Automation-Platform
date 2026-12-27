@@ -182,25 +182,25 @@ def test_topic_candidates_use_metadata_projection_and_exact_workspace_brand_scop
     rows = [
         {
             "id": "a-1", "brand_id": "brand-a", "workspace_id": "workspace-a",
-            "doc_type": "knowledge_chunk", "title": "Cache invalidation",
+            "doc_type": "knowledge_chunk",
             "metadata": {"title": "Cache invalidation", "theme": "system_design"},
             "content": "large body that must not be selected for topic discovery",
         },
         {
             "id": "b-1", "brand_id": "brand-a", "workspace_id": "workspace-b",
-            "doc_type": "knowledge_chunk", "title": "Other workspace",
+            "doc_type": "knowledge_chunk",
             "metadata": {"title": "Other workspace", "theme": "system_design"},
             "content": "must not leak",
         },
         {
             "id": "c-1", "brand_id": "brand-b", "workspace_id": "workspace-a",
-            "doc_type": "knowledge_chunk", "title": "Other brand",
+            "doc_type": "knowledge_chunk",
             "metadata": {"title": "Other brand", "theme": "system_design"},
             "content": "must not leak",
         },
         {
             "id": "d-1", "brand_id": "brand-a", "workspace_id": "workspace-a",
-            "doc_type": "knowledge_chunk", "title": "Other theme",
+            "doc_type": "knowledge_chunk",
             "metadata": {"title": "Other theme", "theme": "data_structures"},
             "content": "must not be selected",
         },
@@ -214,7 +214,8 @@ def test_topic_candidates_use_metadata_projection_and_exact_workspace_brand_scop
 
     assert [entry.id for entry in candidates] == ["a-1"]
     assert candidates[0].content == ""
-    assert client.queries[0].selected == "id,brand_id,workspace_id,doc_type,title,metadata"
+    assert client.queries[0].selected == "id,brand_id,workspace_id,doc_type,metadata"
+    assert candidates[0].title == "Cache invalidation"
     assert ("brand_id", "brand-a") in client.queries[0].filters
     assert ("workspace_id", "workspace-a") in client.queries[0].filters
     assert client.queries[0].in_filters == [
@@ -226,7 +227,7 @@ def test_bounded_topic_material_lookup_returns_only_matching_scoped_sources():
     rows = [
         {
             "id": "a-1", "brand_id": "brand-a", "workspace_id": "workspace-a",
-            "doc_type": "knowledge_chunk", "title": "Cache invalidation",
+            "doc_type": "knowledge_chunk",
             "content": "Cache invalidation prevents stale data from persisting.",
             "metadata": {"title": "Cache invalidation", "theme": "system_design"},
         },
@@ -254,7 +255,7 @@ def test_bounded_topic_material_lookup_returns_only_matching_scoped_sources():
     assert [entry.id for entry in entries] == ["a-1"]
     assert entries[0].content.startswith("Cache invalidation prevents")
     assert all(
-        query.selected == "id,workspace_id,brand_id,content,doc_type,title,metadata"
+        query.selected == "id,workspace_id,brand_id,content,doc_type,metadata"
         for query in client.queries
     )
     assert all(query.contains is None for query in client.queries)
