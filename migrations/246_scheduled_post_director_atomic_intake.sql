@@ -48,6 +48,7 @@ BEGIN
        AND s.workspace_id = v_workspace
        AND s.brand_id = v_brand
        AND s.status = 'queued'
+       AND NULLIF(btrim(s.caption), '') IS NOT NULL
        AND s.scheduled_for IS NOT NULL
        AND s.scheduled_for <= now()
        AND b.id::text = s.brand_id
@@ -344,3 +345,48 @@ GRANT EXECUTE ON FUNCTION public.recover_scheduled_post_director_claims(TEXT, TE
 
 COMMENT ON FUNCTION public.recover_scheduled_post_director_claims(TEXT, TEXT, INTEGER)
     IS 'Recovers only expired scheduled-post claims within the exact active workspace/brand scope; linked outbox work remains outbox-owned.';
+
+
+CREATE OR REPLACE FUNCTION public.list_due_scheduled_posts_for_director(
+    p_workspace_id TEXT,
+    p_brand_id TEXT,
+    p_limit INTEGER DEFAULT 5
+) RETURNS SETOF public.scheduled_posts
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $function$
+DECLARE
+    v_workspace TEXT := NULLIF(btrim(p_workspace_id), '');
+    v_brand TEXT := NULLIF(btrim(p_brand_id), '');
+BEGIN
+    IF v_workspace IS NULL OR lower(v_workspace) IN ('default', 'unbound', 'platform')
+       OR v_brand IS NULL THEN
+        RETURN;
+    END IF;
+
+    RETURN QUERY
+    SELECT s.*
+      FROM public.scheduled_posts AS s
+      JOIN public.brands AS b
+        ON b.id::text = s.brand_id
+       AND b.workspace_id::text = s.workspace_id
+     WHERE s.workspace_id = v_workspace
+       AND s.brand_id = v_brand
+       AND lower(COALESCE(b.status::text, '')) = 'active'
+       AND s.status = 'queued'
+       AND NULLIF(btrim(s.caption), '') IS NOT NULL
+       AND s.scheduled_for IS NOT NULL
+       AND s.scheduled_for <= now()
+     ORDER BY s.scheduled_for
+     LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 5), 50));
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.list_due_scheduled_posts_for_director(TEXT, TEXT, INTEGER)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.list_due_scheduled_posts_for_director(TEXT, TEXT, INTEGER)
+    TO service_role;
+
+COMMENT ON FUNCTION public.list_due_scheduled_posts_for_director(TEXT, TEXT, INTEGER)
+    IS 'Returns only due, non-empty scheduled-post candidates for one exact active workspace/brand scope.';
