@@ -10,12 +10,16 @@ def test_scheduled_claim_migration_has_atomic_claim_and_outbox_aware_recovery():
     assert "lease_expires_at" in sql
 
 
-def test_scheduler_no_longer_resets_processing_by_wall_clock():
+def test_legacy_scheduled_posts_queue_is_safe_held_before_claim_or_recovery():
     src = Path("scheduler/brand_scheduler.py").read_text()
-    assert 'rpc("recover_scheduled_post_claims"' in src
-    assert 'rpc("claim_scheduled_post"' in src
+    # The legacy queue lacks an identity-preserving Director intake contract.
+    # Until that exists, the scheduler must not recover or claim rows: doing so
+    # would mutate their lease without carrying the original row id/caption.
+    assert 'rpc("recover_scheduled_post_claims"' not in src
+    assert 'rpc("claim_scheduled_post"' not in src
+    assert "scheduled_post_identity_handoff_not_supported" in src
+    assert "queue remains " in src
     assert '.lt("started_at", stale_before)' not in src
-    assert 'eq("lease_owner", worker_id)' in src
 
 
 def test_scheduled_publish_uses_stable_idempotency_identity():
