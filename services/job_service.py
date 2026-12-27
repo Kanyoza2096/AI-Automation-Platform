@@ -883,6 +883,7 @@ class JobService:
                     .eq("brand_id", job.brand_id)
                     .eq("workspace_id", job.workspace_id)
                     .eq("status", old_status.value)
+                    .select("*")
                     .execute()
                 ),
             )
