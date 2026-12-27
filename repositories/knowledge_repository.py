@@ -218,12 +218,15 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
                             rows.append(KnowledgeEntry(**row))
                     if len(rows) >= bounded:
                         break
-                if len(rows) < bounded:
+                if not rows:
+                    # Legacy content-derived topics may not be represented in
+                    # title metadata. Keep that expensive substring fallback
+                    # exceptional; never scan content to pad an exact-title hit.
                     result = (
                         self.supabase.table("knowledge_entries").select("id,workspace_id,brand_id,content,doc_type,title,metadata")
                         .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
                         .ilike("content", f"%{topic[:180]}%")
-                        .limit(bounded - len(rows)).execute()
+                        .limit(bounded).execute()
                     )
                     for row in result.data or []:
                         rid = str(row.get("id") or "")
