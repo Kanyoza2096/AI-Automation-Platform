@@ -18,6 +18,7 @@ def test_director_handoff_binds_admitted_scheduled_post_to_exact_publish_payload
     assert 'source_row.get("caption") != scheduled_post_source.get("caption")' in endpoint
     assert 'scheduled_post_id=scheduled_post_id' in endpoint
     assert 'handoff_evidence["source_record"] = dict(scheduled_post_source)' in endpoint
+    assert '"scheduled_post_source_sha256"' in endpoint
 
 
 def test_outbox_revalidates_scheduled_post_source_before_provider_action():
@@ -32,4 +33,5 @@ def test_outbox_revalidates_scheduled_post_source_before_provider_action():
     assert '.eq("director_request_id", str(handoff.get("source_request_id")))' in validator
     assert '.eq("director_automation_job_id", str(item.automation_job_id or ""))' in validator
     assert 'source_row.get("caption") != source_record.get("caption")' in validator
+    assert 'scheduled_post_source_sha256' in validator
     assert 'scheduled_post_id=(item.payload or {}).get("scheduled_post_id")' in validator
