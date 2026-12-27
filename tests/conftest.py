@@ -1,9 +1,31 @@
 """Pytest configuration and fixtures for integration tests."""
 
 import asyncio
+import sys
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 from datetime import datetime, timezone
+
+
+@pytest.fixture(autouse=True)
+def reset_dead_letter_count_cache():
+    """Keep the process-wide DLQ count cache from leaking between tests.
+
+    Resolved through ``sys.modules`` on purpose: several CI workflows install
+    only ``pytest`` plus a couple of libraries, and importing the scheduler here
+    would drag pydantic (via ``models``) into every one of their sessions and
+    turn a fixture into a collection failure.
+    """
+    module = sys.modules.get("scheduler.brand_scheduler")
+    cache = getattr(module, "_DLQ_COUNT_CACHE", None) if module else None
+    if cache is not None:
+        cache.reset()
+    yield
+    module = sys.modules.get("scheduler.brand_scheduler")
+    cache = getattr(module, "_DLQ_COUNT_CACHE", None) if module else None
+    if cache is not None:
+        cache.reset()
 
 
 @pytest.fixture

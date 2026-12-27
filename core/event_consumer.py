@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import threading
 import time
 import asyncio
@@ -42,12 +43,30 @@ class EventConsumer:
     CORRELATION_WINDOW = 300        # 5 min window for correlation
     MAX_EVENT_AGE_HOURS = 24       # Reactive consumer must not drain stale history
 
-    def __init__(self, shared_bus=None, supabase_client=None):
+    # The only event columns this consumer reads. Everything else the poll would
+    # otherwise transfer (claim bookkeeping, producer provenance, envelope ids)
+    # is written by this class or verified elsewhere.
+    POLLED_EVENT_COLUMNS = "id,event_type,source_service,payload,created_at"
+
+    # Empty polls are the common case; each one is a database round trip.
+    IDLE_POLL_MIN_SECONDS = 10.0    # First empty poll waits the historical 10s
+    IDLE_POLL_MAX_SECONDS = 30.0    # Ceiling while the durable backlog is empty
+    POLL_ERROR_BACKOFF_MAX_SECONDS = 60.0
+    POLL_JITTER_RATIO = 0.15
+
+    def __init__(
+        self,
+        shared_bus=None,
+        supabase_client=None,
+        *,
+        sleep_func: Optional[Callable[[float], None]] = None,
+    ):
         self.shared_bus = shared_bus
         self.supabase = supabase_client
 
         self._running = False
         self._thread = None
+        self._sleep: Callable[[float], None] = sleep_func or time.sleep
 
         # Failure tracking
         self._failure_counts: Dict[str, int] = defaultdict(int)
@@ -80,50 +99,90 @@ class EventConsumer:
             self._thread.join(timeout=3)
 
     def _consume_loop(self) -> None:
+        idle_delay = self.IDLE_POLL_MIN_SECONDS
+        error_delay = self.IDLE_POLL_MIN_SECONDS
         while self._running:
             try:
-                self._poll_events()
+                processed = self._poll_events() or 0
+            except Exception:
+                logger.exception("Event Consumer error")
+                self._sleep(self._jittered_delay(error_delay))
+                error_delay = self._next_backoff(
+                    error_delay, self.POLL_ERROR_BACKOFF_MAX_SECONDS,
+                )
+                continue
+            error_delay = self.IDLE_POLL_MIN_SECONDS
+            try:
                 self._check_correlations()
                 self._check_rate_limits()
             except Exception:
                 logger.exception("Event Consumer error")
-            time.sleep(10)
 
-    def _poll_events(self) -> None:
-        """Poll for new events and react."""
+            if processed:
+                # Work was available: reset the idle ladder. Deliberately keep
+                # the historical minimum interval between polls - a handler that
+                # rejects an event releases its claim, which makes the same row
+                # immediately re-claimable, so re-polling with no delay would
+                # turn one stuck event into a claim/release storm.
+                idle_delay = self.IDLE_POLL_MIN_SECONDS
+                self._sleep(self._jittered_delay(idle_delay))
+                continue
+
+            self._sleep(self._jittered_delay(idle_delay))
+            idle_delay = self._next_backoff(idle_delay, self.IDLE_POLL_MAX_SECONDS)
+
+    @staticmethod
+    def _next_backoff(current: float, maximum: float) -> float:
+        """Grow a poll delay with a ceiling; never shrink below the base."""
+        return min(maximum, max(EventConsumer.IDLE_POLL_MIN_SECONDS, current * 2.0))
+
+    @staticmethod
+    def _jittered_delay(delay: float) -> float:
+        """Desynchronize replicas while keeping the delay bounded."""
+        spread = EventConsumer.POLL_JITTER_RATIO
+        return delay * random.uniform(1.0 - spread, 1.0 + spread)
+
+    def _poll_events(self) -> int:
+        """Poll for new events and react. Returns the number of events dispatched.
+
+        Raises on a failed poll so the loop can apply bounded error backoff.
+        Claim/lease/acknowledgement semantics are unchanged: an event is only
+        processed after this consumer owns the claim.
+        """
         if not self.supabase:
-            return
+            return 0
 
-        try:
-            # SharedEventBus v2 writes to the canonical `events` table and
-            # uses `event_type`; the legacy consumer used the removed
-            # `shared_event_bus`/`event_name` contract and therefore silently
-            # missed every cross-process event.
-            now = datetime.now(timezone.utc)
-            cutoff = (now - timedelta(minutes=5)).isoformat()
-            event_cutoff = (
-                now - timedelta(hours=self.MAX_EVENT_AGE_HOURS)
-            ).isoformat()
-            result = self.supabase.table("events") \
-                .select("*") \
-                .eq("processed", False) \
-                .gte("created_at", event_cutoff) \
-                .or_(f"claimed_at.is.null,claimed_at.lt.{cutoff}") \
-                .order("created_at") \
-                .limit(100) \
-                .execute()
+        # SharedEventBus v2 writes to the canonical `events` table and
+        # uses `event_type`; the legacy consumer used the removed
+        # `shared_event_bus`/`event_name` contract and therefore silently
+        # missed every cross-process event.
+        #
+        # Only these columns are transferred: the consumer never reads the claim
+        # bookkeeping it just wrote, and it never inspects producer provenance,
+        # so selecting them would only move dead bytes on every poll.
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(minutes=5)).isoformat()
+        event_cutoff = (now - timedelta(hours=self.MAX_EVENT_AGE_HOURS)).isoformat()
+        result = self.supabase.table("events") \
+            .select(self.POLLED_EVENT_COLUMNS) \
+            .eq("processed", False) \
+            .gte("created_at", event_cutoff) \
+            .or_(f"claimed_at.is.null,claimed_at.lt.{cutoff}") \
+            .order("created_at") \
+            .limit(100) \
+            .execute()
 
-            for event in result.data or []:
-                event_id = event.get("id")
-                if not event_id or not self._claim_event(event_id):
-                    continue
-                normalized = dict(event)
-                normalized.setdefault("event_name", normalized.get("event_type", ""))
-                normalized.setdefault("source_service", normalized.get("source", "unknown"))
-                self._process_event(normalized)
-
-        except Exception as exc:
-            logger.error("Event polling failed: %s", exc)
+        dispatched = 0
+        for event in result.data or []:
+            event_id = event.get("id")
+            if not event_id or not self._claim_event(event_id):
+                continue
+            normalized = dict(event)
+            normalized.setdefault("event_name", normalized.get("event_type", ""))
+            normalized.setdefault("source_service", normalized.get("source", "unknown"))
+            self._process_event(normalized)
+            dispatched += 1
+        return dispatched
 
     def _process_event(self, event: Dict[str, Any]) -> None:
         """Process a single event and trigger appropriate reaction."""

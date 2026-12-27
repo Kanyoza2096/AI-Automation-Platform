@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import threading
 import uuid
 import base64
@@ -68,6 +69,13 @@ class OutboxItem:
 
 
 class PublishOutbox:
+    # An empty claim is the common case and each one is an RPC round trip.
+    # New work wakes the drainer instead of waiting for the next poll, so a
+    # longer idle interval costs no latency for a fresh enqueue.
+    IDLE_DRAIN_MIN_SECONDS = 5.0
+    IDLE_DRAIN_MAX_SECONDS = 15.0
+    DRAIN_JITTER_RATIO = 0.15
+
     def __init__(self, supabase_client=None) -> None:
         self._db = supabase_client
         self._lock = threading.RLock()
@@ -75,6 +83,9 @@ class PublishOutbox:
         self._drainer_task: Optional[asyncio.Task] = None
         self._running = False
         self._container = None
+        self._wake_event: Optional[asyncio.Event] = None
+        self._drainer_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._drain_jitter_ratio = self.DRAIN_JITTER_RATIO
 
     def set_supabase(self, client) -> None:
         self._db = client
@@ -218,6 +229,7 @@ class PublishOutbox:
         with self._lock:
             self._mem[item.id] = item
         if not self._db:
+            self._signal_if_claimable(item)
             return
         try:
             row = {
@@ -252,7 +264,21 @@ class PublishOutbox:
         except Exception as exc:
             if self._is_production():
                 raise RuntimeError(f"Durable publish outbox persistence failed: {exc}") from exc
+            # Development keeps the memory claim fallback, so the item is still
+            # claimable even though the row did not land.
             logger.debug("outbox db save soft: %s", exc)
+        # Deliberately last: a wake raised before the upsert let the drainer run
+        # the claim RPC against a row that did not exist yet, find nothing and
+        # go back to sleep - while the successful upsert raised no second wake,
+        # so a fresh intent waited out the whole idle delay. By now the row is
+        # durable, or the caller has been told persistence failed.
+        self._signal_if_claimable(item)
+
+    def _signal_if_claimable(self, item: OutboxItem) -> None:
+        """Wake a sleeping drainer only when the saved row is claimable work."""
+        if item.status != "pending" or item.attempts >= item.max_attempts:
+            return
+        self._signal_drainer()
 
     def list_for_workspace(self, workspace_id: str, limit: int = 50) -> List[OutboxItem]:
         """Tenant-scoped listing only."""
@@ -922,26 +948,90 @@ class PublishOutbox:
                 fail += 1
         return {"claimed": len(batch), "published": ok, "failed": fail}
 
-    async def start_drainer(self, interval_seconds: float = 5.0) -> None:
+    def _signal_drainer(self) -> None:
+        """Wake a sleeping drainer. Safe to call from any thread.
+
+        Enqueue and save both run on whatever thread the caller uses (including
+        a worker thread), so the wake is scheduled onto the drainer's loop
+        rather than touching the event from outside it.
+        """
+        event = self._wake_event
+        loop = self._drainer_loop
+        if event is None or loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            # The loop has already closed; no drainer is waiting on it.
+            return
+
+    async def _wait_for_work_or_timeout(self, delay: float) -> bool:
+        """Sleep up to ``delay``; return True when an enqueue/save woke us."""
+        event = self._wake_event
+        if event is None:
+            await asyncio.sleep(delay)
+            return False
+        try:
+            await asyncio.wait_for(event.wait(), timeout=delay)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
+    @staticmethod
+    def _next_drain_delay(current: float, minimum: float, maximum: float) -> float:
+        return min(maximum, max(minimum, current * 2.0))
+
+    def _jittered_drain_delay(self, delay: float) -> float:
+        spread = self._drain_jitter_ratio
+        return delay * random.uniform(1.0 - spread, 1.0 + spread)
+
+    async def start_drainer(
+        self, interval_seconds: float = IDLE_DRAIN_MIN_SECONDS,
+    ) -> None:
         if self._running:
             return
         self._running = True
+        idle_min = max(0.1, float(interval_seconds))
+        idle_max = max(idle_min, float(self.IDLE_DRAIN_MAX_SECONDS))
+        self._wake_event = asyncio.Event()
+        try:
+            self._drainer_loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - start_drainer is awaited in a loop
+            self._drainer_loop = None
 
         async def loop():
+            idle_delay = idle_min
+            error_delay = idle_min
             while self._running:
+                # Clear before claiming so a wake that arrives while this
+                # iteration is working is still honoured by the next wait.
+                self._wake_event.clear()
                 try:
                     stats = await self.drain_once()
+                    error_delay = idle_min
                     if stats["claimed"]:
                         logger.info("Outbox drain: %s", stats)
+                        idle_delay = idle_min
+                        continue
+                    delay = self._jittered_drain_delay(idle_delay)
+                    idle_delay = self._next_drain_delay(idle_delay, idle_min, idle_max)
+                except asyncio.CancelledError:
+                    break
                 except Exception as exc:
                     logger.debug("Outbox drain soft: %s", exc)
-                await asyncio.sleep(interval_seconds)
+                    delay = self._jittered_drain_delay(error_delay)
+                    error_delay = self._next_drain_delay(error_delay, idle_min, idle_max)
+                    idle_delay = idle_min
+                await self._wait_for_work_or_timeout(delay)
 
         self._drainer_task = asyncio.create_task(loop(), name="publish-outbox-drainer")
         logger.info("Publish outbox drainer started")
 
     async def stop_drainer(self) -> None:
         self._running = False
+        # A sleeping drainer must observe the stop flag now, not after its
+        # idle delay elapses.
+        self._signal_drainer()
         if self._drainer_task:
             self._drainer_task.cancel()
             try:
@@ -951,6 +1041,8 @@ class PublishOutbox:
             except Exception:
                 pass
             self._drainer_task = None
+        self._wake_event = None
+        self._drainer_loop = None
 
 
 publish_outbox = PublishOutbox()

@@ -390,6 +390,13 @@ def _configure_middleware(app: FastAPI) -> None:
         logger.debug("Telemetry span middleware not available.", exc_info=True)
 
 
+def _configure_response_compression(app: FastAPI) -> bool:
+    """Compress large responses when the caller accepts gzip (see the module)."""
+    from middleware.response_compression import configure_response_compression
+
+    return configure_response_compression(app)
+
+
 def _configure_cors(app: FastAPI) -> None:
     """Configure CORS according to environment."""
     if settings.is_production:
@@ -1711,6 +1718,11 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url="/openapi.json" if settings.is_development else None,
     )
+
+    # Compression sits directly above the router: installed first, so every
+    # middleware added below is outside it and its response body still carries
+    # the length Starlette needs to skip small payloads.
+    _configure_response_compression(app)
 
     app.state.boot_completed = False
     app.state.container = None
