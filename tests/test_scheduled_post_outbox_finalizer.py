@@ -86,6 +86,7 @@ def test_scheduled_post_finalizer_confirms_exact_tenant_row():
 
     assert outbox._finalize_scheduled_post(item, "published") is True
     assert row["status"] == "published"
+    assert row["outbox_id"] == item.id
     assert item.payload["scheduled_post_finalization"]["status"] == "confirmed"
 
 
