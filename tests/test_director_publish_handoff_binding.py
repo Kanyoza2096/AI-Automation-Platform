@@ -36,14 +36,41 @@ def _evidence_parameters(*, trigger_source: str = "scheduled") -> dict:
     }
 
 
-def _outbox_item(*, automation_job_id: str | None = "job-a") -> OutboxItem:
+def _outbox_item(
+    *, automation_job_id: str | None = "job-a",
+    scheduled_post_id: str | None = None,
+) -> OutboxItem:
     decision_parameters = _director_handoff_authorization_parameters(
         brand_id="brand-a",
         platform="facebook",
         topic=TOPIC,
         caption=CAPTION,
         automation_job_id=automation_job_id,
+        scheduled_post_id=scheduled_post_id,
     )
+    handoff_action_parameters = _evidence_parameters()
+    handoff_action_parameters["scheduled_post_id"] = scheduled_post_id
+    handoff_evidence = {
+        "mission_id": "mission-a",
+        "workspace_plan_id": "plan-a",
+        "trigger_source": "scheduled",
+        "director_agent_id": "director-a",
+        "draft_task_id": "draft-task",
+        "knowledge_task_id": "kb-task",
+        "plan_fingerprint": "a" * 64,
+        "knowledge_evidence": [{"ref": "kdo-kb:entry-123", "title": "KB entry"}],
+        "caption_sha256": hashlib.sha256(CAPTION.encode("utf-8")).hexdigest(),
+        "action_parameters": handoff_action_parameters,
+        "decision_parameters": decision_parameters,
+    }
+    if scheduled_post_id is not None:
+        handoff_evidence["source_request_id"] = "request-a"
+        handoff_evidence["source_record"] = {
+            "type": "scheduled_post",
+            "id": scheduled_post_id,
+            "caption": "original scheduled caption",
+            "scheduled_for": "2026-12-27T16:30:00+00:00",
+        }
     return OutboxItem(
         id="obx-director-a",
         workspace_id="ws-a",
@@ -57,19 +84,8 @@ def _outbox_item(*, automation_job_id: str | None = "job-a") -> OutboxItem:
         risk_level="low",
         automation_job_id=automation_job_id,
         payload={
-            "director_handoff": {
-                "mission_id": "mission-a",
-                "workspace_plan_id": "plan-a",
-                "trigger_source": "scheduled",
-                "director_agent_id": "director-a",
-                "draft_task_id": "draft-task",
-                "knowledge_task_id": "kb-task",
-                "plan_fingerprint": "a" * 64,
-                "knowledge_evidence": [{"ref": "kdo-kb:entry-123", "title": "KB entry"}],
-                "caption_sha256": hashlib.sha256(CAPTION.encode("utf-8")).hexdigest(),
-                "action_parameters": _evidence_parameters(),
-                "decision_parameters": decision_parameters,
-            }
+            **({"scheduled_post_id": scheduled_post_id} if scheduled_post_id is not None else {}),
+            "director_handoff": handoff_evidence,
         },
     )
 
@@ -354,3 +370,31 @@ def test_outbox_replay_reuses_one_durable_item_per_mission():
     )
     assert replay.id == first.id
     assert replay.decision_id == "decision-a"
+
+
+def test_scheduled_post_id_is_part_of_the_canonical_publish_authorization():
+    params = _director_handoff_authorization_parameters(
+        brand_id="brand-a",
+        platform="facebook",
+        topic=TOPIC,
+        caption=CAPTION,
+        automation_job_id="job-a",
+        scheduled_post_id="scheduled-row-42",
+    )
+    assert params["scheduled_post_id"] == "scheduled-row-42"
+
+
+def test_director_outbox_rejects_scheduled_post_id_without_matching_source_record():
+    item = _outbox_item(scheduled_post_id="scheduled-row-42")
+    item.payload["director_handoff"].pop("source_record")
+    outbox = PublishOutbox()
+    with pytest.raises(RuntimeError, match="source identity is incomplete"):
+        outbox._validate_director_handoff(item)
+
+
+def test_director_outbox_rejects_source_record_for_different_scheduled_post():
+    item = _outbox_item(scheduled_post_id="scheduled-row-42")
+    item.payload["director_handoff"]["source_record"]["id"] = "different-row"
+    outbox = PublishOutbox()
+    with pytest.raises(RuntimeError, match="source identity is incomplete"):
+        outbox._validate_director_handoff(item)
