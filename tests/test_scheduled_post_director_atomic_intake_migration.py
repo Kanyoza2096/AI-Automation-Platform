@@ -14,7 +14,7 @@ def test_scheduled_post_director_claim_is_workspace_brand_bound_and_fail_closed(
     assert "b.workspace_id::text = s.workspace_id" in sql
     assert "lower(COALESCE(b.status::text, '')) = 'active'" in sql
     assert "s.status = 'queued'" in sql
-    assert "FOR PUBLIC, anon, authenticated" in sql
+    assert "FROM PUBLIC, anon, authenticated" in sql
     assert "TO service_role" in sql
 
 
