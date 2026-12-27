@@ -25,3 +25,21 @@ def test_invalid_scheduled_post_identity_errors_are_held_not_silently_acked():
         "scheduled_post_request_identity_invalid",
     ):
         assert f'"{reason}"' in source
+
+
+def test_event_consumer_durably_holds_permanent_source_conflicts():
+    source = Path("core/event_consumer.py").read_text()
+    for reason in (
+        "scheduled_post_source_row_missing",
+        "scheduled_post_source_identity_conflict",
+        "scheduled_post_replay_identity_conflict",
+    ):
+        assert f'"{reason}"' in source
+    assert "return await persist_intake_hold(raised_reason)" in source
+
+
+def test_event_consumer_acknowledges_expired_lease_for_fresh_scheduler_reclaim():
+    source = Path("core/event_consumer.py").read_text()
+    assert '"scheduled_post_claim_lease_invalid"' in source
+    assert "awaiting fresh scheduler claim" in source
+    assert "Ack this delivery" in source
