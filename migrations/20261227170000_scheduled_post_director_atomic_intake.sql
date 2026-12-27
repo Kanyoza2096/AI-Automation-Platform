@@ -270,6 +270,27 @@ BEGIN
         last_seen_at = now()
     RETURNING hold_id INTO v_hold_id;
 
+    -- Quarantine the exact source row as well as the request. This prevents a
+    -- permanent identity conflict from being requeued and retried forever.
+    IF jsonb_typeof(p_request->'source_record') = 'object'
+       AND p_request->'source_record'->>'type' = 'scheduled_post'
+       AND NULLIF(btrim(p_request->'source_record'->>'id'), '') IS NOT NULL THEN
+        UPDATE public.scheduled_posts AS s
+           SET status = 'held_for_reconciliation',
+               error = p_reason_code,
+               lease_token = NULL,
+               lease_owner = NULL,
+               lease_expires_at = NULL
+          FROM public.brands AS b
+         WHERE s.id = p_request->'source_record'->>'id'
+           AND s.workspace_id = v_workspace
+           AND s.brand_id = v_brand
+           AND b.id::text = s.brand_id
+           AND b.workspace_id::text = s.workspace_id
+           AND s.status IN ('queued', 'processing', 'director_pending')
+           AND s.outbox_id IS NULL;
+    END IF;
+
     RETURN jsonb_build_object(
         'held', true,
         'status', 'held_for_reconciliation',
