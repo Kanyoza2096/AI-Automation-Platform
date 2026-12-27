@@ -590,6 +590,64 @@ class PublishOutbox:
             raise RuntimeError("Director outbox handoff evidence is malformed")
         action_parameters = handoff.get("action_parameters")
         evidence = handoff.get("knowledge_evidence")
+        scheduled_post_id = (item.payload or {}).get("scheduled_post_id")
+        source_record = handoff.get("source_record")
+        if scheduled_post_id is not None:
+            if (
+                not isinstance(source_record, Mapping)
+                or set(source_record) != {"type", "id", "caption", "scheduled_for"}
+                or source_record.get("type") != "scheduled_post"
+                or str(source_record.get("id") or "") != str(scheduled_post_id)
+                or not isinstance(source_record.get("caption"), str)
+                or not source_record.get("caption").strip()
+                or not isinstance(source_record.get("scheduled_for"), str)
+                or not str(handoff.get("source_request_id") or "").strip()
+                or action_parameters.get("scheduled_post_id") != scheduled_post_id
+            ):
+                raise RuntimeError("Director outbox scheduled-post source identity is incomplete")
+            if self._db is None:
+                raise RuntimeError("Director outbox scheduled-post source storage is unavailable")
+            try:
+                source_response = self._db.table("scheduled_posts").select(
+                    "id,workspace_id,brand_id,caption,scheduled_for,status,"
+                    "director_request_id,director_automation_job_id"
+                ).eq("id", str(scheduled_post_id)).eq(
+                    "workspace_id", item.workspace_id
+                ).eq("brand_id", item.brand_id).eq(
+                    "status", "director_pending"
+                ).eq("director_request_id", str(handoff.get("source_request_id"))).eq(
+                    "director_automation_job_id", str(item.automation_job_id or "")
+                ).limit(2).execute()
+                source_rows = getattr(source_response, "data", None) or []
+                if isinstance(source_rows, Mapping):
+                    source_rows = [source_rows]
+                if len(source_rows) != 1:
+                    raise RuntimeError("Director outbox scheduled-post source row is not pending for this mission")
+                source_row = source_rows[0]
+                source_time = datetime.fromisoformat(
+                    str(source_record["scheduled_for"]).replace("Z", "+00:00")
+                )
+                stored_time = datetime.fromisoformat(
+                    str(source_row.get("scheduled_for") or "").replace("Z", "+00:00")
+                )
+                if source_time.tzinfo is None or stored_time.tzinfo is None:
+                    raise ValueError("timezone_required")
+                if (
+                    source_row.get("id") != scheduled_post_id
+                    or source_row.get("workspace_id") != item.workspace_id
+                    or str(source_row.get("brand_id")) != str(item.brand_id)
+                    or source_row.get("caption") != source_record.get("caption")
+                    or stored_time.astimezone(timezone.utc) != source_time.astimezone(timezone.utc)
+                    or source_row.get("director_request_id") != handoff.get("source_request_id")
+                    or source_row.get("director_automation_job_id") != item.automation_job_id
+                ):
+                    raise RuntimeError("Director outbox scheduled-post source identity changed")
+            except Exception as exc:
+                if isinstance(exc, RuntimeError):
+                    raise
+                raise RuntimeError("Director outbox scheduled-post source verification failed") from exc
+        elif source_record is not None:
+            raise RuntimeError("Director outbox source record has no scheduled_post_id")
         if (not isinstance(action_parameters, Mapping) or not isinstance(evidence, list) or not evidence
             or handoff.get("trigger_source") not in {"manual", "scheduled"}
             or not re.fullmatch(r"[0-9a-f]{64}", str(handoff.get("plan_fingerprint") or ""))
