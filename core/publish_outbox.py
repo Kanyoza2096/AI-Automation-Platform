@@ -567,7 +567,15 @@ class PublishOutbox:
                 update["completed_at"] = datetime.now(timezone.utc).isoformat()
             elif error:
                 update["error"] = str(error)[:500]
-            self._db.table("scheduled_posts").update(update).eq("id", scheduled_post_id).in_("status", ["processing", "outbox_pending"]).execute()
+            self._db.table("scheduled_posts").update(update).eq(
+                "id", scheduled_post_id
+            ).eq(
+                "workspace_id", item.workspace_id
+            ).eq(
+                "brand_id", item.brand_id
+            ).in_(
+                "status", ["processing", "outbox_pending", "director_pending"]
+            ).execute()
         except Exception as exc:
             logger.error("Scheduled post finalization failed id=%s status=%s: %s", scheduled_post_id, status, exc)
 
