@@ -181,3 +181,105 @@ COMMENT ON FUNCTION public.claim_scheduled_post_for_director(TEXT, TEXT, TEXT, T
     IS 'Atomically claims one due scheduled_posts row only for its exact active workspace/brand scope.';
 COMMENT ON FUNCTION public.record_director_scheduled_post_mission_request(JSONB, TEXT)
     IS 'Atomically persists the existing archive-aware Director inbox receipt and transitions the exact leased scheduled_posts source row to director_pending.';
+
+
+-- Extend the existing durable conflict quarantine with the source-row failures
+-- introduced by this migration. The EventConsumer acknowledges a permanent
+-- conflict only after this hold receipt is durably recorded.
+ALTER TABLE public.director_scheduled_mission_intake_holds
+    DROP CONSTRAINT IF EXISTS director_scheduled_mission_intake_holds_reason_code_check;
+ALTER TABLE public.director_scheduled_mission_intake_holds
+    ADD CONSTRAINT director_scheduled_mission_intake_holds_reason_code_check
+    CHECK (reason_code IN (
+        'idempotency_fingerprint_conflict',
+        'automation_job_scope_or_state_mismatch',
+        'brand_workspace_mismatch',
+        'request_identity_conflict',
+        'request_identity_invalid',
+        'request_schema_invalid',
+        'scheduled_post_source_or_lease_invalid',
+        'scheduled_post_source_identity_invalid',
+        'scheduled_post_source_timestamp_invalid',
+        'scheduled_post_request_identity_invalid',
+        'scheduled_post_source_row_missing',
+        'scheduled_post_source_identity_conflict',
+        'scheduled_post_replay_identity_conflict'
+    ));
+
+CREATE OR REPLACE FUNCTION public.record_director_scheduled_mission_intake_hold(
+    p_request JSONB,
+    p_reason_code TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $function$
+DECLARE
+    v_workspace TEXT;
+    v_brand TEXT;
+    v_request_id TEXT;
+    v_idempotency_key TEXT;
+    v_fingerprint TEXT;
+    v_hold_id BIGINT;
+BEGIN
+    IF jsonb_typeof(p_request) IS DISTINCT FROM 'object' THEN
+        RETURN jsonb_build_object('held', false, 'error', 'request_payload_invalid');
+    END IF;
+
+    v_workspace := NULLIF(btrim(p_request->>'workspace_id'), '');
+    v_brand := NULLIF(btrim(p_request->>'brand_id'), '');
+    v_request_id := NULLIF(btrim(p_request->>'request_id'), '');
+    v_idempotency_key := NULLIF(btrim(p_request->>'idempotency_key'), '');
+    v_fingerprint := NULLIF(btrim(p_request->>'request_fingerprint'), '');
+
+    IF v_workspace IS NULL OR lower(v_workspace) IN ('default', 'unbound', 'platform')
+       OR v_brand IS NULL OR v_request_id IS NULL OR v_idempotency_key IS NULL
+       OR v_fingerprint IS NULL OR v_fingerprint !~ '^[0-9a-f]{64}$'
+       OR p_reason_code NOT IN (
+           'idempotency_fingerprint_conflict',
+           'automation_job_scope_or_state_mismatch',
+           'brand_workspace_mismatch',
+           'request_identity_conflict',
+           'request_identity_invalid',
+           'request_schema_invalid',
+           'scheduled_post_source_or_lease_invalid',
+           'scheduled_post_source_identity_invalid',
+           'scheduled_post_source_timestamp_invalid',
+           'scheduled_post_request_identity_invalid',
+           'scheduled_post_source_row_missing',
+           'scheduled_post_source_identity_conflict',
+           'scheduled_post_replay_identity_conflict'
+       ) THEN
+        RETURN jsonb_build_object('held', false, 'error', 'hold_identity_invalid');
+    END IF;
+
+    INSERT INTO public.director_scheduled_mission_intake_holds (
+        workspace_id, brand_id, request_id, idempotency_key,
+        request_fingerprint, reason_code, payload
+    ) VALUES (
+        v_workspace, v_brand, v_request_id, v_idempotency_key,
+        v_fingerprint, p_reason_code, p_request
+    )
+    ON CONFLICT (workspace_id, request_id, request_fingerprint)
+    DO UPDATE SET
+        reason_code = EXCLUDED.reason_code,
+        payload = EXCLUDED.payload,
+        occurrence_count = public.director_scheduled_mission_intake_holds.occurrence_count + 1,
+        last_seen_at = now()
+    RETURNING hold_id INTO v_hold_id;
+
+    RETURN jsonb_build_object(
+        'held', true,
+        'status', 'held_for_reconciliation',
+        'hold_id', v_hold_id,
+        'request_id', v_request_id,
+        'reason_code', p_reason_code
+    );
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.record_director_scheduled_mission_intake_hold(JSONB, TEXT)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_director_scheduled_mission_intake_hold(JSONB, TEXT)
+    TO service_role;
