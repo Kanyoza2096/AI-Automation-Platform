@@ -141,13 +141,13 @@ def build_scheduled_mission_request(
         },
     }
     if scheduled_post_id is not None or scheduled_post_caption is not None or scheduled_post_scheduled_for is not None:
-        if not all(isinstance(item, str) for item in (
+        if any(item is not None and not isinstance(item, str) for item in (
             scheduled_post_id, scheduled_post_caption, scheduled_post_scheduled_for,
         )):
             raise ValueError("scheduled_mission_source_record_fields_must_be_text")
-        source_id = scheduled_post_id.strip()
-        caption = scheduled_post_caption.strip()
-        scheduled_for_value = scheduled_post_scheduled_for.strip()
+        source_id = str(scheduled_post_id or "").strip()
+        caption = str(scheduled_post_caption or "").strip()
+        scheduled_for_value = str(scheduled_post_scheduled_for or "").strip()
         if not source_id or len(source_id) > 128:
             raise ValueError("scheduled_mission_source_record_id_invalid")
         if not caption or len(caption) > 5000:
