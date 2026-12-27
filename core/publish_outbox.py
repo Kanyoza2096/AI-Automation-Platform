@@ -577,6 +577,8 @@ class PublishOutbox:
                     "workspace_id", item.workspace_id
                 ).eq(
                     "brand_id", item.brand_id
+                ).or_(
+                    f"outbox_id.is.null,outbox_id.eq.{item.id}"
                 ).in_(
                     "status", ["processing", "outbox_pending", "director_pending", status]
                 ).select("id,status").execute()
