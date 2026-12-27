@@ -11,6 +11,7 @@ def test_scheduled_post_finalizer_accepts_director_pending_and_enforces_tenant_s
     assert '.eq("brand_id", item.brand_id)' in method
     assert '"director_pending"' in method
     assert '.select("id,status").execute()' in method
+    assert 'update = {"status": status, "outbox_id": item.id}' in method
     assert '"reconciliation_required"' in method
 
 
