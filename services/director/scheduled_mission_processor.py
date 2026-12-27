@@ -1199,6 +1199,7 @@ class ScheduledMissionProposalProcessor:
                     "request_fingerprint": request["request_fingerprint"],
                 }
             } if request.get("trigger_source") == "scheduled" else {}),
+            **({"source_record": dict(request["source_record"])} if isinstance(request.get("source_record"), Mapping) else {}),
             "trigger_source": str(request.get("trigger_source") or "scheduled"),
             **({"publication_intent": True} if request.get("trigger_source") == "manual" and request.get("publication_intent") is True else {}),
             **({"scheduled_slot": dict(request["scheduled_slot"])} if isinstance(request.get("scheduled_slot"), Mapping) else {}),
