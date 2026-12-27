@@ -10,3 +10,96 @@ def test_scheduled_post_finalizer_accepts_director_pending_and_enforces_tenant_s
     assert '.eq("workspace_id", item.workspace_id)' in method
     assert '.eq("brand_id", item.brand_id)' in method
     assert '"director_pending"' in method
+    assert '.select("id,status").execute()' in method
+    assert '"reconciliation_required"' in method
+
+
+from types import SimpleNamespace
+
+from core.publish_outbox import OutboxItem, PublishOutbox
+
+
+class _FinalizerQuery:
+    def __init__(self, row):
+        self.row = row
+        self.filters = {}
+        self.allowed_statuses = None
+        self.update_values = {}
+
+    def update(self, values):
+        self.update_values = values
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def in_(self, key, values):
+        assert key == "status"
+        self.allowed_statuses = values
+        return self
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        matches = all(self.row.get(key) == value for key, value in self.filters.items())
+        matches = matches and self.row.get("status") in (self.allowed_statuses or [])
+        if not matches:
+            return SimpleNamespace(data=[])
+        self.row.update(self.update_values)
+        return SimpleNamespace(data=[{"id": self.row["id"], "status": self.row["status"]}])
+
+
+class _FinalizerDB:
+    def __init__(self, row):
+        self.query = _FinalizerQuery(row)
+
+    def table(self, _name):
+        return self.query
+
+
+def _finalizer_item():
+    return OutboxItem(
+        id="outbox-a",
+        workspace_id="workspace-a",
+        decision_id="decision-a",
+        correlation_id="correlation-a",
+        brand_id="brand-a",
+        platform="facebook",
+        caption="caption",
+        topic="topic",
+        payload={"scheduled_post_id": "scheduled-row-a"},
+    )
+
+
+def test_scheduled_post_finalizer_confirms_exact_tenant_row():
+    row = {
+        "id": "scheduled-row-a",
+        "workspace_id": "workspace-a",
+        "brand_id": "brand-a",
+        "status": "director_pending",
+    }
+    outbox = PublishOutbox()
+    outbox._db = _FinalizerDB(row)
+    item = _finalizer_item()
+
+    assert outbox._finalize_scheduled_post(item, "published") is True
+    assert row["status"] == "published"
+    assert item.payload["scheduled_post_finalization"]["status"] == "confirmed"
+
+
+def test_scheduled_post_finalizer_records_reconciliation_on_scope_mismatch():
+    row = {
+        "id": "scheduled-row-a",
+        "workspace_id": "workspace-other",
+        "brand_id": "brand-a",
+        "status": "director_pending",
+    }
+    outbox = PublishOutbox()
+    outbox._db = _FinalizerDB(row)
+    item = _finalizer_item()
+
+    assert outbox._finalize_scheduled_post(item, "published") is False
+    assert row["status"] == "director_pending"
+    assert item.payload["scheduled_post_finalization"]["status"] == "reconciliation_required"
