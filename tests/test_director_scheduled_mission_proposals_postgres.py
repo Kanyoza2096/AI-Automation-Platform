@@ -104,7 +104,8 @@ def schema():
                 scheduled_for TIMESTAMPTZ,
                 status TEXT NOT NULL,
                 started_at TIMESTAMPTZ,
-                outbox_id TEXT
+                outbox_id TEXT,
+                error TEXT
             );
         """)
         for migration in MIGRATIONS:
