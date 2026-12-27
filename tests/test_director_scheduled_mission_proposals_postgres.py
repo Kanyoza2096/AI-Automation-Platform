@@ -991,3 +991,30 @@ def test_blank_caption_scheduled_post_is_neither_listed_nor_claimed():
     assert listed == 0
     assert claim is None
     assert status == "queued"
+
+
+def test_expired_scheduled_post_with_linked_outbox_recovers_to_outbox_pending():
+    with psycopg.connect(DSN) as conn:
+        request, source_id = _seed_scheduled_post_request(conn)
+        _claim_scheduled_post(conn, request)
+        conn.execute(
+            """
+            UPDATE public.scheduled_posts
+               SET outbox_id = 'outbox-linked',
+                   lease_expires_at = now() - interval '1 second'
+             WHERE id=%s
+            """,
+            (source_id,),
+        )
+        recovered = conn.execute(
+            """
+            SELECT * FROM public.recover_scheduled_post_director_claims(%s, %s, 10)
+            """,
+            (request["workspace_id"], request["brand_id"]),
+        ).fetchall()
+        status = conn.execute(
+            "SELECT status FROM public.scheduled_posts WHERE id=%s",
+            (source_id,),
+        ).fetchone()[0]
+    assert (source_id, "outbox_pending") in recovered
+    assert status == "outbox_pending"
