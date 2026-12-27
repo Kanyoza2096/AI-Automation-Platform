@@ -402,8 +402,8 @@ class EventConsumer:
                         None,
                     )
                     if raised_reason == "scheduled_post_claim_lease_invalid":
-                        # A stale event no longer owns the source lease. Ack this
-                        # delivery; after lease recovery the scheduler reclaims
+                        # A stale event no longer owns the source lease. Ack this delivery;
+                        # after lease recovery the scheduler reclaims
                         # the row and emits a fresh event with the new token.
                         logger.warning(
                             "Scheduled-post Director event lease expired; awaiting fresh scheduler claim request_id=%s",
