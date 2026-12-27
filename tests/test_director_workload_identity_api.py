@@ -1384,6 +1384,7 @@ def test_runtime_director_key_enrollment_is_owner_authorized_and_never_returns_p
     assert payload["key_thumbprint"] == "thumb-a"
     assert payload["key_id"] == "runtime-key-1"
     assert payload["session_expires_at"] == expiry.isoformat()
+    assert payload["granted_scopes"] == ["director:dispatch", "director:read", "director:swarm"]
     assert payload["execution_authority"] is False
     assert payload["publishing_authority"] is False
     assert "private_key" not in payload and "access_token" not in payload
