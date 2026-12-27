@@ -76,3 +76,14 @@ def test_due_candidate_listing_is_bounded_scoped_and_service_role_only():
     assert "LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 5), 50))" in sql
     assert "REVOKE ALL ON FUNCTION public.list_due_scheduled_posts_for_director" in sql
     assert "GRANT EXECUTE ON FUNCTION public.list_due_scheduled_posts_for_director" in sql
+
+
+def test_permanent_source_conflicts_quarantine_the_exact_queue_row():
+    sql = MIGRATION.read_text()
+    assert "status = 'held_for_reconciliation'" in sql
+    assert "error = p_reason_code" in sql
+    assert "s.workspace_id = v_workspace" in sql
+    assert "s.brand_id = v_brand" in sql
+    assert "s.outbox_id IS NULL" in sql
+    assert "lease_token = NULL" in sql
+    assert "lease_expires_at = NULL" in sql
