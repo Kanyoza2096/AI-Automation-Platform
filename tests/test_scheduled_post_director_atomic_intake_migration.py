@@ -1,0 +1,38 @@
+from pathlib import Path
+
+
+MIGRATION = Path("migrations/246_scheduled_post_director_atomic_intake.sql")
+
+
+def test_scheduled_post_director_claim_is_workspace_brand_bound_and_fail_closed():
+    sql = MIGRATION.read_text()
+    assert "claim_scheduled_post_for_director" in sql
+    assert "s.workspace_id = v_workspace" not in sql  # scope is bound to the explicit RPC arguments
+    assert "s.workspace_id = p_workspace_id" in sql
+    assert "s.brand_id = p_brand_id" in sql
+    assert "b.workspace_id::text = s.workspace_id" in sql
+    assert "lower(COALESCE(b.status::text, '')) = 'active'" in sql
+    assert "s.status = 'queued'" in sql
+    assert "FOR PUBLIC, anon, authenticated" in sql
+    assert "TO service_role" in sql
+
+
+def test_scheduled_post_inbox_receipt_and_source_transition_share_one_transaction():
+    sql = MIGRATION.read_text()
+    assert "record_director_scheduled_mission_request(p_request)" in sql
+    assert "record_director_scheduled_post_mission_request" in sql
+    assert "v_post.lease_token IS DISTINCT FROM p_lease_token" in sql
+    assert "v_post.caption IS DISTINCT FROM v_caption" in sql
+    assert "v_post.scheduled_for IS DISTINCT FROM v_scheduled_for" in sql
+    assert "status = 'director_pending'" in sql
+    assert "director_request_id = v_request_id" in sql
+    assert "RAISE EXCEPTION 'scheduled_post_claim_or_source_identity_conflict'" in sql
+    assert "RAISE EXCEPTION 'scheduled_post_replay_identity_conflict'" in sql
+
+
+def test_scheduled_post_director_rpc_is_service_role_only():
+    sql = MIGRATION.read_text()
+    assert "REVOKE ALL ON FUNCTION public.claim_scheduled_post_for_director" in sql
+    assert "REVOKE ALL ON FUNCTION public.record_director_scheduled_post_mission_request" in sql
+    assert "GRANT EXECUTE ON FUNCTION public.claim_scheduled_post_for_director" in sql
+    assert "GRANT EXECUTE ON FUNCTION public.record_director_scheduled_post_mission_request" in sql
