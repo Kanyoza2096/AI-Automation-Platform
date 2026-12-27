@@ -958,7 +958,8 @@ def test_scheduled_post_source_conflicts_are_durably_quarantinable():
         "scheduled_post_replay_identity_conflict",
     )
     with psycopg.connect(DSN) as conn:
-        request, _source_id = _seed_scheduled_post_request(conn)
+        request, source_id = _seed_scheduled_post_request(conn)
+        _claim_scheduled_post(conn, request)
         for index, reason in enumerate(reasons):
             candidate = dict(request)
             candidate["request_id"] = f"{request['request_id']}-{index}"
@@ -972,6 +973,14 @@ def test_scheduled_post_source_conflicts_are_durably_quarantinable():
             ).fetchone()[0]
             assert receipt["held"] is True
             assert receipt["reason_code"] == reason
+        source_state = conn.execute(
+            """
+            SELECT status, lease_token, lease_expires_at
+              FROM public.scheduled_posts WHERE id=%s
+            """,
+            (source_id,),
+        ).fetchone()
+    assert source_state == ("held_for_reconciliation", None, None)
 
 
 def test_blank_caption_scheduled_post_is_neither_listed_nor_claimed():
