@@ -207,7 +207,7 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
                 rows, seen = [], set()
                 for column in ("metadata->>title", "title"):
                     result = (
-                        self.supabase.table("knowledge_entries").select("*")
+                        self.supabase.table("knowledge_entries").select("id,workspace_id,brand_id,content,doc_type,title,metadata")
                         .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
                         .eq(column, topic).limit(bounded).execute()
                     )
