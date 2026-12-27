@@ -1,4 +1,5 @@
 -- AI Brain Phase 5 durable stores on PostgreSQL/Supabase.
+-- Version 244 follows the current staging migration sequence through 243.
 --
 -- The Phase 5 evidence graph, AI receipt journal, decision replay snapshots and
 -- recoverable AI chain manifests previously lived only in a local SQLite file.
