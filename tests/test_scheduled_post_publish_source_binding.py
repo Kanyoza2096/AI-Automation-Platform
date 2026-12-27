@@ -12,7 +12,7 @@ def test_director_handoff_binds_admitted_scheduled_post_to_exact_publish_payload
     assert "scheduled_post_id: str | None = None" in helper
     assert "scheduled_post_id=scheduled_post_id" in helper
     assert 'plan.get("source_record")' in endpoint
-    assert '.eq("status", "director_pending")' in endpoint
+    assert '.eq( "status", "director_pending" )' in " ".join(endpoint.split())
     assert '.eq("director_request_id", str(plan.get("request_id") or ""))' in endpoint
     assert '.eq("director_automation_job_id", str(automation_job_id or ""))' in endpoint
     assert 'async def ensure_scheduled_post_outbox_link' in endpoint
@@ -31,7 +31,7 @@ def test_outbox_revalidates_scheduled_post_source_before_provider_action():
 
     assert 'source_record = handoff.get("source_record")' in validator
     assert 'action_parameters.get("scheduled_post_id") != scheduled_post_id' in validator
-    assert '.eq("status", "director_pending")' in validator
+    assert '.eq( "status", "director_pending" )' in " ".join(validator.split())
     assert '.eq("director_request_id", str(handoff.get("source_request_id")))' in validator
     assert '.eq("director_automation_job_id", str(item.automation_job_id or ""))' in validator
     assert 'source_row.get("outbox_id") not in (None, "", item.id)' in validator
