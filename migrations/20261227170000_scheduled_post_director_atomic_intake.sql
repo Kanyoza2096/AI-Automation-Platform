@@ -7,6 +7,29 @@ ALTER TABLE public.scheduled_posts
     ADD COLUMN IF NOT EXISTS director_request_id TEXT,
     ADD COLUMN IF NOT EXISTS director_automation_job_id TEXT;
 
+-- Expand the durable intake-hold constraint for the scheduled-post failure
+-- classes introduced below. Keep the pre-existing reason codes intact.
+ALTER TABLE public.director_scheduled_mission_intake_holds
+    DROP CONSTRAINT IF EXISTS director_scheduled_mission_intake_holds_reason_code_check;
+ALTER TABLE public.director_scheduled_mission_intake_holds
+    ADD CONSTRAINT director_scheduled_mission_intake_holds_reason_code_check
+    CHECK (reason_code IN (
+        'idempotency_fingerprint_conflict',
+        'automation_job_scope_or_state_mismatch',
+        'brand_workspace_mismatch',
+        'request_identity_conflict',
+        'request_identity_invalid',
+        'request_schema_invalid',
+        'scheduled_post_source_or_lease_invalid',
+        'scheduled_post_source_identity_invalid',
+        'scheduled_post_source_timestamp_invalid',
+        'scheduled_post_request_identity_invalid',
+        'scheduled_post_source_row_missing',
+        'scheduled_post_source_identity_conflict',
+        'scheduled_post_replay_identity_conflict',
+        'scheduled_post_automation_job_not_reusable'
+    ));
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_scheduled_posts_director_request
     ON public.scheduled_posts(director_request_id)
     WHERE director_request_id IS NOT NULL;
