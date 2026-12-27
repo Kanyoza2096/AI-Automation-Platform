@@ -39,3 +39,18 @@ def test_scheduled_post_director_rpc_is_service_role_only():
     assert "REVOKE ALL ON FUNCTION public.record_director_scheduled_post_mission_request" in sql
     assert "GRANT EXECUTE ON FUNCTION public.claim_scheduled_post_for_director" in sql
     assert "GRANT EXECUTE ON FUNCTION public.record_director_scheduled_post_mission_request" in sql
+
+
+def test_scheduled_post_identity_failures_are_in_the_durable_hold_allowlist():
+    sql = MIGRATION.read_text()
+    for reason in (
+        "scheduled_post_source_or_lease_invalid",
+        "scheduled_post_source_identity_invalid",
+        "scheduled_post_source_timestamp_invalid",
+        "scheduled_post_request_identity_invalid",
+        "scheduled_post_source_row_missing",
+        "scheduled_post_source_identity_conflict",
+        "scheduled_post_replay_identity_conflict",
+    ):
+        assert sql.count(f"'{reason}'") >= 2
+    assert "CREATE OR REPLACE FUNCTION public.record_director_scheduled_mission_intake_hold" in sql
