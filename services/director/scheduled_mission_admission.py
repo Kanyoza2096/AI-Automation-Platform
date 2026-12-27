@@ -272,9 +272,9 @@ def build_workspace_mission_plan(
 
     scheduled_post_source = proposal.get("source_record")
     if scheduled_post_source is not None:
-        if trigger_source := str(proposal.get("trigger_source") or "").strip().lower():
-            if trigger_source != "scheduled" or not isinstance(source_job, Mapping):
-                raise MissionAdmissionPolicyError("scheduled_post_source_requires_scheduled_job")
+        raw_trigger_source = str(proposal.get("trigger_source") or "").strip().lower()
+        if raw_trigger_source != "scheduled" or not isinstance(source_job, Mapping):
+            raise MissionAdmissionPolicyError("scheduled_post_source_requires_scheduled_job")
         if (
             not isinstance(scheduled_post_source, Mapping)
             or set(scheduled_post_source) != {"type", "id", "caption", "scheduled_for"}
