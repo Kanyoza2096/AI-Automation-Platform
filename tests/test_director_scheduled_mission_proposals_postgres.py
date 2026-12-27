@@ -30,10 +30,12 @@ if (
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MIGRATIONS = [
+    ROOT / "migrations/109_v70_8_scheduled_post_claim_reconciliation.sql",
     ROOT / "migrations/212_director_scheduled_mission_request_inbox.sql",
     ROOT / "migrations/213_director_scheduled_mission_proposals.sql",
     ROOT / "migrations/20261216143500_preserve_scheduler_director_intake_after_job_archive.sql",
     ROOT / "migrations/20261216210000_hold_scheduler_director_intake_conflicts.sql",
+    ROOT / "migrations/246_scheduled_post_director_atomic_intake.sql",
 ]
 
 
@@ -57,9 +59,11 @@ def schema():
             END
             $roles$;
 
+            CREATE EXTENSION IF NOT EXISTS pgcrypto;
             CREATE TABLE public.brands (
                 id TEXT PRIMARY KEY,
                 workspace_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
                 UNIQUE (workspace_id, id)
             );
 
@@ -88,6 +92,17 @@ def schema():
                 event_name TEXT NOT NULL,
                 payload JSONB NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+
+            CREATE TABLE public.scheduled_posts (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                brand_id TEXT NOT NULL,
+                caption TEXT NOT NULL,
+                scheduled_for TIMESTAMPTZ,
+                status TEXT NOT NULL,
+                started_at TIMESTAMPTZ,
+                outbox_id TEXT
             );
         """)
         for migration in MIGRATIONS:
@@ -604,3 +619,219 @@ def test_invalid_live_job_row_cannot_be_overridden_by_matching_old_archive():
 
     assert receipt["received"] is False
     assert receipt["error"] == "automation_job_scope_or_state_mismatch"
+
+
+def _seed_scheduled_post_request(conn, *, caption="Original scheduled caption"):
+    suffix = uuid.uuid4().hex[:12]
+    workspace_id = "workspace-a"
+    brand_id = f"brand-{suffix}"
+    automation_job_id = f"job-{suffix}"
+    job_id = f"pub_scheduled_post_{suffix}"
+    job_key = f"scheduled-post-{suffix}"
+    request_id = f"request-{suffix}"
+    source_id = f"scheduled-post-{suffix}"
+    conn.execute(
+        "INSERT INTO public.brands(id, workspace_id, status) VALUES (%s, %s, 'active')",
+        (brand_id, workspace_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO public.automation_jobs(
+            id, workspace_id, brand_id, job_id, idempotency_key, status
+        ) VALUES (%s, %s, %s, %s, %s, 'CREATED')
+        """,
+        (automation_job_id, workspace_id, brand_id, job_id, job_key),
+    )
+    scheduled_for = conn.execute(
+        "SELECT (now() - interval '5 minutes')::timestamptz"
+    ).fetchone()[0].isoformat()
+    conn.execute(
+        """
+        INSERT INTO public.scheduled_posts(
+            id, workspace_id, brand_id, caption, scheduled_for, status
+        ) VALUES (%s, %s, %s, %s, %s, 'queued')
+        """,
+        (source_id, workspace_id, brand_id, caption, scheduled_for),
+    )
+    request = {
+        "schema_version": "kdo.director.scheduled-content-mission-request.v1",
+        "request_id": request_id,
+        "workspace_id": workspace_id,
+        "brand_id": brand_id,
+        "automation_job_id": automation_job_id,
+        "job_id": job_id,
+        "automation_job_idempotency_key": job_key,
+        "idempotency_key": f"scheduled-content:{job_key}",
+        "correlation_id": f"correlation-{suffix}",
+        "trigger_source": "scheduled",
+        "scheduled_slot": {
+            "date": "2026-12-27",
+            "hour": 16,
+            "timezone": "Africa/Blantyre",
+        },
+        "platform": "facebook",
+        "objective": "Fulfil the scheduled-post source row.",
+        "expected_outcome": "A reviewed advisory proposal.",
+        "governance": {
+            "advisory_only": True,
+            "mission_admission_required": True,
+            "external_actions_authorized": False,
+            "publishing_must_use_existing_action_kernel": True,
+        },
+        "source_record": {
+            "type": "scheduled_post",
+            "id": source_id,
+            "caption": caption,
+            "scheduled_for": scheduled_for,
+        },
+        "request_fingerprint": "d" * 64,
+    }
+    conn.execute(
+        """
+        INSERT INTO public.events(event_name, payload, created_at)
+        VALUES ('director.scheduled_content_mission.requested', %s, now() - interval '1 minute')
+        """,
+        (Jsonb(request),),
+    )
+    return request, source_id
+
+
+def _claim_scheduled_post(conn, request):
+    return conn.execute(
+        """
+        SELECT to_jsonb(claimed)
+          FROM public.claim_scheduled_post_for_director(
+              %s, %s, %s, %s, 300
+          ) AS claimed
+        """,
+        (
+            request["source_record"]["id"],
+            "test-scheduler",
+            request["workspace_id"],
+            request["brand_id"],
+        ),
+    ).fetchone()[0]
+
+
+def test_scheduled_post_claim_is_workspace_brand_scoped_and_service_role_only():
+    with psycopg.connect(DSN) as conn:
+        request, source_id = _seed_scheduled_post_request(conn)
+        claim = _claim_scheduled_post(conn, request)
+        assert claim["id"] == source_id
+        assert claim["status"] == "processing"
+        assert claim["lease_token"]
+
+        wrong_scope = conn.execute(
+            """
+            SELECT count(*) FROM public.claim_scheduled_post_for_director(
+                %s, %s, %s, %s, 300
+            )
+            """,
+            (source_id, "other-worker", "workspace-other", request["brand_id"]),
+        ).fetchone()[0]
+        assert wrong_scope == 0
+
+        service_allowed = conn.execute(
+            """
+            SELECT has_function_privilege(
+                'service_role',
+                'public.claim_scheduled_post_for_director(text,text,text,text,integer)',
+                'EXECUTE'
+            )
+            """
+        ).fetchone()[0]
+        anon_allowed = conn.execute(
+            """
+            SELECT has_function_privilege(
+                'anon',
+                'public.claim_scheduled_post_for_director(text,text,text,text,integer)',
+                'EXECUTE'
+            )
+            """
+        ).fetchone()[0]
+    assert service_allowed is True
+    assert anon_allowed is False
+
+
+def test_scheduled_post_inbox_receipt_and_source_transition_are_atomic_and_replayable():
+    with psycopg.connect(DSN) as conn:
+        request, source_id = _seed_scheduled_post_request(conn)
+        claim = _claim_scheduled_post(conn, request)
+        receipt = conn.execute(
+            """
+            SELECT public.record_director_scheduled_post_mission_request(%s, %s)
+            """,
+            (Jsonb(request), claim["lease_token"]),
+        ).fetchone()[0]
+        assert receipt["received"] is True
+        assert receipt["source_row_status"] == "director_pending"
+
+        row = conn.execute(
+            """
+            SELECT status, director_request_id, director_automation_job_id, lease_token
+              FROM public.scheduled_posts WHERE id=%s
+            """,
+            (source_id,),
+        ).fetchone()
+        assert row == ("director_pending", request["request_id"], request["automation_job_id"], None)
+
+        replay = conn.execute(
+            """
+            SELECT public.record_director_scheduled_post_mission_request(%s, %s)
+            """,
+            (Jsonb(request), claim["lease_token"]),
+        ).fetchone()[0]
+        assert replay["received"] is True
+        assert replay["source_row_status"] == "director_pending"
+
+
+def test_scheduled_post_source_mismatch_rolls_back_inbox_receipt_and_row_transition():
+    request, source_id = None, None
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        request, source_id = _seed_scheduled_post_request(conn)
+        claim = _claim_scheduled_post(conn, request)
+        tampered = dict(request)
+        tampered["source_record"] = dict(request["source_record"])
+        tampered["source_record"]["caption"] = "Tampered caption"
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute(
+                    """
+                    SELECT public.record_director_scheduled_post_mission_request(%s, %s)
+                    """,
+                    (Jsonb(tampered), claim["lease_token"]),
+                )
+        inbox_count = conn.execute(
+            """
+            SELECT count(*) FROM public.director_scheduled_mission_requests
+             WHERE workspace_id=%s AND request_id=%s
+            """,
+            (request["workspace_id"], request["request_id"]),
+        ).fetchone()[0]
+        row_status = conn.execute(
+            "SELECT status FROM public.scheduled_posts WHERE id=%s",
+            (source_id,),
+        ).fetchone()[0]
+    assert inbox_count == 0
+    assert row_status == "processing"
+
+
+def test_expired_scheduled_post_claim_recovers_to_queued_for_safe_reclaim():
+    with psycopg.connect(DSN) as conn:
+        request, source_id = _seed_scheduled_post_request(conn)
+        claim = _claim_scheduled_post(conn, request)
+        conn.execute(
+            """
+            UPDATE public.scheduled_posts
+               SET lease_expires_at = now() - interval '1 second'
+             WHERE id=%s
+            """,
+            (source_id,),
+        )
+        recovered = conn.execute(
+            "SELECT * FROM public.recover_scheduled_post_claims(10)"
+        ).fetchall()
+        assert (source_id, "queued") in recovered
+        new_claim = _claim_scheduled_post(conn, request)
+        assert new_claim["id"] == source_id
+        assert new_claim["lease_token"] != claim["lease_token"]
