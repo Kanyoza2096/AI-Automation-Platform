@@ -22,6 +22,7 @@ import threading
 import uuid
 import base64
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, timedelta
@@ -634,6 +635,11 @@ class PublishOutbox:
                 or action_parameters.get("scheduled_post_id") != scheduled_post_id
             ):
                 raise RuntimeError("Director outbox scheduled-post source identity is incomplete")
+            source_record_digest = hashlib.sha256(json.dumps(
+                dict(source_record), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")).hexdigest()
+            if action_parameters.get("scheduled_post_source_sha256") != source_record_digest:
+                raise RuntimeError("Director outbox scheduled-post source fingerprint mismatch")
             if self._db is None:
                 raise RuntimeError("Director outbox scheduled-post source storage is unavailable")
             try:
