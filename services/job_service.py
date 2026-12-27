@@ -901,6 +901,15 @@ class JobService:
         except ValueError:
             raise
         except Exception as e:
+            # Keep the caller-facing error bounded while preserving enough
+            # sanitized database diagnostics to distinguish a row-filter miss,
+            # RLS/permission failure, PostgREST error, or missing representation.
+            cause = getattr(e, "cause", None) or e
+            logger.error(
+                "Automation job transition persistence failed job=%s diagnostics=%s",
+                job.job_id,
+                _bounded_error_fields(cause),
+            )
             raise DatabaseQueryError(message=f"Failed to transition job {job.job_id}", cause=e)
 
     # ═══════════════════════════════════════════════════════════════════
