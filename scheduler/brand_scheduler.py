@@ -1936,7 +1936,9 @@ class BrandScheduler:
                     brand_id=brand_id,
                     workspace_id=workspace_id,
                     source_record_id=source_id,
-                    scheduled_for=scheduled_for_text,
+                    slot_date=slot_day.isoformat(),
+                    slot_hour=slot_hour,
+                    timezone_name=self.timezone_name,
                     job_id=job_id,
                     platform=_brand_publish_platform(self.brand),
                 )
