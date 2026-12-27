@@ -2332,6 +2332,12 @@ def create_app(director: Director, *, redis_client=None):
         handoff_evidence["caption_sha256"] = action_parameters["caption_sha256"]
         if scheduled_post_source is not None:
             handoff_evidence["source_record"] = dict(scheduled_post_source)
+            action_parameters["scheduled_post_source_sha256"] = hashlib.sha256(
+                json.dumps(
+                    dict(scheduled_post_source), sort_keys=True,
+                    separators=(",", ":"), ensure_ascii=False,
+                ).encode("utf-8")
+            ).hexdigest()
         handoff_evidence["action_parameters"] = action_parameters
         # The outbox worker re-authorizes through the Action Kernel, which
         # recomputes the digest from its own canonical publish payload. Bind the
