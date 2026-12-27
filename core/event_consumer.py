@@ -304,6 +304,7 @@ class EventConsumer:
             request = validate_director_mission_request(event_payload)
             scheduled_post_source = request.get("source_record")
             scheduled_post_lease_token = None
+            scheduled_post_lease_invalid = False
             if isinstance(scheduled_post_source, dict):
                 if (
                     not isinstance(source_claim, dict)
@@ -314,8 +315,9 @@ class EventConsumer:
                         "Scheduled-post Director event missing transient source lease request_id=%s",
                         request.get("request_id"),
                     )
-                    return False
-                scheduled_post_lease_token = source_claim["lease_token"]
+                    scheduled_post_lease_invalid = True
+                else:
+                    scheduled_post_lease_token = source_claim["lease_token"]
 
             async def persist_request() -> bool:
                 from services.director import get_director
@@ -377,6 +379,9 @@ class EventConsumer:
                         request.get("request_id"), reason_code,
                     )
                     return True
+
+                if scheduled_post_lease_invalid:
+                    return await persist_intake_hold("scheduled_post_source_or_lease_invalid")
 
                 try:
                     response = await asyncio.to_thread(
