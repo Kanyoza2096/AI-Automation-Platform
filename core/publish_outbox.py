@@ -556,28 +556,56 @@ class PublishOutbox:
         self._save(item)
         return item
 
-    def _finalize_scheduled_post(self, item: OutboxItem, status: str, error: Optional[str] = None) -> None:
-        """Reconcile the durable scheduled_posts intent with the outbox outcome."""
+    def _finalize_scheduled_post(self, item: OutboxItem, status: str, error: Optional[str] = None) -> bool:
+        """Reconcile the exact tenant-bound scheduled_posts row with the outbox outcome."""
         scheduled_post_id = (item.payload or {}).get("scheduled_post_id")
-        if not scheduled_post_id or not self._db:
-            return
-        try:
-            update = {"status": status}
-            if status == "published":
-                update["completed_at"] = datetime.now(timezone.utc).isoformat()
-            elif error:
-                update["error"] = str(error)[:500]
-            self._db.table("scheduled_posts").update(update).eq(
-                "id", scheduled_post_id
-            ).eq(
-                "workspace_id", item.workspace_id
-            ).eq(
-                "brand_id", item.brand_id
-            ).in_(
-                "status", ["processing", "outbox_pending", "director_pending"]
-            ).execute()
-        except Exception as exc:
-            logger.error("Scheduled post finalization failed id=%s status=%s: %s", scheduled_post_id, status, exc)
+        if not scheduled_post_id:
+            return True
+        if not self._db:
+            confirmed = False
+        else:
+            try:
+                update = {"status": status}
+                if status == "published":
+                    update["completed_at"] = datetime.now(timezone.utc).isoformat()
+                elif error:
+                    update["error"] = str(error)[:500]
+                response = self._db.table("scheduled_posts").update(update).eq(
+                    "id", scheduled_post_id
+                ).eq(
+                    "workspace_id", item.workspace_id
+                ).eq(
+                    "brand_id", item.brand_id
+                ).in_(
+                    "status", ["processing", "outbox_pending", "director_pending", status]
+                ).select("id,status").execute()
+                rows = getattr(response, "data", None) or []
+                confirmed = any(
+                    isinstance(row, Mapping)
+                    and str(row.get("id")) == str(scheduled_post_id)
+                    and str(row.get("status")) == str(status)
+                    for row in rows
+                )
+            except Exception as exc:
+                logger.error(
+                    "Scheduled post finalization failed id=%s status=%s: %s",
+                    scheduled_post_id, status, exc,
+                )
+                confirmed = False
+        item.payload = {
+            **(item.payload or {}),
+            "scheduled_post_finalization": {
+                "status": "confirmed" if confirmed else "reconciliation_required",
+                "source_row_status": status,
+                **({} if confirmed else {"reason": "source_row_update_not_confirmed"}),
+            },
+        }
+        if not confirmed:
+            logger.error(
+                "Scheduled post source-row finalization requires reconciliation id=%s workspace=%s brand=%s target=%s",
+                scheduled_post_id, item.workspace_id, item.brand_id, status,
+            )
+        return confirmed
 
     # ── Item processing ──────────────────────────────────────────────
 
