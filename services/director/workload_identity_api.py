@@ -57,6 +57,27 @@ logger = logging.getLogger("kanyoza.director.workload_identity_api")
 # per-socket timeout; this only bounds how long the HTTP request may wait.
 DIRECTOR_WORKLOAD_PROBE_REQUEST_TIMEOUT_SECONDS = 25.0
 
+# Runtime-key enrollment proves the backend-held key and its workspace binding.
+# It must not mint a token carrying unrelated publishing or verifier grants.
+DIRECTOR_RUNTIME_ENROLLMENT_SCOPES = frozenset({
+    "director:read",
+    "director:dispatch",
+    "director:swarm",
+})
+
+
+def _runtime_enrollment_scopes(granted_scopes: Any) -> frozenset[str]:
+    """Return only the bounded Director runtime scopes required for enrollment."""
+    granted = frozenset(str(scope) for scope in granted_scopes)
+    requested = granted.intersection(DIRECTOR_RUNTIME_ENROLLMENT_SCOPES)
+    required = {"director:read", "director:dispatch"}
+    if not required.issubset(requested):
+        raise HTTPException(
+            403,
+            "Runtime Director key lacks the required read/dispatch workload scopes",
+        )
+    return frozenset(requested)
+
 
 def _safe_workload_rejection_code(exc: WorkloadIdentityError) -> str:
     """Return only a bounded machine-readable rejection code for server logs."""
@@ -1763,6 +1784,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             key_record = records.get("key") or {}
             key_id = key_record.get("key_id") or key_id
 
+            enrollment_scopes = _runtime_enrollment_scopes(grant.granted_scopes)
             nonce = issue_dpop_nonce(
                 runtime["replay_store"], key_thumbprint=thumbprint,
                 session_id=session_id, purpose="issuance",
@@ -1775,7 +1797,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 workspace_id=workspace,
                 agent_id=configured_agent_id,
                 public_jwk=public_jwk,
-                requested_scopes=sorted(grant.granted_scopes),
+                requested_scopes=sorted(enrollment_scopes),
                 possession_proof=possession_proof,
             )
             principal = runtime["token_verifier"].verify(token)
@@ -1784,7 +1806,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or principal.agent_id != configured_agent_id
                 or principal.session_id != session_id
                 or principal.confirmation_thumbprint != thumbprint
-                or principal.scopes != frozenset(grant.granted_scopes)
+                or principal.scopes != enrollment_scopes
             ):
                 raise RuntimeError("director_runtime_token_self_check_failed")
             # The access token and private key are deliberately discarded.
