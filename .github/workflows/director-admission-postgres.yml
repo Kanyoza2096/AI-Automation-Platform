@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "migrations/205_director_durable_admission_authority.sql"
+      - "migrations/246_director_admission_brand_editorial_context.sql"
+      - "tests/test_workspace_mission_atomic_admission_postgres.py"
       - "tests/test_director_admission_postgres.py"
       - "services/director/admission.py"
       - "services/director/api.py"
