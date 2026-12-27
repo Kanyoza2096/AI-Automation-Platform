@@ -173,20 +173,42 @@ class BrandKnowledgeBaseMissionAdapter:
                     eligible_entries = []
                 eligible = [(entry, 1.0) for entry in eligible_entries]
             else:
-                await knowledge_base.initialize()
-                matches = await knowledge_base.search(
-                    topic,
-                    top_k=4,
-                    exclude_retrieval_excluded=True,
-                )
-                eligible = [
-                    (entry, score)
-                    for entry, score in matches
-                    if str(getattr(entry, "brand_id", "") or "") == brand_id
-                    and str(getattr(entry, "workspace_id", "") or "") == workspace_id
-                    and str(getattr(entry, "content", "") or "").strip()
-                    and _entry_matches_allowed_themes(entry, allowed_themes)
-                ]
+                bounded_lookup = getattr(repository, "find_by_brand_topic", None)
+                if callable(bounded_lookup):
+                    # Production retrieves only the selected topic's source
+                    # rows; it does not hydrate a second full-corpus TF-IDF index.
+                    entries = await asyncio.to_thread(
+                        bounded_lookup,
+                        brand_id,
+                        workspace_id,
+                        topic,
+                        allowed_themes,
+                        limit=8,
+                    )
+                    eligible = [
+                        (entry, 1.0)
+                        for entry in entries or []
+                        if str(getattr(entry, "brand_id", "") or "") == brand_id
+                        and str(getattr(entry, "workspace_id", "") or "") == workspace_id
+                        and str(getattr(entry, "content", "") or "").strip()
+                        and _entry_matches_allowed_themes(entry, allowed_themes)
+                    ]
+                else:
+                    # Compatibility for older repository implementations and test doubles.
+                    await knowledge_base.initialize()
+                    matches = await knowledge_base.search(
+                        topic,
+                        top_k=4,
+                        exclude_retrieval_excluded=True,
+                    )
+                    eligible = [
+                        (entry, score)
+                        for entry, score in matches
+                        if str(getattr(entry, "brand_id", "") or "") == brand_id
+                        and str(getattr(entry, "workspace_id", "") or "") == workspace_id
+                        and str(getattr(entry, "content", "") or "").strip()
+                        and _entry_matches_allowed_themes(entry, allowed_themes)
+                    ]
         except Exception:
             return EngineContribution(
                 engine_id=self.engine_id,
@@ -209,11 +231,12 @@ class BrandKnowledgeBaseMissionAdapter:
                 authority="none",
                 side_effect_class="read_only",
             )
-        if not eligible and not _is_new_nature_brand(brand):
-            # TopicSelector derives candidates from KB titles/themes. If a
-            # legacy entry's title is not repeated in its body, resolve that
-            # exact selected title back to its own scoped KB record rather than
-            # falling back to generic content or an external source.
+        if (
+            not eligible
+            and not _is_new_nature_brand(brand)
+            and not callable(getattr(repository, "find_by_brand_topic", None))
+        ):
+            # Compatibility fallback only; production bounded lookup never reloads the corpus.
             scoped_entries = await asyncio.to_thread(
                 repository.find_by_brand, brand_id, workspace_id
             )

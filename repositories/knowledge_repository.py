@@ -1,4 +1,5 @@
-from typing import List, Optional
+from typing import List, Optional, Iterable
+from types import SimpleNamespace
 import logging
 import re
 from repositories.base import Repository
@@ -121,6 +122,138 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
             raise RuntimeError(
                 f"Knowledge entries for brand {brand_id} in workspace {workspace_id} could not be loaded"
             ) from e
+
+
+    def find_topic_candidates_by_brand(
+        self, brand_id: str, workspace_id: str, *,
+        allowed_themes: Optional[Iterable[str]] = None,
+        doc_type: Optional[str] = None,
+    ) -> List[SimpleNamespace]:
+        """Load topic metadata only, never full content or embedding payloads."""
+        if not brand_id or not str(brand_id).strip():
+            raise ValueError("brand_id is required for topic retrieval")
+        if not workspace_id or not str(workspace_id).strip():
+            raise ValueError("workspace_id is required for scoped topic retrieval")
+        themes = sorted({str(x).strip() for x in (allowed_themes or ()) if str(x).strip()})
+        if not self.supabase:
+            entries = [
+                e for e in self._in_memory.values()
+                if e.brand_id == brand_id and e.workspace_id == workspace_id
+                and (not doc_type or e.doc_type == doc_type)
+                and (not themes or str((e.metadata or {}).get("theme") or "") in themes)
+                and (e.metadata or {}).get("retrieval_excluded") is not True
+            ]
+            return [SimpleNamespace(
+                id=e.id, brand_id=e.brand_id, workspace_id=e.workspace_id,
+                doc_type=e.doc_type, title=e.title, metadata=e.metadata or {}, content="",
+            ) for e in entries]
+        try:
+            rows, last_id = [], None
+            while True:
+                query = (
+                    self.supabase.table("knowledge_entries")
+                    .select("id,brand_id,workspace_id,doc_type,title,metadata")
+                    .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
+                )
+                if doc_type:
+                    query = query.eq("doc_type", doc_type)
+                if themes:
+                    query = query.in_("metadata->>theme", themes)
+                if last_id is not None:
+                    query = query.gt("id", last_id)
+                page = query.order("id", desc=False).limit(_KNOWLEDGE_ENTRIES_PAGE_SIZE).execute().data or []
+                if not page:
+                    break
+                rows.extend(page)
+                next_id = str(page[-1].get("id") or "").strip()
+                if not next_id or (last_id is not None and next_id <= last_id):
+                    raise RuntimeError("Knowledge topic pagination did not advance")
+                last_id = next_id
+                if len(page) < _KNOWLEDGE_ENTRIES_PAGE_SIZE:
+                    break
+            return [SimpleNamespace(
+                id=str(row.get("id") or ""), brand_id=str(row.get("brand_id") or ""),
+                workspace_id=str(row.get("workspace_id") or ""),
+                doc_type=str(row.get("doc_type") or "text"),
+                title=str(row.get("title") or ""),
+                metadata=row.get("metadata") if isinstance(row.get("metadata"), dict) else {},
+                content="",
+            ) for row in rows if (row.get("metadata") or {}).get("retrieval_excluded") is not True]
+        except Exception as exc:
+            logger.error("Failed to load scoped topic metadata: %s", exc)
+            raise RuntimeError("Scoped Knowledge Base topics could not be loaded") from exc
+
+    def find_by_brand_topic(
+        self, brand_id: str, workspace_id: str, topic: str,
+        allowed_themes: Optional[Iterable[str]] = None, *, limit: int = 8,
+    ) -> List[KnowledgeEntry]:
+        """Fetch a bounded set of full source rows matching one selected topic."""
+        if not brand_id or not str(brand_id).strip():
+            raise ValueError("brand_id is required for topic material retrieval")
+        if not workspace_id or not str(workspace_id).strip():
+            raise ValueError("workspace_id is required for scoped topic material retrieval")
+        topic = str(topic or "").strip()
+        if not topic:
+            return []
+        bounded = max(1, min(int(limit), 16))
+        themes = {str(x).strip().casefold() for x in (allowed_themes or ()) if str(x).strip()}
+        if not self.supabase:
+            rows = [
+                e for e in self._in_memory.values()
+                if e.brand_id == brand_id and e.workspace_id == workspace_id
+            ]
+        else:
+            try:
+                rows, seen = [], set()
+                for column in ("metadata->>title", "title"):
+                    result = (
+                        self.supabase.table("knowledge_entries").select("id,workspace_id,brand_id,content,doc_type,title,metadata")
+                        .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
+                        .eq(column, topic).limit(bounded).execute()
+                    )
+                    for row in result.data or []:
+                        rid = str(row.get("id") or "")
+                        if rid and rid not in seen:
+                            seen.add(rid)
+                            rows.append(KnowledgeEntry(**row))
+                    if len(rows) >= bounded:
+                        break
+                if not rows:
+                    # Legacy content-derived topics may not be represented in
+                    # title metadata. Keep that expensive substring fallback
+                    # exceptional; never scan content to pad an exact-title hit.
+                    result = (
+                        self.supabase.table("knowledge_entries").select("id,workspace_id,brand_id,content,doc_type,title,metadata")
+                        .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
+                        .ilike("content", f"%{topic[:180]}%")
+                        .limit(bounded).execute()
+                    )
+                    for row in result.data or []:
+                        rid = str(row.get("id") or "")
+                        if rid and rid not in seen:
+                            seen.add(rid)
+                            rows.append(KnowledgeEntry(**row))
+            except Exception as exc:
+                logger.error("Failed bounded KB topic lookup: %s", exc)
+                raise RuntimeError("Scoped Knowledge Base material could not be loaded") from exc
+        eligible = []
+        for entry in rows:
+            metadata = getattr(entry, "metadata", None)
+            metadata = metadata if isinstance(metadata, dict) else {}
+            if (
+                str(getattr(entry, "brand_id", "") or "") != str(brand_id)
+                or str(getattr(entry, "workspace_id", "") or "") != str(workspace_id)
+                or metadata.get("retrieval_excluded") is True
+            ):
+                continue
+            theme = str(metadata.get("theme") or "").strip().casefold()
+            if themes and theme not in themes:
+                continue
+            if str(getattr(entry, "content", "") or "").strip():
+                eligible.append(entry)
+            if len(eligible) >= bounded:
+                break
+        return eligible
 
     def find_scripture_entries_by_references(
         self,

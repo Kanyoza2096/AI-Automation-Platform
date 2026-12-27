@@ -166,6 +166,26 @@ def _is_new_nature_bible_teaching_brand(brand) -> bool:
         return False
 
 
+
+def _find_topic_candidates(
+    knowledge_repo, brand_id: str, workspace_id: str, *,
+    allowed_themes: Optional[set[str]] = None, doc_type: Optional[str] = None,
+):
+    """Prefer metadata-only reads while retaining compatibility with older repositories."""
+    lookup = getattr(knowledge_repo, "find_topic_candidates_by_brand", None)
+    if callable(lookup):
+        candidates = lookup(
+            brand_id, workspace_id,
+            allowed_themes=allowed_themes, doc_type=doc_type,
+        )
+        if candidates or doc_type:
+            return candidates
+        # Preserve legacy content-derived topics only when the lightweight
+        # metadata query found no usable topic rows at all. The common path
+        # never transfers full source bodies during topic selection.
+    return knowledge_repo.find_by_brand(brand_id, workspace_id)
+
+
 def _build_new_nature_bible_study_categories(
     brand, knowledge_repo=None
 ) -> Optional[dict[str, list[str]]]:
@@ -191,7 +211,10 @@ def _build_new_nature_bible_study_categories(
         return None
 
     try:
-        entries = knowledge_repo.find_by_brand(brand.id, workspace_id) or []
+        entries = _find_topic_candidates(
+            knowledge_repo, brand.id, workspace_id,
+            doc_type="bible_passage_text",
+        ) or []
     except Exception as exc:
         logger.warning("New Nature Bible topic lookup failed: %s", exc)
         return None
@@ -303,7 +326,10 @@ def _build_categories_from_knowledge_base(
                 getattr(brand, "name", "unknown"),
             )
             return None
-        entries = knowledge_repo.find_by_brand(brand.id, workspace_id)
+        entries = _find_topic_candidates(
+            knowledge_repo, brand.id, workspace_id,
+            allowed_themes=allowed_themes,
+        )
         if not entries:
             logger.info(
                 "TopicSelector: No KB entries for brand '%s' (id=%s)",
