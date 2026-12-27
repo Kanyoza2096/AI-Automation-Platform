@@ -427,6 +427,49 @@ class AutomationJob(BaseModel):
         )
 
     @classmethod
+    def for_scheduled_post(
+        cls,
+        *,
+        brand_id: str,
+        workspace_id: str,
+        source_record_id: str,
+        scheduled_for: str | datetime,
+        job_id: str,
+        platform: str = "facebook",
+    ) -> "AutomationJob":
+        """Build a stable automation job bound to one scheduled_posts row."""
+        import hashlib
+
+        brand = str(brand_id or "").strip()
+        workspace = str(workspace_id or "").strip()
+        source_id = str(source_record_id or "").strip()
+        public_job_id = str(job_id or "").strip()
+        if not brand or not workspace or not source_id or not public_job_id:
+            raise ValueError("scheduled_post_job_identity_required")
+        if len(source_id) > 128 or len(public_job_id) > 128:
+            raise ValueError("scheduled_post_job_identity_too_long")
+        parsed = (
+            scheduled_for
+            if isinstance(scheduled_for, datetime)
+            else datetime.fromisoformat(str(scheduled_for).replace("Z", "+00:00"))
+        )
+        if parsed.tzinfo is None:
+            raise ValueError("scheduled_post_job_timestamp_timezone_required")
+        stable_identity = f"{workspace}|{brand}|{source_id}"
+        key_digest = hashlib.sha256(stable_identity.encode("utf-8")).hexdigest()
+        return cls(
+            job_id=public_job_id,
+            idempotency_key=f"scheduled-post-{key_digest}",
+            brand_id=brand,
+            workspace_id=workspace,
+            platform=str(platform or "facebook").strip().lower(),
+            workflow_type=WorkflowType.CONTENT_PUBLISH,
+            source="scheduled_post",
+            scheduled_for=parsed.astimezone(timezone.utc),
+            status=JobStatus.CREATED,
+        )
+
+    @classmethod
     def for_manual_trigger(
         cls,
         brand_id: str,
