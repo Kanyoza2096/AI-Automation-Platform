@@ -1065,3 +1065,27 @@ def test_due_candidate_rpc_recovers_expired_lease_in_same_scoped_call():
     assert len(candidates) == 1
     assert candidates[0][0]["id"] == source_id
     assert status == "queued"
+
+
+def test_rows_already_linked_to_an_outbox_cannot_be_claimed_or_listed():
+    with psycopg.connect(DSN) as conn:
+        request, source_id = _seed_scheduled_post_request(conn)
+        conn.execute(
+            "UPDATE public.scheduled_posts SET outbox_id=%s WHERE id=%s",
+            ("outbox-owned-elsewhere", source_id),
+        )
+        candidates = conn.execute(
+            """
+            SELECT id
+              FROM public.list_due_scheduled_posts_for_director(%s, %s, 5)
+            """,
+            (request["workspace_id"], request["brand_id"]),
+        ).fetchall()
+        claim = _claim_scheduled_post(conn, request)
+        row = conn.execute(
+            "SELECT status, outbox_id FROM public.scheduled_posts WHERE id=%s",
+            (source_id,),
+        ).fetchone()
+    assert candidates == []
+    assert claim is None
+    assert row == ("queued", "outbox-owned-elsewhere")
