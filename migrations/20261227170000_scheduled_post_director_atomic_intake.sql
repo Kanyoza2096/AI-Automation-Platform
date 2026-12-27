@@ -48,6 +48,7 @@ BEGIN
        AND s.workspace_id = v_workspace
        AND s.brand_id = v_brand
        AND s.status = 'queued'
+       AND s.outbox_id IS NULL
        AND NULLIF(btrim(s.caption), '') IS NOT NULL
        AND s.scheduled_for IS NOT NULL
        AND s.scheduled_for <= now()
@@ -407,6 +408,7 @@ BEGIN
        AND s.brand_id::text = v_brand
        AND lower(COALESCE(b.status::text, '')) = 'active'
        AND s.status = 'queued'
+       AND s.outbox_id IS NULL
        AND NULLIF(btrim(s.caption), '') IS NOT NULL
        AND s.scheduled_for IS NOT NULL
        AND s.scheduled_for <= now()
