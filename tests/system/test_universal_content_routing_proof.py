@@ -134,7 +134,7 @@ def test_cross_tenant_row_is_rejected_by_discovery():
 
 
 def test_scheduled_posts_queue_remains_held_until_identity_aware_atomic_intake(monkeypatch):
-    monkeypatch.setenv("KDO_DIRECTOR_CONTENT_ROUTING_ENABLED", "true")
+    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "true")
     client = Mock()
     monkeypatch.setattr(
         "services.supabase.supabase_service",
