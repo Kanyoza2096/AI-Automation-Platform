@@ -351,7 +351,13 @@ CREATE OR REPLACE FUNCTION public.list_due_scheduled_posts_for_director(
     p_workspace_id TEXT,
     p_brand_id TEXT,
     p_limit INTEGER DEFAULT 5
-) RETURNS SETOF public.scheduled_posts
+ ) RETURNS TABLE(
+    id TEXT,
+    caption TEXT,
+    workspace_id TEXT,
+    brand_id TEXT,
+    scheduled_for TIMESTAMPTZ
+)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
@@ -366,13 +372,13 @@ BEGIN
     END IF;
 
     RETURN QUERY
-    SELECT s.*
+    SELECT s.id::text, s.caption, s.workspace_id::text, s.brand_id::text, s.scheduled_for
       FROM public.scheduled_posts AS s
       JOIN public.brands AS b
-        ON b.id::text = s.brand_id
-       AND b.workspace_id::text = s.workspace_id
-     WHERE s.workspace_id = v_workspace
-       AND s.brand_id = v_brand
+        ON b.id::text = s.brand_id::text
+       AND b.workspace_id::text = s.workspace_id::text
+     WHERE s.workspace_id::text = v_workspace
+       AND s.brand_id::text = v_brand
        AND lower(COALESCE(b.status::text, '')) = 'active'
        AND s.status = 'queued'
        AND NULLIF(btrim(s.caption), '') IS NOT NULL
