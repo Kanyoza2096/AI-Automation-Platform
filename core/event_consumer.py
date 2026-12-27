@@ -369,6 +369,10 @@ class EventConsumer:
                         "request_identity_conflict",
                         "request_identity_invalid",
                         "request_schema_invalid",
+                        "scheduled_post_source_or_lease_invalid",
+                        "scheduled_post_source_identity_invalid",
+                        "scheduled_post_source_timestamp_invalid",
+                        "scheduled_post_request_identity_invalid",
                     }
                     if (
                         request.get("trigger_source") != "manual"
