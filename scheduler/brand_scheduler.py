@@ -1829,61 +1829,196 @@ class BrandScheduler:
             self._trigger_news()
 
     def _check_scheduled_posts(self) -> None:
-        """Hold legacy scheduled_posts rows until Director intake preserves their identity.
-
-        The old queue row carries its own id and caption. The current scheduled
-        mission request envelope represents a time slot, not that queued row;
-        claiming it and emitting a generic slot request would lose the source
-        record identity and leave its processing lease to expire/requeue.
-        Do not claim, recover, or mutate queue rows until an identity-aware
-        Director intake contract is available.
-        """
+        """Claim due source rows and hand them to the shared Director inbox."""
+        entry_point = "scheduler.scheduled_posts"
         if not director_content_routing_enabled():
-            _director_content_route_decision(
-                self.brand,
-                entry_point="scheduler.scheduled_posts",
-            )
-            logger.warning(
-                "[%s] Content routing disabled; scheduled_posts queue is held",
-                getattr(getattr(self, "brand", None), "name", "unknown"),
-            )
+            _director_content_route_decision(self.brand, entry_point=entry_point)
             return
-
         if _brand_status_value(getattr(self, "brand", None)) != "active":
-            _director_content_route_decision(
-                self.brand,
-                entry_point="scheduler.scheduled_posts",
-            )
+            _director_content_route_decision(self.brand, entry_point=entry_point)
             return
 
         workspace_id = concrete_workspace_id(
             getattr(getattr(self, "brand", None), "workspace_id", None)
         )
         brand_id = str(getattr(getattr(self, "brand", None), "id", "") or "").strip()
-        reason = (
-            "scheduled_post_identity_handoff_not_supported"
-            if workspace_id and brand_id
-            else "scheduled_post_brand_workspace_identity_required"
-        )
-        record_content_route_decision(hold_decision(
-            reason_code=reason,
-            detail=(
-                "The legacy scheduled_posts row id and caption are not yet "
-                "preserved by the Director request envelope. The queue remains "
-                "untouched; no claim, recovery, publish, or false completion is allowed."
-            ),
-            entry_point="scheduler.scheduled_posts",
-            phase="scheduler",
-            workspace_id=workspace_id,
-            brand_id=brand_id,
-            brand_status=_brand_status_value(getattr(self, "brand", None)),
-        ))
-        logger.warning(
-            "[%s] scheduled_posts held before queue mutation: reason=%s",
-            getattr(getattr(self, "brand", None), "name", "unknown"),
-            reason,
-        )
-        return
+        enabled = str(os.getenv("KDO_DIRECTOR_SCHEDULED_POST_INTAKE_ENABLED", "")).strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        if not enabled or not workspace_id or not brand_id or self._job_service is None:
+            record_content_route_decision(hold_decision(
+                reason_code=(
+                    "scheduled_post_director_intake_disabled"
+                    if not enabled else "scheduled_post_director_job_service_unavailable"
+                ),
+                detail="Scheduled-post intake remains held until its database migration and durable job service are ready.",
+                entry_point=entry_point,
+                phase="scheduler",
+                workspace_id=workspace_id,
+                brand_id=brand_id,
+                brand_status=_brand_status_value(getattr(self, "brand", None)),
+            ))
+            return
+
+        try:
+            from services.supabase import supabase_service
+            client = supabase_service.service_client or supabase_service.client
+            if client is None:
+                raise RuntimeError("scheduled_post_supabase_client_unavailable")
+
+            # Read a small, exact-scope candidate page; the claim RPC below is
+            # the concurrency and authority boundary, not this read.
+            now_iso = datetime.now(timezone.utc).isoformat()
+            response = (
+                client.table("scheduled_posts")
+                .select("id,caption,workspace_id,brand_id,scheduled_for")
+                .eq("workspace_id", workspace_id)
+                .eq("brand_id", brand_id)
+                .eq("status", "queued")
+                .not_.is_("scheduled_for", "null")
+                .lte("scheduled_for", now_iso)
+                .order("scheduled_for")
+                .limit(5)
+                .execute()
+            )
+            candidates = getattr(response, "data", None) or []
+            for candidate in candidates:
+                source_id = str(candidate.get("id") or "").strip()
+                if not source_id:
+                    continue
+                claimed_response = client.rpc(
+                    "claim_scheduled_post_for_director",
+                    {
+                        "p_id": source_id,
+                        "p_worker": f"kdo-scheduler:{brand_id}",
+                        "p_workspace_id": workspace_id,
+                        "p_brand_id": brand_id,
+                        "p_lease_seconds": 300,
+                    },
+                ).execute()
+                claimed_rows = getattr(claimed_response, "data", None) or []
+                if isinstance(claimed_rows, dict):
+                    claimed_rows = [claimed_rows]
+                if not claimed_rows:
+                    continue
+                row = dict(claimed_rows[0])
+                lease_token = str(row.get("lease_token") or "").strip()
+                scheduled_for = row.get("scheduled_for")
+                caption = row.get("caption")
+                if not lease_token or not isinstance(caption, str) or not caption.strip() or not scheduled_for:
+                    logger.error(
+                        "[%s] Claimed scheduled-post row lacks required source identity; leaving lease to expire id=%s",
+                        self.brand.name, source_id,
+                    )
+                    continue
+
+                slot = _slot_from_scheduled_for(scheduled_for, self.timezone)
+                if slot is None:
+                    logger.error(
+                        "[%s] Scheduled-post timestamp cannot be mapped to brand timezone; leaving lease to expire id=%s",
+                        self.brand.name, source_id,
+                    )
+                    continue
+                slot_day, slot_hour = slot
+                stable_suffix = uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"kdo|{workspace_id}|{brand_id}|scheduled-post|{source_id}",
+                ).hex[:20]
+                job_id = f"pub_scheduled_post_{stable_suffix}"
+                scheduled_for_text = (
+                    scheduled_for.isoformat()
+                    if isinstance(scheduled_for, datetime)
+                    else str(scheduled_for)
+                )
+                automation_job = _job_call(
+                    self._job_service,
+                    "create_scheduled_post_job",
+                    brand_id=brand_id,
+                    workspace_id=workspace_id,
+                    source_record_id=source_id,
+                    scheduled_for=scheduled_for_text,
+                    job_id=job_id,
+                    platform=_brand_publish_platform(self.brand),
+                )
+                if str(getattr(automation_job, "status", "")) not in {
+                    JobStatus.CREATED.value, JobStatus.DELEGATED.value,
+                }:
+                    logger.error(
+                        "[%s] Scheduled-post source job is in non-reusable state; holding row id=%s status=%s",
+                        self.brand.name, source_id, getattr(automation_job, "status", None),
+                    )
+                    continue
+
+                from services.director.scheduled_mission_requests import (
+                    build_scheduled_mission_request,
+                )
+                request = build_scheduled_mission_request(
+                    workspace_id=workspace_id,
+                    brand_id=brand_id,
+                    automation_job_id=str(automation_job.id),
+                    job_id=str(automation_job.job_id),
+                    automation_job_idempotency_key=str(automation_job.idempotency_key),
+                    slot_date=slot_day,
+                    slot_hour=slot_hour,
+                    timezone_name=self.timezone_name,
+                    platform=_brand_publish_platform(self.brand),
+                    source="scheduled",
+                    scheduled_post_id=source_id,
+                    scheduled_post_caption=caption,
+                    scheduled_post_scheduled_for=scheduled_for_text,
+                )
+                event_payload = {
+                    **request,
+                    "_source_claim": {"lease_token": lease_token},
+                }
+                if not self._emit(
+                    "director.scheduled_content_mission.requested",
+                    event_payload,
+                ):
+                    logger.error(
+                        "[%s] Scheduled-post Director event was not durably acknowledged; lease will expire id=%s",
+                        self.brand.name, source_id,
+                    )
+                    continue
+
+                if automation_job.status == JobStatus.CREATED:
+                    job_result = dict(getattr(automation_job, "result", None) or {})
+                    job_result["director_delegation"] = {
+                        "status": "received",
+                        "request_id": request["request_id"],
+                        "correlation_id": request["correlation_id"],
+                        "idempotency_key": request["idempotency_key"],
+                        "source_record_id": source_id,
+                    }
+                    automation_job.result = job_result
+                    _job_call(
+                        self._job_service,
+                        "transition",
+                        automation_job,
+                        JobStatus.DELEGATED,
+                    )
+
+                logger.info(
+                    "[%s] Scheduled-post row handed to Director request_id=%s source_id=%s",
+                    self.brand.name, request["request_id"], source_id,
+                )
+        except Exception as exc:
+            logger.error(
+                "[%s] Scheduled-post Director intake failed closed: %s",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+                exc,
+                exc_info=True,
+            )
+            record_content_route_decision(hold_decision(
+                reason_code="scheduled_post_director_intake_error",
+                detail="The scoped claim or durable Director handoff failed; no legacy publish fallback is permitted.",
+                entry_point=entry_point,
+                phase="scheduler",
+                workspace_id=workspace_id,
+                brand_id=brand_id,
+                brand_status=_brand_status_value(getattr(self, "brand", None)),
+            ))
+            return
 
     def _get_or_create_automation_job(
         self, brand_id: str, workspace_id: str, slot_date: str,
