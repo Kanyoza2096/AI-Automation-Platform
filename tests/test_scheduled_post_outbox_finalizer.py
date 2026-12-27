@@ -40,12 +40,19 @@ class _FinalizerQuery:
         self.allowed_statuses = values
         return self
 
+    def or_(self, expression):
+        self.outbox_link_filter = expression
+        return self
+
     def select(self, *_args, **_kwargs):
         return self
 
     def execute(self):
         matches = all(self.row.get(key) == value for key, value in self.filters.items())
         matches = matches and self.row.get("status") in (self.allowed_statuses or [])
+        if hasattr(self, "outbox_link_filter"):
+            allowed_outbox_id = self.outbox_link_filter.split("outbox_id.eq.", 1)[1]
+            matches = matches and self.row.get("outbox_id") in (None, allowed_outbox_id)
         if not matches:
             return SimpleNamespace(data=[])
         self.row.update(self.update_values)
@@ -103,5 +110,23 @@ def test_scheduled_post_finalizer_records_reconciliation_on_scope_mismatch():
     item = _finalizer_item()
 
     assert outbox._finalize_scheduled_post(item, "published") is False
+    assert row["status"] == "director_pending"
+    assert item.payload["scheduled_post_finalization"]["status"] == "reconciliation_required"
+
+
+def test_scheduled_post_finalizer_does_not_overwrite_a_different_outbox_link():
+    row = {
+        "id": "scheduled-row-a",
+        "workspace_id": "workspace-a",
+        "brand_id": "brand-a",
+        "status": "director_pending",
+        "outbox_id": "another-outbox",
+    }
+    outbox = PublishOutbox()
+    outbox._db = _FinalizerDB(row)
+    item = _finalizer_item()
+
+    assert outbox._finalize_scheduled_post(item, "published") is False
+    assert row["outbox_id"] == "another-outbox"
     assert row["status"] == "director_pending"
     assert item.payload["scheduled_post_finalization"]["status"] == "reconciliation_required"
