@@ -34,7 +34,7 @@ import json
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from models.base import KanyozaModel
 
@@ -99,6 +99,19 @@ class KnowledgeEntry(KanyozaModel):
             return json.dumps(v)
         except Exception:
             return "[]"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _populate_title_from_metadata(cls, value: Any) -> Any:
+        """Expose metadata.title as the model title without requiring a DB column."""
+        if not isinstance(value, dict):
+            return value
+        normalized = dict(value)
+        if not str(normalized.get("title") or "").strip():
+            metadata = normalized.get("metadata")
+            if isinstance(metadata, dict):
+                normalized["title"] = metadata.get("title") or ""
+        return normalized
 
     @field_validator("title", mode="before")
     @classmethod
