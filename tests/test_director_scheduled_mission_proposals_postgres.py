@@ -872,3 +872,30 @@ def test_concurrent_scheduled_post_claims_admit_exactly_one_worker():
     winner = next(result for result in results if result is not None)
     assert winner["status"] == "processing"
     assert winner["lease_token"]
+
+
+def test_scheduled_post_source_conflicts_are_durably_quarantinable():
+    reasons = (
+        "scheduled_post_source_or_lease_invalid",
+        "scheduled_post_source_identity_invalid",
+        "scheduled_post_source_timestamp_invalid",
+        "scheduled_post_request_identity_invalid",
+        "scheduled_post_source_row_missing",
+        "scheduled_post_source_identity_conflict",
+        "scheduled_post_replay_identity_conflict",
+    )
+    with psycopg.connect(DSN) as conn:
+        request, _source_id = _seed_scheduled_post_request(conn)
+        for index, reason in enumerate(reasons):
+            candidate = dict(request)
+            candidate["request_id"] = f"{request['request_id']}-{index}"
+            candidate["idempotency_key"] = f"{request['idempotency_key']}-{index}"
+            candidate["request_fingerprint"] = f"{index + 1:064x}"
+            receipt = conn.execute(
+                """
+                SELECT public.record_director_scheduled_mission_intake_hold(%s, %s)
+                """,
+                (Jsonb(candidate), reason),
+            ).fetchone()[0]
+            assert receipt["held"] is True
+            assert receipt["reason_code"] == reason
