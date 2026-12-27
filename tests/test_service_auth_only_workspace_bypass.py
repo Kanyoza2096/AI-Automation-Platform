@@ -10,6 +10,7 @@ def test_service_auth_only_endpoints_skip_tenant_binding_not_route_auth():
 
     assert '"/api/v1/auth/exchange"' in middleware
     assert '"/api/v1/auth/workspace"' in middleware
+    assert '"/api/v1/auth/workspace/resolve"' in middleware
     assert '"/api/v1/system/auth/validate"' in middleware
     assert "or _is_service_auth_only(path)" in middleware
 
@@ -17,6 +18,7 @@ def test_service_auth_only_endpoints_skip_tenant_binding_not_route_auth():
     assert "_service_auth: bool = Depends(require_auth)" in api
     assert "async def validate_service_credential(_service_auth: bool = Depends(require_auth))" in api
     assert "async def auth_workspace(" in api
+    assert "async def auth_workspace_resolve(" in api
     assert "async def auth_exchange(" in api
 
 

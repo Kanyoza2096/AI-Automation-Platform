@@ -60,6 +60,15 @@ def resolve_platform_authority(user_id: str, *, super_admin_ids: str = "", opera
 
 
 
+class WorkspaceResolutionUnavailable(RuntimeError):
+    """Identity store could not be read; workspace authority is unknown.
+
+    Deliberately not a PermissionError: "the database did not answer" and
+    "this principal has no active workspace" require different responses, and
+    a failed read must never be reported as an authorization decision.
+    """
+
+
 # Permissions a master token holds
 MASTER_PERMISSIONS = ["read", "write", "admin", "owner", "species"]
 
@@ -248,10 +257,35 @@ class SpeciesAuth:
             return AuthIdentity(valid=False, error="JWT validation failed")
 
     def _resolve_workspace_for_email(
-        self, client, email: str, user_id: str, requested_workspace_id: Optional[str] = None
+        self,
+        client,
+        email: str,
+        user_id: str,
+        requested_workspace_id: Optional[str] = None,
+        *,
+        strict_lookups: bool = False,
     ) -> tuple[str, str]:
-        """Resolve workspace authority, giving verified workspace ownership precedence over stale membership roles."""
+        """Resolve workspace authority, giving verified workspace ownership precedence over stale membership roles.
+
+        This is the single authority resolver for human identities: login
+        (``_validate_supabase_jwt``) and session repair both call it.
+
+        ``strict_lookups=True`` makes an identity-store read failure raise
+        ``WorkspaceResolutionUnavailable`` instead of treating the unusable row
+        as "not a candidate". Login keeps the lenient default; a repair path
+        must never substitute a different workspace when a read fails.
+        """
         normalized_email = str(email or "").strip().casefold()
+
+        def unavailable(table_name: str, exc: Exception) -> None:
+            logger.warning(
+                "workspace resolution read failed table=%s type=%s",
+                table_name,
+                type(exc).__name__,
+            )
+            raise WorkspaceResolutionUnavailable(
+                f"identity store read failed: {table_name}"
+            ) from exc
 
         def is_workspace_active(workspace_id: str) -> bool:
             # Archived workspaces must never become an authenticated default,
@@ -269,6 +303,8 @@ class SpeciesAuth:
                 rows = result.data or []
                 return bool(rows and str(rows[0].get("status") or "active").lower() == "active")
             except Exception as exc:
+                if strict_lookups:
+                    unavailable("workspaces", exc)
                 logger.debug("workspace status lookup failed: %s", exc)
                 return False
 
@@ -292,6 +328,8 @@ class SpeciesAuth:
                     and str(rows[0].get("owner_email") or "").strip().casefold() == normalized_email
                 )
             except Exception as exc:
+                if strict_lookups:
+                    unavailable("workspaces", exc)
                 logger.debug("workspace ownership lookup failed: %s", exc)
                 return False
 
@@ -325,7 +363,11 @@ class SpeciesAuth:
                         if is_workspace_owner(workspace_id):
                             return workspace_id, "owner"
                     return str(accepted[0]["workspace_id"]), str(accepted[0].get("role") or "viewer")
+        except WorkspaceResolutionUnavailable:
+            raise
         except Exception as exc:
+            if strict_lookups:
+                unavailable("workspace_members", exc)
             logger.debug("workspace_members lookup failed: %s", exc)
 
         try:
@@ -350,13 +392,39 @@ class SpeciesAuth:
                 active_owned.sort(key=lambda row: str(row.get("created_at") or ""))
                 if active_owned:
                     return str(active_owned[0]["id"]), "owner"
+        except WorkspaceResolutionUnavailable:
+            raise
         except Exception as exc:
+            if strict_lookups:
+                unavailable("workspaces", exc)
             logger.debug("workspaces owner_email lookup failed: %s", exc)
 
         # Never silently place an authenticated user into a default tenant.
         # A JWT without an explicit membership/ownership binding is authenticated
         # but not authorized for any workspace.
         raise PermissionError("Authenticated user has no workspace membership")
+
+    def resolve_principal_workspace(
+        self, client, *, principal_id: str, email: str
+    ) -> tuple[str, str]:
+        """Resolve an already-authenticated human principal to its canonical ACTIVE workspace.
+
+        Same authority semantics as login: verified ownership takes precedence,
+        archived workspaces are never selected, accepted memberships are
+        honoured, and a principal with no active binding raises PermissionError.
+        Unlike login, a failed read raises WorkspaceResolutionUnavailable so the
+        caller can fail closed instead of falling through to another workspace.
+
+        The workspace is always resolved server-side; callers cannot select it.
+        """
+        if client is None:
+            raise WorkspaceResolutionUnavailable("identity store client unavailable")
+        return self._resolve_workspace_for_email(
+            client,
+            email,
+            principal_id,
+            strict_lookups=True,
+        )
 
     def _validate_workspace_token(
         self, token: str, key_store=None

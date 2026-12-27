@@ -341,6 +341,43 @@ class AuthWorkspaceRequest(BaseModel):
     workspace_id: str = Field(min_length=1, max_length=128)
 
 
+class AuthWorkspaceResolveRequest(BaseModel):
+    """Repair an already issued Gateway human session's workspace binding.
+
+    Both fields come from KCPG's signed human session. The caller cannot name a
+    workspace, a role, a scope or a platform grant: unknown fields are rejected
+    so a browser cannot smuggle authority into the request.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    principal_id: str = Field(min_length=36, max_length=36)
+    email: str = Field(min_length=3, max_length=320)
+
+    @field_validator("principal_id")
+    @classmethod
+    def normalize_principal(cls, value: str) -> str:
+        try:
+            return str(_uuid_mod.UUID(str(value).strip()))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("principal_id must be a UUID") from exc
+
+    @field_validator("email")
+    @classmethod
+    def normalize_verified_email(cls, value: str) -> str:
+        email = str(value).strip().lower()
+        local, _, domain = email.partition("@")
+        if (
+            email.count("@") != 1
+            or any(character.isspace() for character in email)
+            or not local
+            or "." not in domain
+            or domain.startswith(".")
+            or domain.endswith(".")
+        ):
+            raise ValueError("email must be a single verified address")
+        return email
+
+
 @router.post("/auth/exchange", include_in_schema=False)
 async def auth_exchange(
     payload: AuthExchangeRequest,
@@ -496,6 +533,81 @@ async def auth_workspace(
         "platformPermissions": platform_permissions,
         "principalType": "human",
     }
+
+
+@router.post("/auth/workspace/resolve", include_in_schema=False)
+async def auth_workspace_resolve(
+    payload: AuthWorkspaceResolveRequest,
+    request: Request,
+    _service_auth: bool = Depends(require_auth),
+    _rate_limit=create_rate_limit_dependency("gateway_workspace_resolve", max_per_minute=20),
+):
+    """Re-resolve the canonical active workspace for an already issued human session.
+
+    GET /auth/session only re-verifies its own JWT, so a session issued before
+    its workspace was archived keeps binding the archived workspace. KCPG calls
+    this endpoint with its server-side service credential and the principal and
+    verified email from its signed human session, so the binding can be repaired
+    without a new password login.
+
+    Authority comes only from the identity store and from server configuration:
+    the resolver is the same one login uses, and platform authority is read from
+    the configured UUID allowlists. The request contributes no workspace, role,
+    scope or platform grant.
+    """
+    from config.settings import settings
+    from core.species_auth import (
+        WorkspaceResolutionUnavailable,
+        normalize_role,
+        resolve_platform_authority,
+        species_auth,
+    )
+    from services.supabase import supabase_service
+
+    if auth_method_var.get() != "python_service":
+        raise HTTPException(status_code=403, detail="KCPG service credential required")
+    raw_request_id = request.headers.get("X-Request-ID") or request.headers.get("X-Correlation-ID") or "unknown"
+    request_id = _re_mod.sub(r"[^A-Za-z0-9._:-]", "", raw_request_id)[:64] or "unknown"
+
+    # Workspace and membership reads must run with service-role authority; an
+    # anon client would answer under RLS and could misreport "no workspace".
+    client = getattr(supabase_service, "service_client", None)
+    if client is None:
+        logger.error("[%s] auth_workspace_resolve_identity_service_unavailable", request_id)
+        raise HTTPException(status_code=503, detail="Workspace authorization unavailable")
+
+    try:
+        workspace_id, membership_role = species_auth.resolve_principal_workspace(
+            client,
+            principal_id=payload.principal_id,
+            email=payload.email,
+        )
+    except PermissionError:
+        logger.warning("[%s] auth_workspace_resolve_no_active_workspace", request_id)
+        raise HTTPException(status_code=403, detail="No active workspace is authorized for this identity")
+    except WorkspaceResolutionUnavailable:
+        logger.error("[%s] auth_workspace_resolve_identity_store_read_failed", request_id)
+        raise HTTPException(status_code=503, detail="Workspace authorization unavailable")
+    except Exception as exc:
+        logger.error("[%s] auth_workspace_resolve_failed type=%s", request_id, type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Workspace authorization unavailable")
+
+    platform_role, platform_permissions = resolve_platform_authority(
+        payload.principal_id,
+        super_admin_ids=getattr(settings, "platform_super_admin_user_ids", ""),
+        operator_ids=getattr(settings, "platform_operator_user_ids", ""),
+    )
+
+    return {
+        "ok": True,
+        "principal_id": payload.principal_id,
+        "workspace_id": str(workspace_id),
+        "role": normalize_role(membership_role),
+        "platformRole": platform_role or None,
+        "platformPermissions": platform_permissions,
+        "principalType": "human",
+    }
+
 
 @router.get("/system/auth/validate", include_in_schema=False)
 async def validate_service_credential(_service_auth: bool = Depends(require_auth)):
