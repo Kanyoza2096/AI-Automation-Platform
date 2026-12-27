@@ -283,3 +283,64 @@ REVOKE ALL ON FUNCTION public.record_director_scheduled_mission_intake_hold(JSON
     FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.record_director_scheduled_mission_intake_hold(JSONB, TEXT)
     TO service_role;
+
+
+CREATE OR REPLACE FUNCTION public.recover_scheduled_post_director_claims(
+    p_workspace_id TEXT,
+    p_brand_id TEXT,
+    p_limit INTEGER DEFAULT 10
+) RETURNS TABLE(id TEXT, new_status TEXT)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $function$
+DECLARE
+    v_workspace TEXT := NULLIF(btrim(p_workspace_id), '');
+    v_brand TEXT := NULLIF(btrim(p_brand_id), '');
+BEGIN
+    IF v_workspace IS NULL OR lower(v_workspace) IN ('default', 'unbound', 'platform')
+       OR v_brand IS NULL THEN
+        RETURN;
+    END IF;
+
+    RETURN QUERY
+    WITH candidates AS (
+        SELECT s.id
+          FROM public.scheduled_posts AS s
+          JOIN public.brands AS b
+            ON b.id::text = s.brand_id
+           AND b.workspace_id::text = s.workspace_id
+         WHERE s.workspace_id = v_workspace
+           AND s.brand_id = v_brand
+           AND lower(COALESCE(b.status::text, '')) = 'active'
+           AND s.status = 'processing'
+           AND s.lease_expires_at IS NOT NULL
+           AND s.lease_expires_at < now()
+         ORDER BY s.lease_expires_at
+         LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 10), 100))
+         FOR UPDATE OF s SKIP LOCKED
+    )
+    UPDATE public.scheduled_posts AS s
+       SET status = CASE
+               WHEN s.outbox_id IS NOT NULL THEN 'outbox_pending'
+               ELSE 'queued'
+           END,
+           started_at = CASE WHEN s.outbox_id IS NOT NULL THEN s.started_at ELSE NULL END,
+           lease_token = NULL,
+           lease_owner = NULL,
+           lease_expires_at = NULL
+      FROM candidates AS c
+     WHERE s.id = c.id
+       AND s.workspace_id = v_workspace
+       AND s.brand_id = v_brand
+    RETURNING s.id, s.status;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.recover_scheduled_post_director_claims(TEXT, TEXT, INTEGER)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.recover_scheduled_post_director_claims(TEXT, TEXT, INTEGER)
+    TO service_role;
+
+COMMENT ON FUNCTION public.recover_scheduled_post_director_claims(TEXT, TEXT, INTEGER)
+    IS 'Recovers only expired scheduled-post claims within the exact active workspace/brand scope; linked outbox work remains outbox-owned.';
