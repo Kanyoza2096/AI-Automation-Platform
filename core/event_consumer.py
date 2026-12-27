@@ -43,6 +43,11 @@ class EventConsumer:
     CORRELATION_WINDOW = 300        # 5 min window for correlation
     MAX_EVENT_AGE_HOURS = 24       # Reactive consumer must not drain stale history
 
+    # The only event columns this consumer reads. Everything else the poll would
+    # otherwise transfer (claim bookkeeping, producer provenance, envelope ids)
+    # is written by this class or verified elsewhere.
+    POLLED_EVENT_COLUMNS = "id,event_type,source_service,payload,created_at"
+
     # Empty polls are the common case; each one is a database round trip.
     IDLE_POLL_MIN_SECONDS = 10.0    # First empty poll waits the historical 10s
     IDLE_POLL_MAX_SECONDS = 30.0    # Ceiling while the durable backlog is empty
@@ -151,11 +156,15 @@ class EventConsumer:
         # uses `event_type`; the legacy consumer used the removed
         # `shared_event_bus`/`event_name` contract and therefore silently
         # missed every cross-process event.
+        #
+        # Only these columns are transferred: the consumer never reads the claim
+        # bookkeeping it just wrote, and it never inspects producer provenance,
+        # so selecting them would only move dead bytes on every poll.
         now = datetime.now(timezone.utc)
         cutoff = (now - timedelta(minutes=5)).isoformat()
         event_cutoff = (now - timedelta(hours=self.MAX_EVENT_AGE_HOURS)).isoformat()
         result = self.supabase.table("events") \
-            .select("*") \
+            .select(self.POLLED_EVENT_COLUMNS) \
             .eq("processed", False) \
             .gte("created_at", event_cutoff) \
             .or_(f"claimed_at.is.null,claimed_at.lt.{cutoff}") \

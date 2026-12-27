@@ -15,6 +15,19 @@ import pytest
 from core.publish_outbox import PublishOutbox
 
 
+@pytest.fixture(autouse=True)
+def in_memory_outbox(monkeypatch):
+    """These tests drive the in-memory drainer.
+
+    Production refuses in-memory persistence on purpose, so the guard is
+    neutralised here rather than the tests depending on the ambient
+    ENVIRONMENT of whatever shell runs them.
+    """
+    monkeypatch.setattr(
+        PublishOutbox, "_is_production", staticmethod(lambda: False),
+    )
+
+
 def _outbox():
     outbox = PublishOutbox()
     outbox._drain_jitter_ratio = 0.0  # deterministic delays for assertions
