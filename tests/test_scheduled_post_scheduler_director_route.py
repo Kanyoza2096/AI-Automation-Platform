@@ -7,6 +7,7 @@ def test_scheduled_posts_queue_uses_scoped_director_claim_and_shared_event():
         "    def _get_or_create_automation_job(", 1
     )[0]
     assert "KDO_DIRECTOR_SCHEDULED_POST_INTAKE_ENABLED" in method
+    assert '"recover_scheduled_post_director_claims"' in method
     assert '"claim_scheduled_post_for_director"' in method
     assert '"p_workspace_id": workspace_id' in method
     assert '"p_brand_id": brand_id' in method
