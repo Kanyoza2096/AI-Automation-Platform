@@ -48,7 +48,8 @@ BEGIN
        AND s.workspace_id = v_workspace
        AND s.brand_id = v_brand
        AND s.status = 'queued'
-       AND s.scheduled_for IS NOT NULL\n       AND s.scheduled_for <= now()
+       AND s.scheduled_for IS NOT NULL
+       AND s.scheduled_for <= now()
        AND b.id::text = s.brand_id
        AND b.workspace_id::text = s.workspace_id
        AND lower(COALESCE(b.status::text, '')) = 'active'
