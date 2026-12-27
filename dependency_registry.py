@@ -1145,6 +1145,9 @@ def _register_workflows(c: ServiceContainer, bindings: list[BindingMetadata]) ->
     from services.content_engine import ContentEngine
     from services.prompt_builder import PromptBuilder
     from services.content_semantic_reviewer import ContentSemanticReviewer
+    from services.new_nature_claim_verification import (
+        NewNatureScriptureClaimVerifier,
+    )
     from services.pipeline.pipeline import ContentGenerationPipeline
     from workflows.post_workflow import PostPublishWorkflow
     from workflows.article_workflow import ArticlePublishWorkflow
@@ -1153,6 +1156,7 @@ def _register_workflows(c: ServiceContainer, bindings: list[BindingMetadata]) ->
     content_engine = ContentEngine(container=c)
     prompt_builder = PromptBuilder()
     semantic_reviewer = ContentSemanticReviewer()
+    new_nature_claim_verifier = NewNatureScriptureClaimVerifier()
     analytics_repo = c.resolve(AnalyticsRepository)
     bus = c.resolve(UnifiedEventBus)
     knowledge_repo = c.resolve(KnowledgeRepository)
@@ -1193,6 +1197,7 @@ def _register_workflows(c: ServiceContainer, bindings: list[BindingMetadata]) ->
             knowledge_repo=knowledge_repo,
             prompt_builder=prompt_builder,
             semantic_reviewer=semantic_reviewer,
+            claim_verifier=new_nature_claim_verifier,
             container=c,
         )
 

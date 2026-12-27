@@ -426,6 +426,30 @@ async def create_post(
                                 + str(_alignment.get("reason") or "reference mismatch"),
                                 409,
                             )
+                        from services.new_nature_claim_verification import (
+                            NewNatureScriptureClaimVerifier,
+                            verify_new_nature_claims,
+                        )
+                        _claim = await verify_new_nature_claims(
+                            _generated_caption,
+                            _knowledge_context.get("knowledge_evidence") or [],
+                            passage_reference=(
+                                _scripture_context_audit.get("passage_reference")
+                            ),
+                            verifier=NewNatureScriptureClaimVerifier(),
+                            workspace_id=str(workspace_id or ""),
+                        )
+                        _scripture_context_audit["claim_verification"] = _claim
+                        if _claim.get("ok") is not True:
+                            logger.warning(
+                                "New Nature manual generation rejected for claim-to-source failure: %s",
+                                _claim.get("reason"),
+                            )
+                            return _err(
+                                "New Nature claims are not fully supported by the retrieved passage; publishing was not attempted: "
+                                + str(_claim.get("reason") or "claim verification failed"),
+                                409,
+                            )
 
                     # Overwrite body.caption so all downstream usages
                     # (audit, scheduled_posts, run_publish, response)
