@@ -228,7 +228,8 @@ ALTER TABLE public.director_scheduled_mission_intake_holds
         'scheduled_post_request_identity_invalid',
         'scheduled_post_source_row_missing',
         'scheduled_post_source_identity_conflict',
-        'scheduled_post_replay_identity_conflict'
+        'scheduled_post_replay_identity_conflict',
+        'scheduled_post_automation_job_not_reusable'
     ));
 
 CREATE OR REPLACE FUNCTION public.record_director_scheduled_mission_intake_hold(
