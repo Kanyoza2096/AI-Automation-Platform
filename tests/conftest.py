@@ -6,6 +6,17 @@ from unittest.mock import AsyncMock, MagicMock
 from datetime import datetime, timezone
 
 
+@pytest.fixture(autouse=True)
+def reset_dead_letter_count_cache():
+    """Keep the process-wide DLQ count cache from leaking between tests."""
+    from scheduler.brand_scheduler import get_dead_letter_count_cache
+
+    cache = get_dead_letter_count_cache()
+    cache.reset()
+    yield
+    cache.reset()
+
+
 @pytest.fixture
 def event_loop():
     """Create event loop for async tests."""

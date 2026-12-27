@@ -254,6 +254,92 @@ def _run_awaitable_sync(maybe_awaitable):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+class DeadLetterQueueCountCache:
+    """Thread-safe TTL cache for the process-wide publish-failure DLQ count.
+
+    The count query is global (``kind = 'publish_failure'``, no tenant filter),
+    but every brand scheduler asked it separately on every status/health read,
+    which is the ``count='exact'`` statement behind ~1.76M calls in
+    pg_stat_statements. The count is observability data, never execution
+    authority, so a bounded staleness window is safe.
+
+    A failed read keeps the last good number and re-arms a much shorter error
+    window, so an outage neither hammers the database nor hides recovery.
+    """
+
+    DEFAULT_TTL_SECONDS = 30.0
+    DEFAULT_ERROR_TTL_SECONDS = 5.0
+
+    def __init__(
+        self,
+        ttl_seconds: Optional[float] = None,
+        error_ttl_seconds: Optional[float] = None,
+        clock: Optional[Callable[[], float]] = None,
+    ) -> None:
+        self.ttl_seconds = max(
+            0.0,
+            float(self.DEFAULT_TTL_SECONDS if ttl_seconds is None else ttl_seconds),
+        )
+        self.error_ttl_seconds = max(
+            0.0,
+            float(self.DEFAULT_ERROR_TTL_SECONDS if error_ttl_seconds is None else error_ttl_seconds),
+        )
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        # (recorded_at, value, ttl_seconds)
+        self._entry: Optional[tuple] = None
+        self.hits = 0
+        self.misses = 0
+        self.errors = 0
+
+    def get(self) -> Optional[int]:
+        """Return the cached count while it is still within its window."""
+        with self._lock:
+            entry = self._entry
+            if entry is None:
+                self.misses += 1
+                return None
+            recorded_at, value, ttl = entry
+            if (self._clock() - recorded_at) >= ttl:
+                self.misses += 1
+                return None
+            self.hits += 1
+            return value
+
+    def last_known(self) -> Optional[int]:
+        """Last successfully read count, regardless of age."""
+        with self._lock:
+            return self._entry[1] if self._entry is not None else None
+
+    def record_success(self, value: int) -> None:
+        with self._lock:
+            self._entry = (self._clock(), int(value), self.ttl_seconds)
+            self.errors = 0
+
+    def record_error(self) -> None:
+        """Serve the last good number briefly, then retry the database."""
+        with self._lock:
+            self.errors += 1
+            if self._entry is None:
+                return
+            self._entry = (self._clock(), self._entry[1], self.error_ttl_seconds)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._entry = None
+            self.hits = 0
+            self.misses = 0
+            self.errors = 0
+
+
+_DLQ_COUNT_CACHE = DeadLetterQueueCountCache()
+
+
+def get_dead_letter_count_cache() -> DeadLetterQueueCountCache:
+    """Process-wide cache shared by every brand scheduler's DLQ."""
+    return _DLQ_COUNT_CACHE
+
+
 class DeadLetterQueue:
     """Durable publish-failure queue with lease-based claims and bounded retries.
 
@@ -272,11 +358,13 @@ class DeadLetterQueue:
         supabase_client: Any = None,
         file_path: str = "/tmp/dead_letter_queue.json",
         max_memory_entries: int = 1000,
+        count_cache: Optional[DeadLetterQueueCountCache] = None,
     ):
         self.supabase = supabase_client
         self.file_path = file_path
         self._memory_queue: deque = deque(maxlen=max_memory_entries)
         self._lock = threading.RLock()
+        self._count_cache = count_cache if count_cache is not None else _DLQ_COUNT_CACHE
 
     @staticmethod
     def _extract_meta(entry: dict) -> dict:
@@ -748,6 +836,14 @@ class DeadLetterQueue:
         return removed
 
     def get_count(self) -> int:
+        """Publish-failure depth, served from a short-lived process-wide cache.
+
+        This is observability data, not execution authority: nothing in the
+        scheduler's admission, claim or publish decisions reads it.
+        """
+        cached = self._count_cache.get()
+        if cached is not None:
+            return cached
         if self.supabase:
             try:
                 result = (
@@ -758,9 +854,16 @@ class DeadLetterQueue:
                 )
                 count = getattr(result, "count", None)
                 if count is not None:
+                    self._count_cache.record_success(int(count))
                     return int(count)
             except Exception as exc:
                 logger.debug("DLQ count via Supabase failed: %s", exc)
+                self._count_cache.record_error()
+                last_known = self._count_cache.last_known()
+                if last_known is not None:
+                    # The last durable number is a better health signal than a
+                    # per-brand local fallback during a read outage.
+                    return int(last_known)
 
         count = len(self._memory_queue)
         if os.path.exists(self.file_path):
@@ -3301,6 +3404,8 @@ __all__ = [
     "_emit_dashboard_event",
     "DistributedLock",
     "DeadLetterQueue",
+    "DeadLetterQueueCountCache",
+    "get_dead_letter_count_cache",
     "SupabaseCircuitBreaker",
     "SchedulerMetrics",
 ]

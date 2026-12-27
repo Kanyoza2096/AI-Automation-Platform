@@ -48,10 +48,11 @@ import json
 import logging
 import random
 import hashlib
+import time
 from collections import deque
 from dataclasses import asdict
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .utils import safe, iso, iso_now
 from .models import (
@@ -125,7 +126,20 @@ class AsyncSupabaseStore:
 
     durable = True
 
-    def __init__(self, supabase_client):
+    # Retained history is a cap, not a per-write invariant. Pruning on every
+    # observation write turned one hot table into an excess-row SELECT plus a
+    # DELETE per write; the destination project answered those with statement
+    # timeouts (GET /director_observations?...&offset=500&limit=1000 -> 500).
+    PRUNE_MIN_INTERVAL_SECONDS = 60.0
+    PRUNE_THROTTLE_MAX_SCOPES = 512
+
+    def __init__(
+        self,
+        supabase_client,
+        *,
+        prune_min_interval_seconds: Optional[float] = None,
+        monotonic_clock: Optional[Callable[[], float]] = None,
+    ):
         self.supabase = supabase_client
         self._client_factory: Optional[Callable[[], Any]] = None
         self._refresh_lock = asyncio.Lock()
@@ -139,6 +153,17 @@ class AsyncSupabaseStore:
             )
         self.circuit_breaker = AsyncCircuitBreaker(name="supabase_store")
         self.last_error: Optional[Exception] = None
+        # Per-process retention throttle, keyed per table + ownership scope so
+        # one workspace can never suppress another workspace's retention.
+        interval = (
+            self.PRUNE_MIN_INTERVAL_SECONDS
+            if prune_min_interval_seconds is None
+            else prune_min_interval_seconds
+        )
+        self._prune_min_interval_seconds = max(0.0, float(interval))
+        self._monotonic: Callable[[], float] = monotonic_clock or time.monotonic
+        self._prune_last_success: Dict[Tuple[str, str, str, str], float] = {}
+        self._prune_inflight: set[Tuple[str, str, str, str]] = set()
 
     @staticmethod
     def _is_transport_failure(exc: Exception) -> bool:
@@ -607,32 +632,97 @@ class AsyncSupabaseStore:
     MAX_PERSISTED_DECISION_TRACES = 200
     MAX_PERSISTED_MEMORY_RECORDS = 2000
 
+    @staticmethod
+    def _prune_scope_key(
+        table_name: str, scope_type: Optional[str], workspace_id: Optional[str],
+        workspace_id_is_null: bool,
+    ) -> Tuple[str, str, str, str]:
+        """Identity of one retention scope: table + owner.
+
+        A null-workspace scope and an unscoped one are kept apart from each
+        other and from real workspace ids, so pruning one can never be credited
+        to another.
+        """
+        if workspace_id is not None:
+            owner = ("workspace", str(workspace_id))
+        elif workspace_id_is_null:
+            owner = ("null", "")
+        else:
+            owner = ("any", "")
+        return (str(table_name), str(scope_type or ""), owner[0], owner[1])
+
+    def _prune_due(self, key: Tuple[str, str, str, str]) -> bool:
+        interval = self._prune_min_interval_seconds
+        if interval <= 0:
+            return True
+        last_success = self._prune_last_success.get(key)
+        return last_success is None or (self._monotonic() - last_success) >= interval
+
+    def _remember_prune_success(self, key: Tuple[str, str, str, str]) -> None:
+        now = self._monotonic()
+        self._prune_last_success[key] = now
+        if len(self._prune_last_success) > self.PRUNE_THROTTLE_MAX_SCOPES:
+            interval = self._prune_min_interval_seconds
+            for stale_key, stamp in list(self._prune_last_success.items()):
+                if (now - stamp) >= interval:
+                    self._prune_last_success.pop(stale_key, None)
+
     async def _prune_recent_records(
         self, table_name: str, max_rows: int, *,
         scope_type: Optional[str] = None, workspace_id: Optional[str] = None,
         workspace_id_is_null: bool = False,
-    ) -> None:
-        """Retain bounded history without pruning another workspace's observations."""
-        def excess_query():
-            query = self.supabase.table(table_name).select("id")
-            if scope_type is not None:
-                query = query.eq("scope_type", scope_type)
-            if workspace_id is not None:
-                query = query.eq("workspace_id", workspace_id)
-            elif workspace_id_is_null:
-                query = query.is_("workspace_id", "null")
-            return query.order("timestamp", desc=True).range(max_rows, max_rows + 999).execute()
+    ) -> bool:
+        """Retain bounded history without pruning another workspace's observations.
 
-        rows = await self._execute_with_retry(
-            f"select excess rows from {table_name}",
-            excess_query,
-        )
-        excess_ids = [row.get("id") for row in (rows.data or []) if row.get("id")] if rows else []
-        if excess_ids:
-            await self._execute_with_retry(
-                f"prune excess rows from {table_name}",
-                lambda: self.supabase.table(table_name).delete().in_("id", excess_ids).execute(),
+        Throttled per table + ownership scope: a scope prunes at most once per
+        ``PRUNE_MIN_INTERVAL_SECONDS``. The throttle stamp is only recorded
+        after the whole attempt succeeded, so a database error leaves the scope
+        immediately retryable. Returns True when a prune attempt succeeded.
+        """
+        key = self._prune_scope_key(table_name, scope_type, workspace_id, workspace_id_is_null)
+        if not self._prune_due(key):
+            return False
+        # Two concurrent writes in one scope must not both issue the query.
+        if key in self._prune_inflight:
+            return False
+        self._prune_inflight.add(key)
+        try:
+            def excess_query():
+                query = self.supabase.table(table_name).select("id")
+                if scope_type is not None:
+                    query = query.eq("scope_type", scope_type)
+                if workspace_id is not None:
+                    query = query.eq("workspace_id", workspace_id)
+                elif workspace_id_is_null:
+                    query = query.is_("workspace_id", "null")
+                return query.order("timestamp", desc=True).range(max_rows, max_rows + 999).execute()
+
+            rows = await self._execute_with_retry(
+                f"select excess rows from {table_name}",
+                excess_query,
             )
+            if rows is None:
+                log.debug(
+                    "Director DB: retention read unavailable for %s (%s); will retry",
+                    table_name, key[2],
+                )
+                return False
+            excess_ids = [row.get("id") for row in (rows.data or []) if row.get("id")]
+            if excess_ids:
+                deleted = await self._execute_with_retry(
+                    f"prune excess rows from {table_name}",
+                    lambda: self.supabase.table(table_name).delete().in_("id", excess_ids).execute(),
+                )
+                if deleted is None:
+                    log.debug(
+                        "Director DB: retention delete unavailable for %s (%s); will retry",
+                        table_name, key[2],
+                    )
+                    return False
+            self._remember_prune_success(key)
+            return True
+        finally:
+            self._prune_inflight.discard(key)
 
     async def save_decision(self, decision: Decision) -> None:
         payload = safe(asdict(decision))

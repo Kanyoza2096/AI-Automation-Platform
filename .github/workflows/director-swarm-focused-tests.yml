@@ -87,6 +87,11 @@ on:
       - "tests/test_director_workspace_cognition_registry.py"
       - "tests/test_director_workspace_cognition_runtime.py"
       - "services/director/stores.py"
+      - "tests/test_director_retention_prune_throttle.py"
+      - "tests/test_publish_outbox_drainer_backoff.py"
+      - "tests/test_event_consumer_poll_backoff.py"
+      - "tests/test_dead_letter_queue_count_cache.py"
+      - "scheduler/brand_scheduler.py"
       - "tests/test_director_cognition_control_plane.py"
       - "tests/test_phase23_verified_outcome_unknown.py"
       - "tests/test_director_authority_api.py"
@@ -250,6 +255,8 @@ jobs:
           python -m pytest -q tests/test_director_advisory_calibration.py
           python -m pytest -q tests/test_director_adaptive_dispatch_integration.py
           python -m pytest -q tests/test_platform_automation_job_diagnostics_adapter.py tests/test_event_consumer_platform_recovery.py
+          python -m pytest -q tests/test_director_retention_prune_throttle.py
+          python -m pytest -q tests/test_publish_outbox_drainer_backoff.py tests/test_event_consumer_poll_backoff.py tests/test_dead_letter_queue_count_cache.py
           python -m pytest -q tests/test_director_mission_state_machine.py -k "agent or swarm or worker_wave"
           python -m pytest -q tests/test_director_mission_state_machine.py -k "token_breakdown"
           python -m pytest -q tests/test_director_cost_projection.py tests/test_director_cost_api.py
