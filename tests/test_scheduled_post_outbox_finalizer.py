@@ -10,7 +10,7 @@ def test_scheduled_post_finalizer_accepts_director_pending_and_enforces_tenant_s
     assert '.eq("workspace_id", item.workspace_id)' in method
     assert '.eq("brand_id", item.brand_id)' in method
     assert '"director_pending"' in method
-    assert '.select("id,status").execute()' in method
+    assert '.select("id,status,outbox_id").execute()' in method
     assert 'update = {"status": status, "outbox_id": item.id}' in method
     assert 'f"outbox_id.is.null,outbox_id.eq.{item.id}"' in method
     assert '"reconciliation_required"' in method
@@ -57,7 +57,11 @@ class _FinalizerQuery:
         if not matches:
             return SimpleNamespace(data=[])
         self.row.update(self.update_values)
-        return SimpleNamespace(data=[{"id": self.row["id"], "status": self.row["status"]}])
+        return SimpleNamespace(data=[{
+            "id": self.row["id"],
+            "status": self.row["status"],
+            "outbox_id": self.row.get("outbox_id"),
+        }])
 
 
 class _FinalizerDB:
