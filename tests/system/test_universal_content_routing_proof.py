@@ -123,75 +123,29 @@ async def test_new_active_brand_is_discovered_per_workspace_without_allowlist(mo
 
 
 def test_cross_tenant_row_is_rejected_by_discovery():
+    from scheduler.brand_discovery import WorkspaceBrandDiscoveryError
+
     leaked = _brand("brand-b", "workspace-b")
     repo = _BrandRepo({"workspace-a": [leaked]})
 
     workspace_ids = resolve_workspace_ids(repo, _WorkspaceRepo(["workspace-a"]))
-    brands, active_ids = discover_workspace_brands(repo, workspace_ids)
-
-    assert brands == []
-    assert active_ids == []
+    with pytest.raises(WorkspaceBrandDiscoveryError, match="scope_mismatch"):
+        discover_workspace_brands(repo, workspace_ids)
 
 
-class _Query:
-    def __init__(self, data):
-        self.data = data
-
-    def select(self, *_args, **_kwargs):
-        return self
-
-    def order(self, *_args, **_kwargs):
-        return self
-
-    def eq(self, *_args, **_kwargs):
-        return self
-
-    def lte(self, *_args, **_kwargs):
-        return self
-
-    def limit(self, *_args, **_kwargs):
-        return self
-
-    def update(self, *_args, **_kwargs):
-        return self
-
-    def execute(self):
-        return SimpleNamespace(data=self.data)
-
-
-class _Rpc:
-    def __init__(self, data):
-        self.data = data
-
-    def execute(self):
-        return SimpleNamespace(data=self.data)
-
-
-class _ScheduledPostClient:
-    def __init__(self, row):
-        self.row = row
-
-    def table(self, name):
-        assert name == "scheduled_posts"
-        return _Query([self.row])
-
-    def rpc(self, name, _params):
-        assert name == "claim_scheduled_post"
-        return _Rpc([self.row])
-
-
-def test_scheduled_posts_queue_uses_the_slot_aware_director_path(monkeypatch):
-    monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
-    row = {
+def test_scheduled_posts_queue_remains_held_until_identity_aware_atomic_intake(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_CONTENT_ROUTING_ENABLED", "true")
+    client = _ScheduledPostClient({
         "id": "post-1",
         "caption": "caption",
         "workspace_id": "workspace-a",
         "brand_id": "brand-a",
         "scheduled_for": "2026-12-20T07:00:00+00:00",
-    }
+        "status": "queued",
+    })
     monkeypatch.setattr(
         "services.supabase.supabase_service",
-        SimpleNamespace(client=_ScheduledPostClient(row)),
+        SimpleNamespace(client=client),
     )
     scheduler = BrandScheduler.__new__(BrandScheduler)
     scheduler.brand = _brand("brand-a", "workspace-a")
@@ -205,11 +159,10 @@ def test_scheduled_posts_queue_uses_the_slot_aware_director_path(monkeypatch):
 
     scheduler._check_scheduled_posts()
 
-    scheduler._trigger_workflow.assert_called_once()
-    _, kwargs = scheduler._trigger_workflow.call_args
-    assert kwargs["today"] == date(2026, 12, 20)
-    assert kwargs["hour"] == 7
-    assert kwargs["scheduled_post_id"] == "post-1"
+    scheduler._trigger_workflow.assert_not_called()
+    scheduler._job_service.assert_not_called()
+    assert client.rpc_calls == []
+    assert client.table_calls == []
 
 
 def test_inactive_brand_is_held_before_any_publish_lock(monkeypatch):
