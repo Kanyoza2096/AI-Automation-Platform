@@ -341,9 +341,80 @@ class EventConsumer:
                         else "record_director_scheduled_mission_request"
                     )
                     rpc_args = {"p_request": request}
-                response = await asyncio.to_thread(
-                    lambda: supabase.rpc(rpc_name, rpc_args).execute()
-                )
+                async def persist_intake_hold(reason_code: str) -> bool:
+                    try:
+                        hold_response = await asyncio.to_thread(
+                            lambda: supabase.rpc(
+                                "record_director_scheduled_mission_intake_hold",
+                                {
+                                    "p_request": request,
+                                    "p_reason_code": reason_code,
+                                },
+                            ).execute()
+                        )
+                        hold_receipt = getattr(hold_response, "data", None)
+                        if isinstance(hold_receipt, list):
+                            hold_receipt = hold_receipt[0] if hold_receipt else None
+                        if isinstance(hold_receipt, str):
+                            try:
+                                hold_receipt = json.loads(hold_receipt)
+                            except json.JSONDecodeError:
+                                hold_receipt = None
+                        if not isinstance(hold_receipt, dict) or hold_receipt.get("held") is not True:
+                            logger.error(
+                                "Director intake conflict hold was not durable request_id=%s reason=%s",
+                                request.get("request_id"), reason_code,
+                            )
+                            return False
+                    except Exception:
+                        logger.exception(
+                            "Director intake conflict hold persistence failed request_id=%s",
+                            request.get("request_id"),
+                        )
+                        return False
+                    logger.error(
+                        "Director scheduled intake held for reconciliation request_id=%s reason=%s",
+                        request.get("request_id"), reason_code,
+                    )
+                    return True
+
+                try:
+                    response = await asyncio.to_thread(
+                        lambda: supabase.rpc(rpc_name, rpc_args).execute()
+                    )
+                except Exception as exc:
+                    error_text = str(exc)
+                    raised_reason = next(
+                        (
+                            reason for reason in (
+                                "scheduled_post_claim_lease_invalid",
+                                "scheduled_post_source_row_missing",
+                                "scheduled_post_source_identity_conflict",
+                                "scheduled_post_replay_identity_conflict",
+                            )
+                            if reason in error_text
+                        ),
+                        None,
+                    )
+                    if raised_reason == "scheduled_post_claim_lease_invalid":
+                        # A stale event no longer owns the source lease. Ack this
+                        # delivery; after lease recovery the scheduler reclaims
+                        # the row and emits a fresh event with the new token.
+                        logger.warning(
+                            "Scheduled-post Director event lease expired; awaiting fresh scheduler claim request_id=%s",
+                            request.get("request_id"),
+                        )
+                        return True
+                    if (
+                        request.get("trigger_source") != "manual"
+                        and raised_reason in {
+                            "scheduled_post_source_row_missing",
+                            "scheduled_post_source_identity_conflict",
+                            "scheduled_post_replay_identity_conflict",
+                        }
+                    ):
+                        return await persist_intake_hold(raised_reason)
+                    raise
                 receipt = getattr(response, "data", None)
                 if isinstance(receipt, list):
                     receipt = receipt[0] if receipt else None
@@ -373,6 +444,9 @@ class EventConsumer:
                         "scheduled_post_source_identity_invalid",
                         "scheduled_post_source_timestamp_invalid",
                         "scheduled_post_request_identity_invalid",
+                        "scheduled_post_source_row_missing",
+                        "scheduled_post_source_identity_conflict",
+                        "scheduled_post_replay_identity_conflict",
                     }
                     if (
                         request.get("trigger_source") != "manual"
@@ -382,46 +456,7 @@ class EventConsumer:
                         # repaired by redelivery. Persist a durable hold record
                         # before acknowledging the source event; if that write
                         # fails, retain the event for retry.
-                        try:
-                            hold_response = await asyncio.to_thread(
-                                lambda: supabase.rpc(
-                                    "record_director_scheduled_mission_intake_hold",
-                                    {
-                                        "p_request": request,
-                                        "p_reason_code": reason_code,
-                                    },
-                                ).execute()
-                            )
-                            hold_receipt = getattr(hold_response, "data", None)
-                            if isinstance(hold_receipt, list):
-                                hold_receipt = hold_receipt[0] if hold_receipt else None
-                            if isinstance(hold_receipt, str):
-                                try:
-                                    hold_receipt = json.loads(hold_receipt)
-                                except json.JSONDecodeError:
-                                    hold_receipt = None
-                            if (
-                                not isinstance(hold_receipt, dict)
-                                or hold_receipt.get("held") is not True
-                            ):
-                                logger.error(
-                                    "Director intake conflict hold was not durable request_id=%s reason=%s",
-                                    request.get("request_id"),
-                                    reason_code,
-                                )
-                                return False
-                        except Exception:
-                            logger.exception(
-                                "Director intake conflict hold persistence failed request_id=%s",
-                                request.get("request_id"),
-                            )
-                            return False
-                        logger.error(
-                            "Director scheduled intake held for reconciliation request_id=%s reason=%s",
-                            request.get("request_id"),
-                            reason_code,
-                        )
-                        return True
+                        return await persist_intake_hold(str(reason_code))
 
                     logger.error(
                         "Director inbox rejected request_id=%s error=%s",
