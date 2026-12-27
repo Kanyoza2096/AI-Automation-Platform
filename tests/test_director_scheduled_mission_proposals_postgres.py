@@ -37,7 +37,7 @@ MIGRATIONS = [
     ROOT / "migrations/213_director_scheduled_mission_proposals.sql",
     ROOT / "migrations/20261216143500_preserve_scheduler_director_intake_after_job_archive.sql",
     ROOT / "migrations/20261216210000_hold_scheduler_director_intake_conflicts.sql",
-    ROOT / "migrations/246_scheduled_post_director_atomic_intake.sql",
+    ROOT / "migrations/20261227170000_scheduled_post_director_atomic_intake.sql",
 ]
 
 
