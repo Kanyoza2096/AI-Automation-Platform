@@ -7,9 +7,10 @@ MIGRATION = Path("migrations/246_scheduled_post_director_atomic_intake.sql")
 def test_scheduled_post_director_claim_is_workspace_brand_bound_and_fail_closed():
     sql = MIGRATION.read_text()
     assert "claim_scheduled_post_for_director" in sql
-    assert "s.workspace_id = v_workspace" not in sql  # scope is bound to the explicit RPC arguments
-    assert "s.workspace_id = p_workspace_id" in sql
-    assert "s.brand_id = p_brand_id" in sql
+    assert "v_workspace TEXT := NULLIF(btrim(p_workspace_id), '')" in sql
+    assert "v_brand TEXT := NULLIF(btrim(p_brand_id), '')" in sql
+    assert "s.workspace_id = v_workspace" in sql
+    assert "s.brand_id = v_brand" in sql
     assert "b.workspace_id::text = s.workspace_id" in sql
     assert "lower(COALESCE(b.status::text, '')) = 'active'" in sql
     assert "s.status = 'queued'" in sql
