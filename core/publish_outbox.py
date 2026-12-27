@@ -581,7 +581,7 @@ class PublishOutbox:
                     f"outbox_id.is.null,outbox_id.eq.{item.id}"
                 ).in_(
                     "status", ["processing", "outbox_pending", "director_pending", status]
-                ).select("id,status").execute()
+                ).select("id,status,outbox_id").execute()
                 rows = getattr(response, "data", None) or []
                 confirmed = any(
                     isinstance(row, Mapping)
