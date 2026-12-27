@@ -16,7 +16,7 @@ def test_director_handoff_binds_admitted_scheduled_post_to_exact_publish_payload
     assert '.eq("director_request_id", str(plan.get("request_id") or ""))' in endpoint
     assert '.eq("director_automation_job_id", str(automation_job_id or ""))' in endpoint
     assert 'async def ensure_scheduled_post_outbox_link' in endpoint
-    assert 'update({"outbox_id": outbox_id_value})' in endpoint
+    assert 'update( {"outbox_id": outbox_id_value} )' in " ".join(endpoint.split())
     assert 'source_row.get("caption") != scheduled_post_source.get("caption")' in endpoint
     assert 'scheduled_post_id=scheduled_post_id' in endpoint
     assert 'handoff_evidence["source_record"] = dict(scheduled_post_source)' in endpoint
@@ -33,7 +33,7 @@ def test_outbox_revalidates_scheduled_post_source_before_provider_action():
     assert 'action_parameters.get("scheduled_post_id") != scheduled_post_id' in validator
     assert '.eq( "status", "director_pending" )' in " ".join(validator.split())
     assert '.eq("director_request_id", str(handoff.get("source_request_id")))' in validator
-    assert '.eq("director_automation_job_id", str(item.automation_job_id or ""))' in validator
+    assert '.eq( "director_automation_job_id", str(item.automation_job_id or "") )' in " ".join(validator.split())
     assert 'source_row.get("outbox_id") not in (None, "", item.id)' in validator
     assert 'source_row.get("caption") != source_record.get("caption")' in validator
     assert 'scheduled_post_source_sha256' in validator
