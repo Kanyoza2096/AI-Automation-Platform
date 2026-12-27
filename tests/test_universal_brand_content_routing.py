@@ -385,7 +385,7 @@ def test_scheduled_posts_queue_is_held_before_any_queue_mutation(monkeypatch):
     scheduler._job_service.assert_not_called()
     assert len(recorded) == 1
     assert recorded[0].eligible is False
-    assert recorded[0].reason_code == "scheduled_post_identity_handoff_not_supported"
+    assert recorded[0].reason_code == "scheduled_post_director_intake_disabled"
 
 
 # ── Manual and news entry points ───────────────────────────────────────────
