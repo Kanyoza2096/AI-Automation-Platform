@@ -15,3 +15,13 @@ def test_event_consumer_requires_a_transient_lease_for_scheduled_post_sources():
     assert "scheduled_post_source = request.get(\"source_record\")" in source
     assert 'source_claim.get("lease_token")' in source
     assert "Scheduled-post Director event missing transient source lease" in source
+
+def test_invalid_scheduled_post_identity_errors_are_held_not_silently_acked():
+    source = Path("core/event_consumer.py").read_text()
+    for reason in (
+        "scheduled_post_source_or_lease_invalid",
+        "scheduled_post_source_identity_invalid",
+        "scheduled_post_source_timestamp_invalid",
+        "scheduled_post_request_identity_invalid",
+    ):
+        assert f'"{reason}"' in source
