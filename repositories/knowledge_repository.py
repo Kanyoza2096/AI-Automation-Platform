@@ -220,7 +220,7 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
                         break
                 if len(rows) < bounded:
                     result = (
-                        self.supabase.table("knowledge_entries").select("*")
+                        self.supabase.table("knowledge_entries").select("id,workspace_id,brand_id,content,doc_type,title,metadata")
                         .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
                         .ilike("content", f"%{topic[:180]}%")
                         .limit(bounded - len(rows)).execute()
