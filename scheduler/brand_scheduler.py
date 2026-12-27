@@ -1883,21 +1883,16 @@ class BrandScheduler:
                     self.brand.name, len(recovered_rows),
                 )
 
-            # Read a small, exact-scope candidate page; the claim RPC below is
-            # the concurrency and authority boundary, not this read.
-            now_iso = datetime.now(timezone.utc).isoformat()
-            response = (
-                client.table("scheduled_posts")
-                .select("id,caption,workspace_id,brand_id,scheduled_for")
-                .eq("workspace_id", workspace_id)
-                .eq("brand_id", brand_id)
-                .eq("status", "queued")
-                .not_.is_("scheduled_for", "null")
-                .lte("scheduled_for", now_iso)
-                .order("scheduled_for")
-                .limit(5)
-                .execute()
-            )
+            # The list RPC is bounded and tenant-scoped; the claim RPC below
+            # remains the concurrency and authority boundary.
+            response = client.rpc(
+                "list_due_scheduled_posts_for_director",
+                {
+                    "p_workspace_id": workspace_id,
+                    "p_brand_id": brand_id,
+                    "p_limit": 5,
+                },
+            ).execute()
             candidates = getattr(response, "data", None) or []
             for candidate in candidates:
                 source_id = str(candidate.get("id") or "").strip()
