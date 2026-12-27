@@ -2445,7 +2445,10 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(503, "Canonical publish handoff could not be queued") from exc
         if not isinstance(result, Mapping) or result.get("ok") is not True or result.get("queued") is not True:
             raise HTTPException(503, "Canonical publish outbox did not confirm a durable queue receipt")
-        await ensure_scheduled_post_outbox_link(str(result.get("outbox_id") or ""))
+        confirmed_outbox_id = str(result.get("outbox_id") or "")
+        if confirmed_outbox_id != expected_outbox_id:
+            raise HTTPException(409, "Canonical publish outbox ID does not match the mission idempotency identity")
+        await ensure_scheduled_post_outbox_link(confirmed_outbox_id)
         # Link the durable outbox admission to the mission journal so a later
         # publication is attributable. The outbox is still the authority; this
         # record grants nothing and never marks a task executed or verified.
