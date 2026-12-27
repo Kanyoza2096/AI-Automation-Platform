@@ -253,16 +253,34 @@ class SpeciesAuth:
         """Resolve workspace authority, giving verified workspace ownership precedence over stale membership roles."""
         normalized_email = str(email or "").strip().casefold()
 
+        def is_workspace_active(workspace_id: str) -> bool:
+            # Archived workspaces must never become an authenticated default,
+            # even when an old accepted membership remains in the database.
+            if not workspace_id:
+                return False
+            try:
+                result = (
+                    client.table("workspaces")
+                    .select("id, status")
+                    .eq("id", str(workspace_id))
+                    .limit(1)
+                    .execute()
+                )
+                rows = result.data or []
+                return bool(rows and str(rows[0].get("status") or "active").lower() == "active")
+            except Exception as exc:
+                logger.debug("workspace status lookup failed: %s", exc)
+                return False
+
         def is_workspace_owner(workspace_id: str) -> bool:
-            # Ownership is an authoritative workspace property. A stale or
-            # accidentally downgraded workspace_members row must not demote
-            # the verified owner to viewer/operator.
+            # Ownership is authoritative only while the workspace is active.
+            # Archived owner memberships are historical, not login authority.
             if not normalized_email or not workspace_id:
                 return False
             try:
                 result = (
                     client.table("workspaces")
-                    .select("id, owner_email")
+                    .select("id, owner_email, status")
                     .eq("id", str(workspace_id))
                     .limit(1)
                     .execute()
@@ -270,6 +288,7 @@ class SpeciesAuth:
                 rows = result.data or []
                 return bool(
                     rows
+                    and str(rows[0].get("status") or "active").lower() == "active"
                     and str(rows[0].get("owner_email") or "").strip().casefold() == normalized_email
                 )
             except Exception as exc:
@@ -292,7 +311,11 @@ class SpeciesAuth:
                 if requested_workspace_id:
                     query = query.eq("workspace_id", requested_workspace_id)
                 mem = query.execute()
-                accepted = [row for row in (mem.data or []) if row.get("accepted_at") is not None]
+                accepted = [
+                    row for row in (mem.data or [])
+                    if row.get("accepted_at") is not None
+                    and is_workspace_active(str(row.get("workspace_id") or ""))
+                ]
                 if accepted:
                     accepted.sort(key=lambda row: str(row.get("accepted_at") or ""), reverse=True)
                     # Check every accepted membership for canonical ownership
@@ -307,15 +330,26 @@ class SpeciesAuth:
 
         try:
             if normalized_email:
-                query = client.table("workspaces").select("id, owner_email").eq("owner_email", email.strip())
+                query = (
+                    client.table("workspaces")
+                    .select("id, owner_email, status, created_at")
+                    .eq("owner_email", email.strip())
+                    .eq("status", "active")
+                )
                 if requested_workspace_id:
                     query = query.eq("id", requested_workspace_id)
-                else:
-                    query = query.limit(1)
                 res = query.execute()
-                for row in (res.data or []):
-                    if str(row.get("owner_email") or "").strip().casefold() == normalized_email:
-                        return str(row["id"]), "owner"
+                active_owned = [
+                    row for row in (res.data or [])
+                    if str(row.get("status") or "active").lower() == "active"
+                    and str(row.get("owner_email") or "").strip().casefold() == normalized_email
+                    and row.get("id")
+                ]
+                # Stable fallback: oldest active owned workspace is the
+                # canonical primary workspace when no explicit choice exists.
+                active_owned.sort(key=lambda row: str(row.get("created_at") or ""))
+                if active_owned:
+                    return str(active_owned[0]["id"]), "owner"
         except Exception as exc:
             logger.debug("workspaces owner_email lookup failed: %s", exc)
 
