@@ -616,6 +616,7 @@ def _director_handoff_authorization_parameters(
     caption: str,
     decision_id: str | None = None,
     automation_job_id: str | None = None,
+    scheduled_post_id: str | None = None,
 ) -> Dict[str, Any]:
     """Build the exact publish payload the Action Kernel will re-authorize.
 
@@ -631,7 +632,7 @@ def _director_handoff_authorization_parameters(
         topic=topic,
         caption=caption,
         decision_id=decision_id,
-        scheduled_post_id=None,
+        scheduled_post_id=scheduled_post_id,
         automation_job_id=automation_job_id,
         image_url=None,
         image_bytes=None,
@@ -2059,6 +2060,79 @@ def create_app(director: Director, *, redis_client=None):
         else:
             raise HTTPException(409, "Only authenticated manual or due scheduled missions can publish")
 
+        # A scheduled_posts queue mission carries a second, independent source
+        # identity. Re-read that exact row at handoff time: the plan fingerprint
+        # proves what was admitted, while this lookup proves the source row is
+        # still the same tenant-bound, acknowledged queue item.
+        scheduled_post_id = None
+        scheduled_post_source = plan.get("source_record")
+        if scheduled_post_source is not None:
+            required_post_source_fields = {"type", "id", "caption", "scheduled_for"}
+            if (
+                trigger_source != "scheduled"
+                or not isinstance(scheduled_post_source, Mapping)
+                or set(scheduled_post_source) != required_post_source_fields
+                or scheduled_post_source.get("type") != "scheduled_post"
+                or not str(scheduled_post_source.get("id") or "").strip()
+                or not isinstance(scheduled_post_source.get("caption"), str)
+                or not scheduled_post_source.get("caption").strip()
+                or not isinstance(scheduled_post_source.get("scheduled_for"), str)
+            ):
+                raise HTTPException(409, "Scheduled-post source identity is malformed")
+            source_db = getattr(getattr(runtime.store, "_store", None), "supabase", None)
+            if source_db is None:
+                raise HTTPException(503, "Scheduled-post source storage is unavailable")
+            try:
+                source_response = await asyncio.to_thread(
+                    lambda: source_db.table("scheduled_posts")
+                    .select(
+                        "id,workspace_id,brand_id,caption,scheduled_for,status,"
+                        "director_request_id,director_automation_job_id"
+                    )
+                    .eq("id", str(scheduled_post_source["id"]))
+                    .eq("workspace_id", workspace_id)
+                    .eq("brand_id", str(plan.get("brand_id") or ""))
+                    .eq("status", "director_pending")
+                    .eq("director_request_id", str(plan.get("request_id") or ""))
+                    .eq("director_automation_job_id", str(automation_job_id or ""))
+                    .limit(2)
+                    .execute()
+                )
+            except Exception as exc:
+                raise HTTPException(503, "Scheduled-post source identity lookup failed") from exc
+            source_rows = getattr(source_response, "data", None) or []
+            if isinstance(source_rows, Mapping):
+                source_rows = [source_rows]
+            if len(source_rows) != 1:
+                raise HTTPException(409, "Scheduled-post source row is not durably bound to this Director mission")
+            source_row = source_rows[0]
+            try:
+                source_time = datetime.fromisoformat(
+                    str(scheduled_post_source["scheduled_for"]).replace("Z", "+00:00")
+                )
+                stored_time = datetime.fromisoformat(
+                    str(source_row.get("scheduled_for") or "").replace("Z", "+00:00")
+                )
+                if source_time.tzinfo is None or stored_time.tzinfo is None:
+                    raise ValueError("timezone_required")
+                source_time_utc = source_time.astimezone(timezone.utc)
+                stored_time_utc = stored_time.astimezone(timezone.utc)
+            except Exception as exc:
+                raise HTTPException(409, "Scheduled-post source timestamp is invalid") from exc
+            if (
+                source_row.get("id") != scheduled_post_source.get("id")
+                or source_row.get("workspace_id") != workspace_id
+                or str(source_row.get("brand_id")) != str(plan.get("brand_id"))
+                or source_row.get("caption") != scheduled_post_source.get("caption")
+                or stored_time_utc != source_time_utc
+                or source_row.get("director_request_id") != plan.get("request_id")
+                or source_row.get("director_automation_job_id") != automation_job_id
+            ):
+                raise HTTPException(409, "Scheduled-post source row no longer matches its admitted identity")
+            scheduled_post_id = str(source_row["id"])
+        elif trigger_source == "manual" and scheduled_post_source is not None:
+            raise HTTPException(409, "Manual missions cannot bind a scheduled-post source row")
+
         task_rows = {}
         draft_tasks = []
         for canonical_task_id in task_ids:
@@ -2255,8 +2329,11 @@ def create_app(director: Director, *, redis_client=None):
             "knowledge_refs": [item["ref"] for item in knowledge_sources[0]["evidence"]],
             "trigger_source": trigger_source, "idempotency_key": idempotency_key,
             "correlation_id": str(plan.get("correlation_id") or mission_id),
+            "scheduled_post_id": scheduled_post_id,
         }
         handoff_evidence["caption_sha256"] = action_parameters["caption_sha256"]
+        if scheduled_post_source is not None:
+            handoff_evidence["source_record"] = dict(scheduled_post_source)
         handoff_evidence["action_parameters"] = action_parameters
         # The outbox worker re-authorizes through the Action Kernel, which
         # recomputes the digest from its own canonical publish payload. Bind the
@@ -2265,6 +2342,7 @@ def create_app(director: Director, *, redis_client=None):
         decision_parameters = _director_handoff_authorization_parameters(
             brand_id=brand_id, platform=platform, topic=topic, caption=caption.strip(),
             automation_job_id=automation_job_id,
+            scheduled_post_id=scheduled_post_id,
         )
         handoff_evidence["decision_parameters"] = decision_parameters
         try:
@@ -2280,7 +2358,8 @@ def create_app(director: Director, *, redis_client=None):
                 topic=topic, caption=caption.strip(), source=trigger_source, risk_level="low",
                 decision_id=str(getattr(decision, "decision_id", "")), durable=True,
                 idempotency_key=idempotency_key, correlation_id=str(plan.get("correlation_id") or mission_id),
-                automation_job_id=automation_job_id, brand=brand, director_handoff=handoff_evidence,
+                automation_job_id=automation_job_id, scheduled_post_id=scheduled_post_id,
+                brand=brand, director_handoff=handoff_evidence,
                 defer_image_generation=True,
             )
         except Exception as exc:
