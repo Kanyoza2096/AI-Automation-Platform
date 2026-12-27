@@ -273,7 +273,7 @@ BEGIN
     -- Quarantine the exact source row as well as the request. This prevents a
     -- permanent identity conflict from being requeued and retried forever.
     IF jsonb_typeof(p_request->'source_record') = 'object'
-       AND p_request->'source_record'->>'type' = 'scheduled_post'
+       AND (p_request->'source_record'->>'type') = 'scheduled_post'
        AND NULLIF(btrim(p_request->'source_record'->>'id'), '') IS NOT NULL THEN
         UPDATE public.scheduled_posts AS s
            SET status = 'held_for_reconciliation',
@@ -282,7 +282,7 @@ BEGIN
                lease_owner = NULL,
                lease_expires_at = NULL
           FROM public.brands AS b
-         WHERE s.id = p_request->'source_record'->>'id'
+         WHERE s.id = (p_request->'source_record'->>'id')
            AND s.workspace_id = v_workspace
            AND s.brand_id = v_brand
            AND b.id::text = s.brand_id
