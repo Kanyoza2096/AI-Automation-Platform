@@ -233,7 +233,7 @@ def test_bounded_topic_material_lookup_returns_only_matching_scoped_sources():
         },
         {
             "id": "b-1", "brand_id": "brand-a", "workspace_id": "workspace-b",
-            "doc_type": "knowledge_chunk", "title": "Cache invalidation",
+            "doc_type": "knowledge_chunk",
             "content": "Private source from another workspace.",
             "metadata": {"title": "Cache invalidation", "theme": "system_design"},
         },
@@ -254,6 +254,7 @@ def test_bounded_topic_material_lookup_returns_only_matching_scoped_sources():
 
     assert [entry.id for entry in entries] == ["a-1"]
     assert entries[0].content.startswith("Cache invalidation prevents")
+    assert entries[0].title == "Cache invalidation"
     assert all(
         query.selected == "id,workspace_id,brand_id,content,doc_type,metadata"
         for query in client.queries
@@ -264,3 +265,17 @@ def test_bounded_topic_material_lookup_returns_only_matching_scoped_sources():
         and ("workspace_id", "workspace-a") in query.filters
         for query in client.queries
     )
+
+
+def test_knowledge_entry_hydrates_title_from_metadata_without_database_title_column():
+    from models.knowledge_entry import KnowledgeEntry
+
+    entry = KnowledgeEntry(
+        id="kb-title",
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        content="Knowledge content",
+        metadata={"title": "Metadata-backed title"},
+    )
+
+    assert entry.title == "Metadata-backed title"
