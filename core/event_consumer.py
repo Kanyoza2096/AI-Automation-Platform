@@ -294,7 +294,28 @@ class EventConsumer:
                 validate_director_mission_request,
             )
 
-            request = validate_director_mission_request(payload)
+            # A scheduled_posts lease is transport metadata, never part of the
+            # fingerprinted or durable Director request payload.
+            event_payload = dict(payload) if isinstance(payload, dict) else payload
+            source_claim = (
+                event_payload.pop("_source_claim", None)
+                if isinstance(event_payload, dict) else None
+            )
+            request = validate_director_mission_request(event_payload)
+            scheduled_post_source = request.get("source_record")
+            scheduled_post_lease_token = None
+            if isinstance(scheduled_post_source, dict):
+                if (
+                    not isinstance(source_claim, dict)
+                    or not isinstance(source_claim.get("lease_token"), str)
+                    or not source_claim.get("lease_token").strip()
+                ):
+                    logger.error(
+                        "Scheduled-post Director event missing transient source lease request_id=%s",
+                        request.get("request_id"),
+                    )
+                    return False
+                scheduled_post_lease_token = source_claim["lease_token"]
 
             async def persist_request() -> bool:
                 from services.director import get_director
@@ -307,15 +328,21 @@ class EventConsumer:
                         "Director inbox unavailable: Director service store is not ready"
                     )
                     return False
+                if scheduled_post_lease_token is not None:
+                    rpc_name = "record_director_scheduled_post_mission_request"
+                    rpc_args = {
+                        "p_request": request,
+                        "p_lease_token": scheduled_post_lease_token,
+                    }
+                else:
+                    rpc_name = (
+                        "record_director_manual_mission_request"
+                        if request.get("trigger_source") == "manual"
+                        else "record_director_scheduled_mission_request"
+                    )
+                    rpc_args = {"p_request": request}
                 response = await asyncio.to_thread(
-                    lambda: supabase.rpc(
-                        (
-                            "record_director_manual_mission_request"
-                            if request.get("trigger_source") == "manual"
-                            else "record_director_scheduled_mission_request"
-                        ),
-                        {"p_request": request},
-                    ).execute()
+                    lambda: supabase.rpc(rpc_name, rpc_args).execute()
                 )
                 receipt = getattr(response, "data", None)
                 if isinstance(receipt, list):
