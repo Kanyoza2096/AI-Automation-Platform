@@ -605,6 +605,12 @@ async def _run_wave_locked(
                     **skill_meta,
                 }
             effective_timeout = timeout if execution_timeout is None else execution_timeout
+            route = route_budgets.get(agent_id)
+            if route is not None:
+                # The wave deadline is not the adapter's execution budget.
+                # Pass the route's admitted budget through to execute_agent so
+                # the timeout receipt reports the same bound the gate approved.
+                effective_timeout = min(float(effective_timeout), float(route[1]))
             agent_idempotency_prefix = (
                 f"wave:{wave_id}:{hashlib.sha256(agent_id.encode('utf-8')).hexdigest()[:32]}"
             )
