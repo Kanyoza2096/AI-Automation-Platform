@@ -54,3 +54,13 @@ def test_scheduled_post_identity_failures_are_in_the_durable_hold_allowlist():
     ):
         assert sql.count(f"'{reason}'") >= 2
     assert "CREATE OR REPLACE FUNCTION public.record_director_scheduled_mission_intake_hold" in sql
+
+
+def test_scheduled_post_recovery_rpc_is_service_role_only_and_scope_bound():
+    sql = MIGRATION.read_text()
+    assert "recover_scheduled_post_director_claims" in sql
+    assert "s.workspace_id = v_workspace" in sql
+    assert "s.brand_id = v_brand" in sql
+    assert "FOR UPDATE OF s SKIP LOCKED" in sql
+    assert "REVOKE ALL ON FUNCTION public.recover_scheduled_post_director_claims" in sql
+    assert "GRANT EXECUTE ON FUNCTION public.recover_scheduled_post_director_claims" in sql
