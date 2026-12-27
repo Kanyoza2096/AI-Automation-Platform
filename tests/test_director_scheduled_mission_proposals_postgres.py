@@ -981,7 +981,14 @@ def test_scheduled_post_source_conflicts_are_durably_quarantinable():
             """,
             (source_id,),
         ).fetchone()
+        candidate_count = conn.execute(
+            """
+            SELECT count(*) FROM public.list_due_scheduled_posts_for_director(%s, %s, 5)
+            """,
+            (request["workspace_id"], request["brand_id"]),
+        ).fetchone()[0]
     assert source_state == ("held_for_reconciliation", None, None)
+    assert candidate_count == 0
 
 
 def test_blank_caption_scheduled_post_is_neither_listed_nor_claimed():
