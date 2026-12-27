@@ -13,6 +13,8 @@ on:
       - "core/request_context.py"
       - "middleware/request_context_middleware.py"
       - "tests/test_service_auth_only_workspace_bypass.py"
+      - "tests/test_gateway_workspace_resolution.py"
+      - "tests/test_species_auth_workspace_owner_precedence.py"
       - "tests/test_request_context_director_dpop_routes.py"
       - "api/v1.py"
       - "tests/security/test_platform_authority.py"
@@ -31,8 +33,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install minimal test dependencies
-        run: python -m pip install "pydantic>=2.5,<3" "pydantic-settings>=2.1" "starlette>=0.27" "pytest>=8.0"
+        run: python -m pip install "pydantic>=2.5,<3" "pydantic-settings>=2.1" "starlette>=0.27" "pytest>=8.0" "fastapi>=0.110,<0.116" "httpx>=0.27,<1" "python-multipart>=0.0.9" pyyaml cryptography
       - name: Compile changed Python modules
         run: python -m py_compile config/settings.py core/species_auth.py core/request_context.py middleware/request_context_middleware.py api/v1.py
       - name: Run platform authority regression tests
-        run: python -m pytest tests/security/test_platform_authority.py tests/test_service_auth_only_workspace_bypass.py tests/test_request_context_director_dpop_routes.py -q
+        run: python -m pytest tests/security/test_platform_authority.py tests/test_service_auth_only_workspace_bypass.py tests/test_gateway_workspace_resolution.py tests/test_species_auth_workspace_owner_precedence.py tests/test_request_context_director_dpop_routes.py -q

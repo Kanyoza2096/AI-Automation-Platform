@@ -67,6 +67,9 @@ SERVICE_AUTH_ONLY_EXACT: Set[str] = {
     # the exchange endpoint validates the supplied human Supabase JWT itself.
     "/api/v1/auth/exchange",
     "/api/v1/auth/workspace",
+    # Session repair: KCPG resolves the canonical active workspace for a human
+    # principal it has already authenticated. No browser reaches this route.
+    "/api/v1/auth/workspace/resolve",
     "/api/v1/system/auth/validate",
 }
 
