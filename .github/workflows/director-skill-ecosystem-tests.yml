@@ -9,11 +9,14 @@ on:
       - "services/director/orchestration/runtime.py"
       - "services/director/orchestration/worker_loop.py"
       - "services/director/orchestration/colony.py"
+      - "services/director/orchestration/prompt_builder.py"
       - "migrations/242_director_skill_ecosystem.sql"
       - "tests/skill_support.py"
       - "tests/system/colony_integration_harness.py"
       - "tests/test_director_skill_*.py"
+      - "tests/test_director_prompt_builder*.py"
       - "docs/DIRECTOR_DYNAMIC_SKILL_ECOSYSTEM.md"
+      - "docs/DIRECTOR_SKILL_PROMPT_COMPOSITION.md"
       - ".github/workflows/director-skill-ecosystem-tests.yml"
   push:
     branches:
@@ -23,8 +26,10 @@ on:
       - "services/director/orchestration/runtime.py"
       - "services/director/orchestration/worker_loop.py"
       - "services/director/orchestration/colony.py"
+      - "services/director/orchestration/prompt_builder.py"
       - "migrations/242_director_skill_ecosystem.sql"
       - "tests/test_director_skill_*.py"
+      - "tests/test_director_prompt_builder*.py"
       - ".github/workflows/director-skill-ecosystem-tests.yml"
 
 permissions:
@@ -67,7 +72,9 @@ jobs:
             tests/test_director_skill_wave_budget.py \
             tests/test_director_skill_wave_advisory.py \
             tests/test_director_skill_wave_api.py \
-            tests/test_director_skill_wave_publish_regression.py
+            tests/test_director_skill_wave_publish_regression.py \
+            tests/test_director_prompt_builder.py \
+            tests/test_director_prompt_builder_api.py
 
   skill-postgres:
     runs-on: ubuntu-latest

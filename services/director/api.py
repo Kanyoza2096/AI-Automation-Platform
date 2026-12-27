@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 import hmac
 import hashlib
 import json
+import time
 import logging
 import math
 import os
@@ -4724,6 +4725,8 @@ def create_app(director: Director, *, redis_client=None):
             agents = snapshot.state_snapshot.get("agents") or {}
             derived_objectives: dict[str, str] = {}
             derived_inputs: dict[str, dict] = {}
+            task_payloads_by_agent: dict[str, dict] = {}
+            task_dependencies: list[dict] = []
             for agent_id in body.agent_ids:
                 agent = agents.get(agent_id) or {}
 
@@ -4736,6 +4739,7 @@ def create_app(director: Director, *, redis_client=None):
                 task_row, task_payload = await _get_workspace_mission_task(
                     runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
                 )
+                task_payloads_by_agent[agent_id] = dict(task_payload)
                 context = getattr(request.state, "request_context", None)
                 if (
                     context is None
@@ -4794,6 +4798,7 @@ def create_app(director: Director, *, redis_client=None):
                     "depends_on": depends_on,
                     **safe_preview,
                 }
+                task_dependencies.append({"task_id": task_id, "depends_on": depends_on})
             # Phase 4 context guard: run after task-derived objectives/inputs
             # are assembled and before any durable colony claim is acquired.
             await _require_worker_wave_dispatch_context(
@@ -4805,10 +4810,16 @@ def create_app(director: Director, *, redis_client=None):
                 brief=next(iter(derived_objectives.values()), mission_id),
             )
             from .orchestration.colony import run_coordinated_wave
-            skill_service = None
             from .skills.wave_integration import skill_wave_integration_enabled
+            from .orchestration.prompt_builder import (
+                compose_wave_prompts,
+                prompt_composition_enabled,
+            )
 
-            if skill_wave_integration_enabled():
+            skill_wave_on = skill_wave_integration_enabled()
+            prompt_composition_on = prompt_composition_enabled()
+            skill_service = None
+            if skill_wave_on or prompt_composition_on:
                 skill_service = getattr(app.state, "director_skill_service", None)
                 if skill_service is None:
                     from .skills.service import build_skill_service
@@ -4820,11 +4831,54 @@ def create_app(director: Director, *, redis_client=None):
                     app.state.director_skill_service = skill_service
                 else:
                     skill_service.attach_adapter_registry(getattr(runtime, "adapters", None))
+
+            prompt_composition: dict | None = None
+            if prompt_composition_on and skill_service is not None:
+                # Replace the hardcoded objective bundle with prompts composed
+                # from the pinned SkillPlan + this task's own context. When the
+                # flag is off, ``derived_objectives`` is untouched.
+                try:
+                    compositions = compose_wave_prompts(
+                        skill_service,
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        agents={agent_id: agents.get(agent_id) or {} for agent_id in body.agent_ids},
+                        objectives=derived_objectives,
+                        inputs_by_agent=derived_inputs,
+                        task_payloads=task_payloads_by_agent,
+                        tasks=task_dependencies,
+                        budget_seconds=body.timeout_seconds,
+                        correlation_id=body.correlation_id,
+                        deadline_monotonic=time.monotonic() + float(body.timeout_seconds),
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "Director skill prompt composition failed: %s",
+                        type(exc).__name__,
+                    )
+                    compositions = {}
+                for agent_id, composition in compositions.items():
+                    derived_objectives[agent_id] = composition.prompt
+                if compositions:
+                    prompt_composition = {
+                        "schema_version": next(iter(compositions.values())).schema_version,
+                        "enabled": True,
+                        "tasks": {
+                            agent_id: composition.to_evidence()
+                            for agent_id, composition in sorted(compositions.items())
+                        },
+                        "authority": "advisory_only",
+                        "execution_authority_granted": False,
+                        "publish_permitted": False,
+                    }
+
             result = await run_coordinated_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
                 agent_ids=body.agent_ids, objectives=derived_objectives, inputs_by_agent=derived_inputs,
                 idempotency_prefix=body.idempotency_prefix, correlation_id=body.correlation_id,
                 timeout_seconds=body.timeout_seconds, director_id=_trusted_actor(request),
-                skill_service=skill_service)
+                skill_service=skill_service if skill_wave_on else None)
+            if prompt_composition is not None:
+                result["prompt_composition"] = prompt_composition
             return {"accepted": result.get("status") != "skill_gap_hold", **result}
         except HTTPException:
             raise
@@ -5032,6 +5086,47 @@ def create_app(director: Director, *, redis_client=None):
                 "depends_on": depends_on,
                 **safe_preview,
             }
+            prompt_composition_trace = None
+            from .orchestration.prompt_builder import (
+                compose_wave_prompts,
+                prompt_composition_enabled,
+            )
+            if prompt_composition_enabled():
+                skill_service = getattr(app.state, "director_skill_service", None)
+                if skill_service is None:
+                    from .skills.service import build_skill_service
+
+                    skill_service = build_skill_service(
+                        director_store=getattr(director, "store", None),
+                        adapter_registry=getattr(runtime, "adapters", None),
+                    )
+                    app.state.director_skill_service = skill_service
+                else:
+                    skill_service.attach_adapter_registry(getattr(runtime, "adapters", None))
+                try:
+                    compositions = compose_wave_prompts(
+                        skill_service,
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        agents={agent_id: agent},
+                        objectives={agent_id: derived_objective},
+                        inputs_by_agent={agent_id: derived_inputs},
+                        task_payloads={agent_id: dict(task_payload)},
+                        tasks=[{"task_id": task_id, "depends_on": depends_on}],
+                        budget_seconds=body.timeout_seconds,
+                        correlation_id=body.correlation_id,
+                        deadline_monotonic=time.monotonic() + float(body.timeout_seconds),
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "Director skill prompt composition failed: %s",
+                        type(exc).__name__,
+                    )
+                    compositions = {}
+                composition = compositions.get(agent_id)
+                if composition is not None:
+                    derived_objective = composition.prompt
+                    prompt_composition_trace = composition.to_evidence()
             contribution = await runtime.execute_agent(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
@@ -5130,6 +5225,11 @@ def create_app(director: Director, *, redis_client=None):
                 "execution_started": not replayed,
                 "external_action_authority_granted": False,
                 "canonical_task_state_changed": False,
+                **(
+                    {"prompt_composition": prompt_composition_trace}
+                    if prompt_composition_trace
+                    else {}
+                ),
             }
         except HTTPException:
             raise
