@@ -152,7 +152,7 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
             while True:
                 query = (
                     self.supabase.table("knowledge_entries")
-                    .select("id,brand_id,workspace_id,doc_type,title,metadata")
+                    .select("id,brand_id,workspace_id,doc_type,metadata")
                     .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
                 )
                 if doc_type:
@@ -175,7 +175,7 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
                 id=str(row.get("id") or ""), brand_id=str(row.get("brand_id") or ""),
                 workspace_id=str(row.get("workspace_id") or ""),
                 doc_type=str(row.get("doc_type") or "text"),
-                title=str(row.get("title") or ""),
+                title=str((row.get("metadata") or {}).get("title") or "").strip(),
                 metadata=row.get("metadata") if isinstance(row.get("metadata"), dict) else {},
                 content="",
             ) for row in rows if (row.get("metadata") or {}).get("retrieval_excluded") is not True]
@@ -205,9 +205,9 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
         else:
             try:
                 rows, seen = [], set()
-                for column in ("metadata->>title", "title"):
+                for column in ("metadata->>title",):
                     result = (
-                        self.supabase.table("knowledge_entries").select("id,workspace_id,brand_id,content,doc_type,title,metadata")
+                        self.supabase.table("knowledge_entries").select("id,workspace_id,brand_id,content,doc_type,metadata")
                         .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
                         .eq(column, topic).limit(bounded).execute()
                     )
@@ -223,7 +223,7 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
                     # title metadata. Keep that expensive substring fallback
                     # exceptional; never scan content to pad an exact-title hit.
                     result = (
-                        self.supabase.table("knowledge_entries").select("id,workspace_id,brand_id,content,doc_type,title,metadata")
+                        self.supabase.table("knowledge_entries").select("id,workspace_id,brand_id,content,doc_type,metadata")
                         .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
                         .ilike("content", f"%{topic[:180]}%")
                         .limit(bounded).execute()
