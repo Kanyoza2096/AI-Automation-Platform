@@ -34,6 +34,7 @@ on:
       - "tests/test_scheduled_post_publish_source_binding.py"
       - "tests/test_scheduled_post_scheduler_director_route.py"
       - "tests/test_scheduled_post_automation_job.py"
+      - "tests/test_director_publish_handoff_binding.py"
       - "tests/test_scheduled_mission_processor.py"
       - "tests/test_scheduled_mission_proposal_api.py"
       - "tests/test_director_scheduled_mission_proposals_postgres.py"
