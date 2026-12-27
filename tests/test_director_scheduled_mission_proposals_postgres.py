@@ -623,9 +623,10 @@ def test_invalid_live_job_row_cannot_be_overridden_by_matching_old_archive():
     assert receipt["error"] == "automation_job_scope_or_state_mismatch"
 
 
-def _seed_scheduled_post_request(conn, *, caption="Original scheduled caption"):
+def _seed_scheduled_post_request(
+    conn, *, caption="Original scheduled caption", workspace_id="workspace-a"
+):
     suffix = uuid.uuid4().hex[:12]
-    workspace_id = "workspace-a"
     brand_id = f"brand-{suffix}"
     automation_job_id = f"job-{suffix}"
     job_id = f"pub_scheduled_post_{suffix}"
@@ -818,25 +819,65 @@ def test_scheduled_post_source_mismatch_rolls_back_inbox_receipt_and_row_transit
     assert row_status == "processing"
 
 
-def test_expired_scheduled_post_claim_recovers_to_queued_for_safe_reclaim():
+def test_expired_scheduled_post_claim_recovery_is_workspace_brand_scoped():
     with psycopg.connect(DSN) as conn:
         request, source_id = _seed_scheduled_post_request(conn)
+        other_request, other_source_id = _seed_scheduled_post_request(
+            conn, workspace_id="workspace-b"
+        )
         claim = _claim_scheduled_post(conn, request)
+        other_claim = _claim_scheduled_post(conn, other_request)
         conn.execute(
             """
             UPDATE public.scheduled_posts
                SET lease_expires_at = now() - interval '1 second'
-             WHERE id=%s
+             WHERE id IN (%s, %s)
             """,
-            (source_id,),
+            (source_id, other_source_id),
         )
         recovered = conn.execute(
-            "SELECT * FROM public.recover_scheduled_post_claims(10)"
+            """
+            SELECT * FROM public.recover_scheduled_post_director_claims(
+                %s, %s, 10
+            )
+            """,
+            (request["workspace_id"], request["brand_id"]),
         ).fetchall()
         assert (source_id, "queued") in recovered
+        source_status = conn.execute(
+            "SELECT status FROM public.scheduled_posts WHERE id=%s",
+            (source_id,),
+        ).fetchone()[0]
+        other_status = conn.execute(
+            "SELECT status FROM public.scheduled_posts WHERE id=%s",
+            (other_source_id,),
+        ).fetchone()[0]
         new_claim = _claim_scheduled_post(conn, request)
-        assert new_claim["id"] == source_id
-        assert new_claim["lease_token"] != claim["lease_token"]
+        service_allowed = conn.execute(
+            """
+            SELECT has_function_privilege(
+                'service_role',
+                'public.recover_scheduled_post_director_claims(text,text,integer)',
+                'EXECUTE'
+            )
+            """
+        ).fetchone()[0]
+        anon_allowed = conn.execute(
+            """
+            SELECT has_function_privilege(
+                'anon',
+                'public.recover_scheduled_post_director_claims(text,text,integer)',
+                'EXECUTE'
+            )
+            """
+        ).fetchone()[0]
+    assert source_status == "queued"
+    assert other_status == "processing"
+    assert new_claim["id"] == source_id
+    assert new_claim["lease_token"] != claim["lease_token"]
+    assert other_claim["lease_token"] != new_claim["lease_token"]
+    assert service_allowed is True
+    assert anon_allowed is False
 
 
 
