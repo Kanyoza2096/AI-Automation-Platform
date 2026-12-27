@@ -1,0 +1,17 @@
+from pathlib import Path
+
+
+def test_event_consumer_keeps_source_lease_out_of_fingerprinted_request():
+    source = Path("core/event_consumer.py").read_text()
+    assert 'event_payload.pop("_source_claim", None)' in source
+    assert "request = validate_director_mission_request(event_payload)" in source
+    assert '"record_director_scheduled_post_mission_request"' in source
+    assert '"p_lease_token": scheduled_post_lease_token' in source
+    assert '"p_request": request' in source
+
+
+def test_event_consumer_requires_a_transient_lease_for_scheduled_post_sources():
+    source = Path("core/event_consumer.py").read_text()
+    assert "scheduled_post_source = request.get(\"source_record\")" in source
+    assert 'source_claim.get("lease_token")' in source
+    assert "Scheduled-post Director event missing transient source lease" in source
