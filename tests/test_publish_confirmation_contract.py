@@ -114,6 +114,10 @@ def test_mark_published_persists_provider_receipt_fields():
         def eq(self, *_args):
             return self
 
+        def select(self, _columns="*"):
+            # Match PostgREST UPDATE ... SELECT returning representation.
+            return self
+
         def execute(self):
             self.row.update(self.update_data)
             return SimpleNamespace(data=[dict(self.row)])
@@ -176,6 +180,10 @@ def test_mark_published_repairs_legacy_published_row_missing_receipt():
             return self
 
         def eq(self, *_args):
+            return self
+
+        def select(self, _columns="*"):
+            # Match PostgREST UPDATE ... SELECT returning representation.
             return self
 
         def execute(self):

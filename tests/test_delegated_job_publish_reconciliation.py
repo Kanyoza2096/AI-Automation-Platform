@@ -78,7 +78,10 @@ class _Query:
         self.values = None
 
     def select(self, columns="*"):
-        self.mode = "select"
+        # PostgREST uses select() after update() to request a returned
+        # representation; it must not turn the UPDATE into a SELECT.
+        if self.mode != "update":
+            self.mode = "select"
         return self
 
     def update(self, values):
