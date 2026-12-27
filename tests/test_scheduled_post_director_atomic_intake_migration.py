@@ -44,6 +44,8 @@ def test_scheduled_post_director_rpc_is_service_role_only():
 
 def test_scheduled_post_identity_failures_are_in_the_durable_hold_allowlist():
     sql = MIGRATION.read_text()
+    assert "DROP CONSTRAINT IF EXISTS director_scheduled_mission_intake_holds_reason_code_check" in sql
+    assert "ADD CONSTRAINT director_scheduled_mission_intake_holds_reason_code_check" in sql
     for reason in (
         "scheduled_post_source_or_lease_invalid",
         "scheduled_post_source_identity_invalid",
