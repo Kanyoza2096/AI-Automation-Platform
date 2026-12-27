@@ -183,7 +183,7 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             "tasks": [{
                 "task_id": "research-a", "engine_id": "content_intelligence",
                 "capability": "research.analyze",
-                "estimated_tokens": 1200, "depends_on": [],
+                "estimated_tokens": 1200, "depends_on": [], "inputs_preview": {"audience": "UNTRUSTED AUDIENCE", "voice": "UNTRUSTED VOICE"},
             }],
         }
         fingerprint = "b" * 64
@@ -220,6 +220,7 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
                 "capability": "research.analyze",
                 "depends_on": [], "acceptance_criteria": ["Evidence recorded"],
                 "estimated_tokens": 1200,
+                "inputs_preview": {"audience": "UNTRUSTED AUDIENCE", "voice": "UNTRUSTED VOICE"},
                 "allowed_specialists": [{
                     "engine_id": "content_intelligence",
                     "capability": "research.analyze",
