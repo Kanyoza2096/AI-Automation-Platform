@@ -2130,9 +2130,6 @@ def create_app(director: Director, *, redis_client=None):
             ):
                 raise HTTPException(409, "Scheduled-post source row no longer matches its admitted identity")
             scheduled_post_id = str(source_row["id"])
-        elif trigger_source == "manual" and scheduled_post_source is not None:
-            raise HTTPException(409, "Manual missions cannot bind a scheduled-post source row")
-
         task_rows = {}
         draft_tasks = []
         for canonical_task_id in task_ids:
@@ -2319,6 +2316,7 @@ def create_app(director: Director, *, redis_client=None):
             "mission_id": mission_id, "workspace_plan_id": workspace_plan_id,
             "trigger_source": trigger_source, "director_agent_id": director_agent_id,
             "draft_task_id": canonical_task_id, "knowledge_task_id": knowledge_sources[0]["task_id"],
+            **({"source_request_id": str(plan.get("request_id") or "")} if scheduled_post_source is not None else {}),
             "knowledge_evidence": knowledge_sources[0]["evidence"],
             "plan_fingerprint": recorded_fingerprint,
         }
