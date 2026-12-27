@@ -1242,6 +1242,24 @@ def test_director_in_process_client_derives_public_key_without_exposing_private_
     assert len(client.public_jwk["x"]) == 43
 
 
+def test_runtime_enrollment_scopes_are_narrow_and_fail_closed():
+    from fastapi import HTTPException
+    from services.director.workload_identity_api import _runtime_enrollment_scopes
+
+    existing_grants = {
+        "director:read", "director:dispatch", "director:swarm",
+        "director:publish_handoff", "verification:request", "verification:read",
+    }
+    assert _runtime_enrollment_scopes(existing_grants) == frozenset({
+        "director:read", "director:dispatch", "director:swarm",
+    })
+
+    for missing in ("director:read", "director:dispatch"):
+        with pytest.raises(HTTPException) as exc:
+            _runtime_enrollment_scopes(existing_grants - {missing})
+        assert exc.value.status_code == 403
+
+
 def test_runtime_director_key_enrollment_is_owner_authorized_and_never_returns_private_key(monkeypatch):
     from datetime import datetime, timedelta, timezone
     from fastapi import FastAPI
@@ -1256,7 +1274,10 @@ def test_runtime_director_key_enrollment_is_owner_authorized_and_never_returns_p
         agent_id=agent_id, workspace_id=workspace_id, name="Director",
         purpose="Workspace Director", agent_class="director", version="1",
         status=AgentStatus.ACTIVE,
-        declared_capabilities=("director:read", "director:dispatch", "director:swarm"),
+        declared_capabilities=(
+            "director:read", "director:dispatch", "director:swarm",
+            "director:publish_handoff", "verification:request", "verification:read",
+        ),
         metadata={},
     )
     identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
@@ -1266,7 +1287,12 @@ def test_runtime_director_key_enrollment_is_owner_authorized_and_never_returns_p
         workspace_id=workspace_id, agent_id=agent_id, environment="production",
         agent_status="active", session_status="active", session_id="session-a",
         key_thumbprint="thumb-a",
-        granted_scopes=frozenset({"director:read", "director:dispatch", "director:swarm"}),
+        # These six grants already exist on the identity. Enrollment must mint
+        # only the three bounded runtime scopes without altering those grants.
+        granted_scopes=frozenset({
+            "director:read", "director:dispatch", "director:swarm",
+            "director:publish_handoff", "verification:request", "verification:read",
+        }),
     )
     expiry = datetime.now(timezone.utc) + timedelta(hours=8)
 
@@ -1300,6 +1326,9 @@ def test_runtime_director_key_enrollment_is_owner_authorized_and_never_returns_p
         def issue(self, **kwargs):
             assert kwargs["workspace_id"] == workspace_id
             assert kwargs["agent_id"] == agent_id
+            assert kwargs["requested_scopes"] == [
+                "director:dispatch", "director:read", "director:swarm",
+            ]
             assert kwargs["possession_proof"] == "backend-signed-proof"
             return "short-lived-token"
 
@@ -1355,6 +1384,7 @@ def test_runtime_director_key_enrollment_is_owner_authorized_and_never_returns_p
     assert payload["key_thumbprint"] == "thumb-a"
     assert payload["key_id"] == "runtime-key-1"
     assert payload["session_expires_at"] == expiry.isoformat()
+    assert payload["granted_scopes"] == ["director:dispatch", "director:read", "director:swarm"]
     assert payload["execution_authority"] is False
     assert payload["publishing_authority"] is False
     assert "private_key" not in payload and "access_token" not in payload
