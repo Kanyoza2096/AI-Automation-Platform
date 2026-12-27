@@ -958,6 +958,7 @@ def test_scheduled_post_source_conflicts_are_durably_quarantinable():
         "scheduled_post_source_row_missing",
         "scheduled_post_source_identity_conflict",
         "scheduled_post_replay_identity_conflict",
+        "scheduled_post_automation_job_not_reusable",
     )
     with psycopg.connect(DSN) as conn:
         request, source_id = _seed_scheduled_post_request(conn)
