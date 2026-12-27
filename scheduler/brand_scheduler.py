@@ -1940,12 +1940,16 @@ class BrandScheduler:
                     job_id=job_id,
                     platform=_brand_publish_platform(self.brand),
                 )
-                if str(getattr(automation_job, "status", "")) not in {
-                    JobStatus.CREATED.value, JobStatus.DELEGATED.value,
-                }:
+                raw_job_status = getattr(automation_job, "status", "")
+                job_status = (
+                    raw_job_status.value
+                    if hasattr(raw_job_status, "value")
+                    else str(raw_job_status)
+                )
+                if job_status not in {JobStatus.CREATED.value, JobStatus.DELEGATED.value}:
                     logger.error(
                         "[%s] Scheduled-post source job is in non-reusable state; holding row id=%s status=%s",
-                        self.brand.name, source_id, getattr(automation_job, "status", None),
+                        self.brand.name, source_id, job_status,
                     )
                     continue
 
