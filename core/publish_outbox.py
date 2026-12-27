@@ -602,6 +602,7 @@ class PublishOutbox:
                 or not source_record.get("caption").strip()
                 or not isinstance(source_record.get("scheduled_for"), str)
                 or not str(handoff.get("source_request_id") or "").strip()
+                or not isinstance(action_parameters, Mapping)
                 or action_parameters.get("scheduled_post_id") != scheduled_post_id
             ):
                 raise RuntimeError("Director outbox scheduled-post source identity is incomplete")
