@@ -1,0 +1,72 @@
+name: Notion knowledge provider tests
+
+on:
+  pull_request:
+    paths:
+      - "services/knowledge_providers/**"
+      - "services/knowledge_base.py"
+      - "repositories/knowledge_repository.py"
+      - "services/director/orchestration/knowledge_base_adapter.py"
+      - "core/redaction.py"
+      - "services/telemetry/sanitize.py"
+      - "tests/test_notion_knowledge_provider.py"
+      - "tests/test_telemetry_sanitize.py"
+      - "tests/test_knowledge_base_retrieval.py"
+      - "tests/test_knowledge_repository_workspace_scope.py"
+      - "tests/test_knowledge_repository_fail_closed.py"
+      - "tests/test_lightweight_knowledge_checks.py"
+      - "tests/test_director_brand_knowledge_base_adapter.py"
+      - "tests/test_director_brand_knowledge_retrieval_boundary.py"
+      - "docs/NOTION_KNOWLEDGE_PROVIDER.md"
+      - "ENV.md"
+      - ".github/workflows/notion-knowledge-tests.yml"
+  push:
+    branches:
+      - staging
+    paths:
+      - "services/knowledge_providers/**"
+      - "services/knowledge_base.py"
+      - "repositories/knowledge_repository.py"
+      - "services/director/orchestration/knowledge_base_adapter.py"
+      - "core/redaction.py"
+      - "services/telemetry/sanitize.py"
+      - "tests/test_notion_knowledge_provider.py"
+      - "tests/test_telemetry_sanitize.py"
+      - "tests/test_knowledge_base_retrieval.py"
+      - "tests/test_knowledge_repository_workspace_scope.py"
+      - "tests/test_knowledge_repository_fail_closed.py"
+      - "tests/test_lightweight_knowledge_checks.py"
+      - "tests/test_director_brand_knowledge_base_adapter.py"
+      - "tests/test_director_brand_knowledge_retrieval_boundary.py"
+      - ".github/workflows/notion-knowledge-tests.yml"
+
+jobs:
+  notion-knowledge-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # Focused dependency set: enough for the provider, the canonical redactor,
+      # the native Knowledge Base retrieval paths and the Director KB adapter.
+      - name: Install focused test dependencies
+        run: >
+          python -m pip install
+          "pytest>=8,<9"
+          "pytest-asyncio>=0.23"
+          "httpx>=0.27,<1"
+          pydantic pyyaml fastapi cryptography
+      - name: Run Notion provider plus native KB regression tests
+        run: >
+          python -m pytest -q
+          tests/test_notion_knowledge_provider.py
+          tests/test_telemetry_sanitize.py
+          tests/test_knowledge_base_retrieval.py
+          tests/test_knowledge_repository_workspace_scope.py
+          tests/test_knowledge_repository_fail_closed.py
+          tests/test_lightweight_knowledge_checks.py
+          tests/test_director_brand_knowledge_base_adapter.py
+          tests/test_director_brand_knowledge_retrieval_boundary.py
