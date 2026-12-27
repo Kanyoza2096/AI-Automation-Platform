@@ -701,7 +701,7 @@ def _seed_scheduled_post_request(
 
 
 def _claim_scheduled_post(conn, request):
-    return conn.execute(
+    row = conn.execute(
         """
         SELECT to_jsonb(claimed)
           FROM public.claim_scheduled_post_for_director(
@@ -714,7 +714,8 @@ def _claim_scheduled_post(conn, request):
             request["workspace_id"],
             request["brand_id"],
         ),
-    ).fetchone()[0]
+    ).fetchone()
+    return row[0] if row else None
 
 
 def test_scheduled_post_claim_is_workspace_brand_scoped_and_service_role_only():
