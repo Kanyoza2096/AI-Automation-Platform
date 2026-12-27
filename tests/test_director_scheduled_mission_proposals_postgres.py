@@ -1018,3 +1018,31 @@ def test_expired_scheduled_post_with_linked_outbox_recovers_to_outbox_pending():
         ).fetchone()[0]
     assert (source_id, "outbox_pending") in recovered
     assert status == "outbox_pending"
+
+
+def test_due_candidate_rpc_recovers_expired_lease_in_same_scoped_call():
+    with psycopg.connect(DSN) as conn:
+        request, source_id = _seed_scheduled_post_request(conn)
+        _claim_scheduled_post(conn, request)
+        conn.execute(
+            """
+            UPDATE public.scheduled_posts
+               SET lease_expires_at = now() - interval '1 second'
+             WHERE id=%s
+            """,
+            (source_id,),
+        )
+        candidates = conn.execute(
+            """
+            SELECT to_jsonb(candidate)
+              FROM public.list_due_scheduled_posts_for_director(%s, %s, 5) AS candidate
+            """,
+            (request["workspace_id"], request["brand_id"]),
+        ).fetchall()
+        status = conn.execute(
+            "SELECT status FROM public.scheduled_posts WHERE id=%s",
+            (source_id,),
+        ).fetchone()[0]
+    assert len(candidates) == 1
+    assert candidates[0][0]["id"] == source_id
+    assert status == "queued"
