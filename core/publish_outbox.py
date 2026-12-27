@@ -566,7 +566,7 @@ class PublishOutbox:
             confirmed = False
         else:
             try:
-                update = {"status": status}
+                update = {"status": status, "outbox_id": item.id}
                 if status == "published":
                     update["completed_at"] = datetime.now(timezone.utc).isoformat()
                 elif error:
@@ -644,7 +644,7 @@ class PublishOutbox:
                 raise RuntimeError("Director outbox scheduled-post source storage is unavailable")
             try:
                 source_response = self._db.table("scheduled_posts").select(
-                    "id,workspace_id,brand_id,caption,scheduled_for,status,"
+                    "id,workspace_id,brand_id,caption,scheduled_for,status,outbox_id,"
                     "director_request_id,director_automation_job_id"
                 ).eq("id", str(scheduled_post_id)).eq(
                     "workspace_id", item.workspace_id
@@ -675,6 +675,7 @@ class PublishOutbox:
                     or stored_time.astimezone(timezone.utc) != source_time.astimezone(timezone.utc)
                     or source_row.get("director_request_id") != handoff.get("source_request_id")
                     or source_row.get("director_automation_job_id") != item.automation_job_id
+                    or source_row.get("outbox_id") not in (None, "", item.id)
                 ):
                     raise RuntimeError("Director outbox scheduled-post source identity changed")
             except Exception as exc:
