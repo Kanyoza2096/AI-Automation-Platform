@@ -398,3 +398,105 @@ def test_director_outbox_rejects_source_record_for_different_scheduled_post():
     outbox = PublishOutbox()
     with pytest.raises(RuntimeError, match="source identity is incomplete"):
         outbox._validate_director_handoff(item)
+
+
+class _ScheduledPostSourceQuery:
+    def __init__(self, row):
+        self.row = row
+        self.filters = {}
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def limit(self, _value):
+        return self
+
+    def execute(self):
+        matches = all(self.row.get(key) == value for key, value in self.filters.items())
+        return SimpleNamespace(data=[self.row] if matches else [])
+
+
+class _ScheduledPostSourceDB:
+    def __init__(self, row):
+        self.row = row
+
+    def table(self, _name):
+        return _ScheduledPostSourceQuery(self.row)
+
+
+def test_director_outbox_revalidates_scheduled_post_source_before_publish(monkeypatch):
+    from core.decision_gate import DecisionSource, decision_gate
+    from services.publish_orchestration import build_publish_authorization_parameters
+
+    item = _outbox_item(scheduled_post_id="scheduled-row-42")
+    source_row = {
+        "id": "scheduled-row-42",
+        "workspace_id": "ws-a",
+        "brand_id": "brand-a",
+        "caption": "original scheduled caption",
+        "scheduled_for": "2026-12-27T16:30:00+00:00",
+        "status": "director_pending",
+        "director_request_id": "request-a",
+        "director_automation_job_id": "job-a",
+    }
+    outbox = PublishOutbox()
+    outbox._db = _ScheduledPostSourceDB(source_row)
+
+    canonical = build_publish_authorization_parameters(
+        brand_id=item.brand_id,
+        platform=item.platform,
+        topic=item.topic,
+        caption=item.caption,
+        decision_id=item.decision_id,
+        scheduled_post_id="scheduled-row-42",
+        automation_job_id=item.automation_job_id,
+        image_url=None,
+        image_bytes=None,
+        dry_run=False,
+        container=None,
+    )
+    digest = decision_gate.canonical_parameter_digest(canonical)
+    decision = SimpleNamespace(
+        source=DecisionSource.DIRECTOR_AUTO,
+        action_name="publish",
+        approved=True,
+        correlation_id=item.correlation_id,
+        metadata={
+            "action_parameter_digest": digest,
+            "trigger_source": "scheduled",
+            "brand_id": item.brand_id,
+            "platform": item.platform,
+            "bounded_auto_authorization": True,
+        },
+    )
+    monkeypatch.setattr(
+        "core.publish_authorization.assert_publish_allowed",
+        lambda *args, **kwargs: decision,
+    )
+    outbox._validate_director_handoff(item)
+
+
+def test_director_outbox_rejects_changed_scheduled_post_source_caption(monkeypatch):
+    item = _outbox_item(scheduled_post_id="scheduled-row-42")
+    source_row = {
+        "id": "scheduled-row-42",
+        "workspace_id": "ws-a",
+        "brand_id": "brand-a",
+        "caption": "tampered caption",
+        "scheduled_for": "2026-12-27T16:30:00+00:00",
+        "status": "director_pending",
+        "director_request_id": "request-a",
+        "director_automation_job_id": "job-a",
+    }
+    outbox = PublishOutbox()
+    outbox._db = _ScheduledPostSourceDB(source_row)
+    monkeypatch.setattr(
+        "core.publish_authorization.assert_publish_allowed",
+        lambda *args, **kwargs: SimpleNamespace(),
+    )
+    with pytest.raises(RuntimeError, match="source identity changed"):
+        outbox._validate_director_handoff(item)
