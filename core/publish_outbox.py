@@ -587,6 +587,7 @@ class PublishOutbox:
                     isinstance(row, Mapping)
                     and str(row.get("id")) == str(scheduled_post_id)
                     and str(row.get("status")) == str(status)
+                    and str(row.get("outbox_id")) == str(item.id)
                     for row in rows
                 )
             except Exception as exc:
