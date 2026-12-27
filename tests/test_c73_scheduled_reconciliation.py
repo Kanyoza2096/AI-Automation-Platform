@@ -10,16 +10,19 @@ def test_scheduled_claim_migration_has_atomic_claim_and_outbox_aware_recovery():
     assert "lease_expires_at" in sql
 
 
-def test_legacy_scheduled_posts_queue_is_safe_held_before_claim_or_recovery():
+def test_scheduled_posts_queue_is_flag_gated_and_uses_identity_bound_director_intake():
     src = Path("scheduler/brand_scheduler.py").read_text()
-    # The legacy queue lacks an identity-preserving Director intake contract.
-    # Until that exists, the scheduler must not recover or claim rows: doing so
-    # would mutate their lease without carrying the original row id/caption.
-    assert 'rpc("recover_scheduled_post_claims"' not in src
-    assert 'rpc("claim_scheduled_post"' not in src
-    assert "scheduled_post_identity_handoff_not_supported" in src
-    assert "queue remains " in src
-    assert '.lt("started_at", stale_before)' not in src
+    start = src.index("    def _check_scheduled_posts(self) -> None:")
+    end = src.index("    def _get_or_create_automation_job(", start)
+    method = src[start:end]
+    assert "KDO_DIRECTOR_SCHEDULED_POST_INTAKE_ENABLED" in method
+    assert '"list_due_scheduled_posts_for_director"' in method
+    assert '"claim_scheduled_post_for_director"' in method
+    assert '"recover_scheduled_post_claims"' not in method
+    assert 'rpc("claim_scheduled_post"' not in method
+    assert "scheduled_post_director_intake_disabled" in method
+    assert "_trigger_workflow" not in method
+    assert "scheduled_post_id=source_id" in method
 
 
 def test_scheduled_publish_uses_stable_idempotency_identity():
@@ -28,6 +31,9 @@ def test_scheduled_publish_uses_stable_idempotency_identity():
     assert 'idempotency_key=' in src
 
 
-def test_scheduled_finalizer_only_completes_processing_or_outbox_pending():
+def test_scheduled_finalizer_handles_director_pending_and_confirms_outbox_identity():
     src = Path("core/publish_outbox.py").read_text()
-    assert '.in_("status", ["processing", "outbox_pending"])' in src
+    assert '"director_pending"' in src
+    assert 'update = {"status": status, "outbox_id": item.id}' in src
+    assert 'outbox_id.is.null,outbox_id.eq.' in src
+    assert 'reconciliation_required' in src
