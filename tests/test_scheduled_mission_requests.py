@@ -255,3 +255,51 @@ def test_archive_aware_inbox_migration_requires_exact_prior_scheduler_event():
     assert "a.archived_job->>'last_error' IS NULL" in migration
     assert "FOR UPDATE" in migration
     assert "GRANT EXECUTE" in migration and "TO service_role" in migration
+
+
+
+def test_scheduled_post_source_record_identity_and_caption_survive_director_envelope():
+    request = _request(
+        scheduled_post_id="scheduled-row-42",
+        scheduled_post_caption="  Draft a post about the approved campaign topic.  ",
+        scheduled_post_scheduled_for="2026-12-27T18:30:00+02:00",
+    )
+    assert request["source_record"] == {
+        "type": "scheduled_post",
+        "id": "scheduled-row-42",
+        "caption": "  Draft a post about the approved campaign topic.  ",
+        "scheduled_for": "2026-12-27T16:30:00+00:00",
+    }
+    assert validate_scheduled_mission_request(request)["source_record"] == request["source_record"]
+
+
+def test_scheduled_post_source_record_is_fingerprint_protected():
+    request = _request(
+        scheduled_post_id="scheduled-row-42",
+        scheduled_post_caption="Original caption",
+        scheduled_post_scheduled_for="2026-12-27T16:30:00+00:00",
+    )
+    request["source_record"]["caption"] = "Tampered caption"
+    with pytest.raises(ValueError, match="fingerprint"):
+        validate_scheduled_mission_request(request)
+
+
+@pytest.mark.parametrize(
+    "overrides, error",
+    [
+        ({"scheduled_post_id": "row-1"}, "source_record_caption"),
+        ({"scheduled_post_caption": "caption"}, "source_record_id"),
+        ({"scheduled_post_id": "row-1", "scheduled_post_caption": "caption"}, "source_record_scheduled_for"),
+        (
+            {
+                "scheduled_post_id": "row-1",
+                "scheduled_post_caption": "caption",
+                "scheduled_post_scheduled_for": "2026-12-27T16:30:00",
+            },
+            "timezone_required",
+        ),
+    ],
+)
+def test_scheduled_post_source_record_requires_complete_canonical_identity(overrides, error):
+    with pytest.raises(ValueError, match=error):
+        _request(**overrides)

@@ -1675,3 +1675,32 @@ async def test_admitted_mission_with_missing_specialist_is_acknowledged_without_
             },
         },
     ) is True
+
+
+
+@pytest.mark.asyncio
+async def test_scheduled_post_source_record_survives_into_durable_director_proposal():
+    request = build_scheduled_mission_request(
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        automation_job_id="job_scheduled_post_42",
+        job_id="pub_scheduled_post_42",
+        automation_job_idempotency_key="brand-a-scheduled-post-row-42",
+        slot_date="2026-12-27",
+        slot_hour=16,
+        timezone_name="Africa/Blantyre",
+        platform="facebook",
+        source="scheduled",
+        scheduled_post_id="scheduled-row-42",
+        scheduled_post_caption="Draft a post about the approved campaign topic.",
+        scheduled_post_scheduled_for="2026-12-27T18:30:00+02:00",
+    )
+    processor = object.__new__(ScheduledMissionProposalProcessor)
+    proposal = await processor._proposal_payload(
+        request=request,
+        brand=_brand(),
+        status="review_required",
+    )
+    assert proposal["source_record"] == request["source_record"]
+    assert proposal["source_job"]["automation_job_id"] == "job_scheduled_post_42"
+    assert proposal["source_record"]["id"] == "scheduled-row-42"
