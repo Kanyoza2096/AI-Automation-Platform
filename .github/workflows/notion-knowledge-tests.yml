@@ -10,10 +10,13 @@ on:
       - "core/redaction.py"
       - "services/telemetry/sanitize.py"
       - "tests/test_notion_knowledge_provider.py"
+      - "tests/test_telemetry_sanitize.py"
       - "tests/test_knowledge_base_retrieval.py"
       - "tests/test_knowledge_repository_workspace_scope.py"
       - "tests/test_knowledge_repository_fail_closed.py"
+      - "tests/test_lightweight_knowledge_checks.py"
       - "tests/test_director_brand_knowledge_base_adapter.py"
+      - "tests/test_director_brand_knowledge_retrieval_boundary.py"
       - "docs/NOTION_KNOWLEDGE_PROVIDER.md"
       - "ENV.md"
       - ".github/workflows/notion-knowledge-tests.yml"
@@ -22,8 +25,19 @@ on:
       - staging
     paths:
       - "services/knowledge_providers/**"
+      - "services/knowledge_base.py"
+      - "repositories/knowledge_repository.py"
+      - "services/director/orchestration/knowledge_base_adapter.py"
       - "core/redaction.py"
+      - "services/telemetry/sanitize.py"
       - "tests/test_notion_knowledge_provider.py"
+      - "tests/test_telemetry_sanitize.py"
+      - "tests/test_knowledge_base_retrieval.py"
+      - "tests/test_knowledge_repository_workspace_scope.py"
+      - "tests/test_knowledge_repository_fail_closed.py"
+      - "tests/test_lightweight_knowledge_checks.py"
+      - "tests/test_director_brand_knowledge_base_adapter.py"
+      - "tests/test_director_brand_knowledge_retrieval_boundary.py"
       - ".github/workflows/notion-knowledge-tests.yml"
 
 jobs:
