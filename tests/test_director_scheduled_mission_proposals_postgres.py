@@ -719,6 +719,16 @@ def _claim_scheduled_post(conn, request):
 def test_scheduled_post_claim_is_workspace_brand_scoped_and_service_role_only():
     with psycopg.connect(DSN) as conn:
         request, source_id = _seed_scheduled_post_request(conn)
+        listed = conn.execute(
+            """
+            SELECT to_jsonb(candidate)
+              FROM public.list_due_scheduled_posts_for_director(%s, %s, 5) AS candidate
+            """,
+            (request["workspace_id"], request["brand_id"]),
+        ).fetchall()
+        assert len(listed) == 1
+        assert listed[0][0]["id"] == source_id
+
         claim = _claim_scheduled_post(conn, request)
         assert claim["id"] == source_id
         assert claim["status"] == "processing"
@@ -754,6 +764,28 @@ def test_scheduled_post_claim_is_workspace_brand_scoped_and_service_role_only():
         ).fetchone()[0]
     assert service_allowed is True
     assert anon_allowed is False
+
+    with psycopg.connect(DSN) as conn:
+        list_service_allowed = conn.execute(
+            """
+            SELECT has_function_privilege(
+                'service_role',
+                'public.list_due_scheduled_posts_for_director(text,text,integer)',
+                'EXECUTE'
+            )
+            """
+        ).fetchone()[0]
+        list_anon_allowed = conn.execute(
+            """
+            SELECT has_function_privilege(
+                'anon',
+                'public.list_due_scheduled_posts_for_director(text,text,integer)',
+                'EXECUTE'
+            )
+            """
+        ).fetchone()[0]
+    assert list_service_allowed is True
+    assert list_anon_allowed is False
 
 
 def test_scheduled_post_inbox_receipt_and_source_transition_are_atomic_and_replayable():
@@ -940,3 +972,22 @@ def test_scheduled_post_source_conflicts_are_durably_quarantinable():
             ).fetchone()[0]
             assert receipt["held"] is True
             assert receipt["reason_code"] == reason
+
+
+def test_blank_caption_scheduled_post_is_neither_listed_nor_claimed():
+    with psycopg.connect(DSN) as conn:
+        request, source_id = _seed_scheduled_post_request(conn, caption="   ")
+        listed = conn.execute(
+            """
+            SELECT count(*) FROM public.list_due_scheduled_posts_for_director(%s, %s, 5)
+            """,
+            (request["workspace_id"], request["brand_id"]),
+        ).fetchone()[0]
+        claim = _claim_scheduled_post(conn, request)
+        status = conn.execute(
+            "SELECT status FROM public.scheduled_posts WHERE id=%s",
+            (source_id,),
+        ).fetchone()[0]
+    assert listed == 0
+    assert claim is None
+    assert status == "queued"
