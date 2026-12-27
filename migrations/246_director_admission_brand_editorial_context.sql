@@ -458,8 +458,7 @@ BEGIN
         'agents_spawned', false
     );
 END;
-$function$
-
+$function$;
 
 REVOKE ALL ON FUNCTION public.persist_director_workspace_mission_admission(TEXT, TEXT, BIGINT, JSONB)
     FROM PUBLIC, anon, authenticated;
