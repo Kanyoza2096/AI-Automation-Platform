@@ -228,10 +228,8 @@ class PublishOutbox:
         item.updated_at = datetime.now(timezone.utc)
         with self._lock:
             self._mem[item.id] = item
-        # Every enqueue and state change lands here, so this is the single
-        # place that tells a sleeping drainer that work may be claimable.
-        self._signal_drainer()
         if not self._db:
+            self._signal_if_claimable(item)
             return
         try:
             row = {
@@ -266,7 +264,21 @@ class PublishOutbox:
         except Exception as exc:
             if self._is_production():
                 raise RuntimeError(f"Durable publish outbox persistence failed: {exc}") from exc
+            # Development keeps the memory claim fallback, so the item is still
+            # claimable even though the row did not land.
             logger.debug("outbox db save soft: %s", exc)
+        # Deliberately last: a wake raised before the upsert let the drainer run
+        # the claim RPC against a row that did not exist yet, find nothing and
+        # go back to sleep - while the successful upsert raised no second wake,
+        # so a fresh intent waited out the whole idle delay. By now the row is
+        # durable, or the caller has been told persistence failed.
+        self._signal_if_claimable(item)
+
+    def _signal_if_claimable(self, item: OutboxItem) -> None:
+        """Wake a sleeping drainer only when the saved row is claimable work."""
+        if item.status != "pending" or item.attempts >= item.max_attempts:
+            return
+        self._signal_drainer()
 
     def list_for_workspace(self, workspace_id: str, limit: int = 50) -> List[OutboxItem]:
         """Tenant-scoped listing only."""

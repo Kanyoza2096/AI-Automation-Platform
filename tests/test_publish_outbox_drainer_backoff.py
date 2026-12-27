@@ -259,3 +259,216 @@ async def test_empty_claim_does_not_claim_ineligible_items():
 
     # available_at scheduling is unchanged: a not-yet-due item is not claimable.
     assert outbox.claim_batch(limit=10) == []
+
+
+# ── Wake ordering: a wake must describe durable, claimable work ──────────
+#
+# In production the drainer claims through the claim RPC, which can only see
+# rows that are already durable. Raising the wake before the upsert therefore
+# let the drainer claim an id it could not see, find nothing, and go back to
+# sleep - while the successful upsert raised no second wake, so a fresh intent
+# waited out the whole 15s ceiling. These tests pin the wake to the moment the
+# row is durable and claimable.
+
+import threading
+import time
+from types import SimpleNamespace
+
+
+class _ClaimStore:
+    """Durable store whose upsert blocks until the test releases it."""
+
+    def __init__(self):
+        self.rows = {}
+        self.claim_calls = 0
+        self.upsert_started = threading.Event()
+        self.upsert_release = threading.Event()
+        self.upsert_failure = None
+
+    def table(self, name):
+        assert name == "publish_outbox", name
+        return _UpsertCall(self)
+
+    def rpc(self, name, params):
+        assert name == "claim_publish_outbox", name
+        return _ClaimCall(self)
+
+
+class _UpsertCall:
+    def __init__(self, store):
+        self._store = store
+
+    def upsert(self, row):
+        self._row = row
+        return self
+
+    def execute(self):
+        store = self._store
+        store.upsert_started.set()
+        if not store.upsert_release.wait(timeout=10):  # pragma: no cover - guard
+            raise AssertionError("upsert was never released")
+        if store.upsert_failure is not None:
+            raise store.upsert_failure
+        store.rows[self._row["id"]] = dict(self._row)
+        return SimpleNamespace(data=[self._row])
+
+
+class _ClaimCall:
+    def __init__(self, store):
+        self._store = store
+
+    def execute(self):
+        store = self._store
+        store.claim_calls += 1
+        claimed = []
+        for row in store.rows.values():
+            if row.get("status") != "pending":
+                continue
+            row["status"] = "processing"
+            claimed.append(dict(row))
+        return SimpleNamespace(data=claimed)
+
+
+def _durable_outbox(store):
+    outbox = PublishOutbox(supabase_client=store)
+    outbox._drain_jitter_ratio = 0.0
+    claimed_ids = []
+
+    async def process_item(item):
+        claimed_ids.append(item.id)
+        return True
+
+    outbox.process_item = process_item
+    return outbox, claimed_ids
+
+
+async def _settle_drainer(outbox, claim_store, expected_claims=1):
+    """Wait until the drainer has claimed once and is sitting in its long wait."""
+    for _ in range(200):
+        if claim_store.claim_calls >= expected_claims:
+            break
+        await asyncio.sleep(0.01)
+    assert claim_store.claim_calls == expected_claims
+
+
+@pytest.mark.asyncio
+async def test_wake_is_raised_only_after_the_durable_upsert_completes(monkeypatch):
+    monkeypatch.setattr(PublishOutbox, "_is_production", staticmethod(lambda: True))
+    store = _ClaimStore()
+    outbox, claimed_ids = _durable_outbox(store)
+
+    # A 30s idle delay makes a lost wake unmissable: the assertion below gives
+    # the drainer two seconds to claim the freshly persisted row.
+    await outbox.start_drainer(interval_seconds=30.0)
+    try:
+        await _settle_drainer(outbox, store)
+
+        errors = []
+        enqueued = []
+
+        def enqueue_in_thread():
+            try:
+                enqueued.append(outbox.enqueue(
+                    workspace_id="ws-durable",
+                    decision_id="decision-durable",
+                    correlation_id="corr-durable",
+                ))
+            except Exception as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        thread = threading.Thread(target=enqueue_in_thread)
+        thread.start()
+        assert store.upsert_started.wait(timeout=5)
+
+        # The upsert is still blocked, so nothing is durable and nothing is
+        # claimable. The drainer must not be woken for this write.
+        await asyncio.sleep(0.2)
+        assert store.claim_calls == 1, "drainer claimed before the row was durable"
+
+        released_at = time.monotonic()
+        store.upsert_release.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert not errors
+
+        for _ in range(200):
+            if claimed_ids:
+                break
+            await asyncio.sleep(0.01)
+        elapsed = time.monotonic() - released_at
+
+        assert claimed_ids == [enqueued[0].id], "the persisted row was not claimed"
+        assert elapsed < 2.0, f"durable enqueue waited {elapsed:.2f}s for a claim"
+    finally:
+        store.upsert_release.set()
+        await outbox.stop_drainer()
+
+
+@pytest.mark.asyncio
+async def test_production_persistence_failure_never_wakes_the_drainer(monkeypatch):
+    monkeypatch.setattr(PublishOutbox, "_is_production", staticmethod(lambda: True))
+    store = _ClaimStore()
+    store.upsert_failure = RuntimeError("postgrest unavailable")
+    outbox, claimed_ids = _durable_outbox(store)
+
+    await outbox.start_drainer(interval_seconds=30.0)
+    try:
+        await _settle_drainer(outbox, store)
+
+        errors = []
+
+        def enqueue_in_thread():
+            try:
+                outbox.enqueue(
+                    workspace_id="ws-fail",
+                    decision_id="decision-fail",
+                    correlation_id="corr-fail",
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=enqueue_in_thread)
+        thread.start()
+        store.upsert_release.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+        # The caller was told persistence failed...
+        assert isinstance(errors[0], RuntimeError)
+        assert "Durable publish outbox persistence failed" in str(errors[0])
+        # ...and no wake was raised for a row that does not exist.
+        await asyncio.sleep(0.2)
+        assert store.claim_calls == 1
+        assert claimed_ids == []
+    finally:
+        store.upsert_release.set()
+        await outbox.stop_drainer()
+
+
+def test_only_pending_writes_wake_the_drainer(monkeypatch):
+    outbox = PublishOutbox()
+    signals = []
+    monkeypatch.setattr(outbox, "_signal_drainer", lambda: signals.append(1))
+
+    item = outbox.enqueue(
+        workspace_id="ws-a",
+        decision_id="decision-state",
+        correlation_id="corr-state",
+    )
+    assert item.status == "pending"
+    assert len(signals) == 1, "a pending write must wake the drainer"
+
+    for status in ("processing", "published", "uncertain", "failed", "dead"):
+        item.status = status
+        outbox._save(item)
+        assert len(signals) == 1, f"{status} must not wake the drainer"
+
+    # Retry-exhausted pending work is not claimable either.
+    item.status = "pending"
+    item.attempts = item.max_attempts
+    outbox._save(item)
+    assert len(signals) == 1, "exhausted pending work must not wake the drainer"
+
+    item.attempts = 0
+    outbox._save(item)
+    assert len(signals) == 2, "claimable pending work must wake the drainer"
