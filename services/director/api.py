@@ -2153,8 +2153,8 @@ def create_app(director: Director, *, redis_client=None):
                 # wrote the exact deterministic outbox ID.
                 raise HTTPException(409, "Scheduled-post source row has no matching durable outbox link")
             try:
-                link_response = await asyncio.to_thread(
-                    lambda: source_db.table("scheduled_posts").update(
+                def _update_source_outbox_link():
+                    query = source_db.table("scheduled_posts").update(
                         {"outbox_id": outbox_id_value}
                     ).eq("id", scheduled_post_id).eq(
                         "workspace_id", workspace_id
@@ -2162,10 +2162,14 @@ def create_app(director: Director, *, redis_client=None):
                         "status", "director_pending"
                     ).eq("director_request_id", str(plan.get("request_id") or "")).eq(
                         "director_automation_job_id", str(automation_job_id or "")
-                    ).in_("outbox_id", [None, "", outbox_id_value]).select(
-                        "id,outbox_id,status"
-                    ).execute()
-                )
+                    )
+                    if source_row.get("outbox_id") is None:
+                        query = query.is_("outbox_id", "null")
+                    else:
+                        query = query.eq("outbox_id", source_row.get("outbox_id"))
+                    return query.select("id,outbox_id,status").execute()
+
+                link_response = await asyncio.to_thread(_update_source_outbox_link)
             except Exception as exc:
                 raise HTTPException(503, "Scheduled-post outbox linkage could not be persisted") from exc
             linked_rows = getattr(link_response, "data", None) or []
