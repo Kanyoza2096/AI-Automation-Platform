@@ -146,7 +146,7 @@ def build_scheduled_mission_request(
         )):
             raise ValueError("scheduled_mission_source_record_fields_must_be_text")
         source_id = str(scheduled_post_id or "").strip()
-        caption = str(scheduled_post_caption or "").strip()
+        caption = str(scheduled_post_caption or "")
         scheduled_for_value = str(scheduled_post_scheduled_for or "").strip()
         if not source_id or len(source_id) > 128:
             raise ValueError("scheduled_mission_source_record_id_invalid")
@@ -237,7 +237,7 @@ def validate_scheduled_mission_request(request: Mapping[str, Any]) -> dict[str, 
             raise ValueError("scheduled_mission_source_record_id_invalid")
         if (
             not isinstance(caption, str) or not caption.strip()
-            or caption != caption.strip() or len(caption) > 5000
+            or len(caption) > 5000
         ):
             raise ValueError("scheduled_mission_source_record_caption_invalid")
         if (
