@@ -135,14 +135,7 @@ def test_cross_tenant_row_is_rejected_by_discovery():
 
 def test_scheduled_posts_queue_remains_held_until_identity_aware_atomic_intake(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_CONTENT_ROUTING_ENABLED", "true")
-    client = _ScheduledPostClient({
-        "id": "post-1",
-        "caption": "caption",
-        "workspace_id": "workspace-a",
-        "brand_id": "brand-a",
-        "scheduled_for": "2026-12-20T07:00:00+00:00",
-        "status": "queued",
-    })
+    client = Mock()
     monkeypatch.setattr(
         "services.supabase.supabase_service",
         SimpleNamespace(client=client),
@@ -161,8 +154,8 @@ def test_scheduled_posts_queue_remains_held_until_identity_aware_atomic_intake(m
 
     scheduler._trigger_workflow.assert_not_called()
     scheduler._job_service.assert_not_called()
-    assert client.rpc_calls == []
-    assert client.table_calls == []
+    client.rpc.assert_not_called()
+    client.table.assert_not_called()
 
 
 def test_inactive_brand_is_held_before_any_publish_lock(monkeypatch):
