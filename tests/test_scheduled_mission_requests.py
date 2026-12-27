@@ -261,13 +261,13 @@ def test_archive_aware_inbox_migration_requires_exact_prior_scheduler_event():
 def test_scheduled_post_source_record_identity_and_caption_survive_director_envelope():
     request = _request(
         scheduled_post_id="scheduled-row-42",
-        scheduled_post_caption="Draft a post about the approved campaign topic.",
+        scheduled_post_caption="  Draft a post about the approved campaign topic.  ",
         scheduled_post_scheduled_for="2026-12-27T18:30:00+02:00",
     )
     assert request["source_record"] == {
         "type": "scheduled_post",
         "id": "scheduled-row-42",
-        "caption": "Draft a post about the approved campaign topic.",
+        "caption": "  Draft a post about the approved campaign topic.  ",
         "scheduled_for": "2026-12-27T16:30:00+00:00",
     }
     assert validate_scheduled_mission_request(request)["source_record"] == request["source_record"]
