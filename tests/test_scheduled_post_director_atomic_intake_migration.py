@@ -27,7 +27,9 @@ def test_scheduled_post_inbox_receipt_and_source_transition_share_one_transactio
     assert "v_post.scheduled_for IS DISTINCT FROM v_scheduled_for" in sql
     assert "status = 'director_pending'" in sql
     assert "director_request_id = v_request_id" in sql
-    assert "RAISE EXCEPTION 'scheduled_post_claim_or_source_identity_conflict'" in sql
+    assert "RAISE EXCEPTION 'scheduled_post_claim_lease_invalid'" in sql
+    assert "RAISE EXCEPTION 'scheduled_post_source_identity_conflict'" in sql
+    assert "RAISE EXCEPTION 'scheduled_post_source_row_missing'" in sql
     assert "RAISE EXCEPTION 'scheduled_post_replay_identity_conflict'" in sql
 
 
