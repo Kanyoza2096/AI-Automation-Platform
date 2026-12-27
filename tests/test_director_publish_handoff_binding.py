@@ -507,3 +507,11 @@ def test_director_outbox_rejects_changed_scheduled_post_source_caption(monkeypat
     )
     with pytest.raises(RuntimeError, match="source identity changed"):
         outbox._validate_director_handoff(item)
+
+
+def test_scheduled_post_outbox_without_director_handoff_fails_closed():
+    item = _outbox_item(scheduled_post_id="scheduled-row-42")
+    item.payload["director_handoff"] = None
+    outbox = PublishOutbox()
+    with pytest.raises(RuntimeError, match="missing its handoff evidence"):
+        outbox._validate_director_handoff(item)
