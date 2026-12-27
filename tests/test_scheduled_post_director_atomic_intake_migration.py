@@ -69,6 +69,7 @@ def test_scheduled_post_recovery_rpc_is_service_role_only_and_scope_bound():
 def test_due_candidate_listing_is_bounded_scoped_and_service_role_only():
     sql = MIGRATION.read_text()
     assert "list_due_scheduled_posts_for_director" in sql
+    assert "PERFORM public.recover_scheduled_post_director_claims(v_workspace, v_brand, 5)" in sql
     assert "s.workspace_id = v_workspace" in sql
     assert "s.brand_id = v_brand" in sql
     assert "NULLIF(btrim(s.caption), '') IS NOT NULL" in sql
