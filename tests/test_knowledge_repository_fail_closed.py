@@ -254,6 +254,10 @@ def test_bounded_topic_material_lookup_returns_only_matching_scoped_sources():
     assert [entry.id for entry in entries] == ["a-1"]
     assert entries[0].content.startswith("Cache invalidation prevents")
     assert all(
+        query.selected == "id,workspace_id,brand_id,content,doc_type,title,metadata"
+        for query in client.queries
+    )
+    assert all(
         ("brand_id", "brand-a") in query.filters
         and ("workspace_id", "workspace-a") in query.filters
         for query in client.queries
