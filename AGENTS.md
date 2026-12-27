@@ -806,3 +806,22 @@ mission admission.
   `tests/engineering_vertical/` run: 644 passed, 23 skipped, 9 failures that are
   identical on a clean `origin/staging` worktree (agent_team, daytona_provider_host,
   trusted_worker_host).
+
+## Gap run status (2026-12-27)
+
+- 2026-12-27 (gap run): no gap open, no code change. P1-5 (merged, #915) and
+  P1-6 (merged, #917) re-verified green on `staging` @ `ee5c808` - 31 passed
+  across `test_director_dispatch_slo.py`, `test_director_dispatch_slo_api.py`
+  and `test_director_advisory_calibration.py` (needs `pytest pydantic fastapi
+  httpx pytest-asyncio pyyaml cryptography`; that is sufficient for these three
+  files). P1-7 is DELIVERED-AWAITING-REVIEW via open PR #933
+  (`auto/gap-3-20261225`: `orchestration/stall_alarm.py`, `core.py` sweep under
+  `KDO_DIRECTOR_STALL_ALARM_ENABLED`, `alarms[]`/`alarm_summary` on
+  `GET /dispatch/slo`); it reports `CONFLICTING`/`DIRTY` against `staging` and
+  needs its own author to rebase - it was not duplicated, updated or
+  force-pushed. P1-3 stays BLOCKED (needs a staging PostgreSQL instance plus
+  live dispatch/requeue changes). Queue exhausted: the only actionable item is
+  rebasing #933.
+- This section is appended at the end of the file on purpose: docs-only status PR
+  #946 (`auto/gap-0-20261226`) is still open and unmerged and inserts its note
+  mid-file, so keeping this note at EOF lets both merge without a conflict.
