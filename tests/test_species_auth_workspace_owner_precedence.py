@@ -92,3 +92,71 @@ def test_explicitly_requested_owned_workspace_overrides_stale_membership():
     assert SpeciesAuth()._resolve_workspace_for_email(
         client, "owner@example.com", "auth-user-3", "ws-selected"
     ) == ("ws-selected", "owner")
+
+
+
+def test_archived_owner_membership_is_skipped_for_active_workspace():
+    client = FakeSupabase({
+        "workspace_members": [
+            {
+                "workspace_id": "ws-archived",
+                "role": "owner",
+                "accepted_at": "2026-11-03T19:27:58Z",
+            },
+            {
+                "workspace_id": "ws-active",
+                "role": "owner",
+                "accepted_at": "2026-09-02T19:38:33Z",
+            },
+        ],
+        "workspaces": [
+            {
+                "id": "ws-archived",
+                "owner_email": "owner@example.com",
+                "status": "archived",
+            },
+            {
+                "id": "ws-active",
+                "owner_email": "owner@example.com",
+                "status": "active",
+            },
+        ],
+    })
+
+    assert SpeciesAuth()._resolve_workspace_for_email(
+        client, "owner@example.com", "auth-user-4"
+    ) == ("ws-active", "owner")
+
+
+def test_archived_membership_does_not_block_active_owned_workspace_fallback():
+    client = FakeSupabase({
+        "workspace_members": [{
+            "workspace_id": "ws-archived",
+            "role": "owner",
+            "accepted_at": "2026-11-03T19:27:58Z",
+        }],
+        "workspaces": [
+            {
+                "id": "ws-archived",
+                "owner_email": "owner@example.com",
+                "status": "archived",
+                "created_at": "2026-11-03T19:27:58Z",
+            },
+            {
+                "id": "ws-primary",
+                "owner_email": "owner@example.com",
+                "status": "active",
+                "created_at": "2026-09-02T19:33:46Z",
+            },
+            {
+                "id": "ws-secondary",
+                "owner_email": "owner@example.com",
+                "status": "active",
+                "created_at": "2026-11-27T09:41:17Z",
+            },
+        ],
+    })
+
+    assert SpeciesAuth()._resolve_workspace_for_email(
+        client, "owner@example.com", "auth-user-5"
+    ) == ("ws-primary", "owner")
