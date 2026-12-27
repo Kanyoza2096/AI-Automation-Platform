@@ -166,6 +166,7 @@ async def list_workspaces(
                     lambda: supabase_service.client.table("workspaces")
                     .select("owner_email")
                     .eq("id", selected_workspace_id)
+                    .eq("status", "active")
                     .limit(1)
                     .execute()
                 )
@@ -178,6 +179,7 @@ async def list_workspaces(
                         lambda: supabase_service.client.table("workspaces")
                         .select("*")
                         .eq("owner_email", owner_email)
+                        .eq("status", "active")
                         .execute()
                     )
                     return _ok({"workspaces": owned.data or []})
@@ -185,6 +187,7 @@ async def list_workspaces(
                     lambda: supabase_service.client.table("workspaces")
                     .select("*")
                     .eq("id", selected_workspace_id)
+                    .eq("status", "active")
                     .limit(1)
                     .execute()
                 )
@@ -236,6 +239,7 @@ async def list_workspaces(
                 lambda: supabase_service.client.table("workspaces")
                 .select("id")
                 .eq("owner_email", caller_email)
+                .eq("status", "active")
                 .execute()
             )
             visible_ws_ids.update(
@@ -255,7 +259,11 @@ async def list_workspaces(
             .in_("id", sorted(visible_ws_ids))
             .execute()
         )
-        return _ok({"workspaces": result.data or []})
+        active_rows = [
+            row for row in (result.data or [])
+            if str(row.get("status") or "").lower() == "active"
+        ]
+        return _ok({"workspaces": active_rows})
     except HTTPException:
         raise
     except Exception as exc:
