@@ -250,7 +250,8 @@ BEGIN
            'scheduled_post_request_identity_invalid',
            'scheduled_post_source_row_missing',
            'scheduled_post_source_identity_conflict',
-           'scheduled_post_replay_identity_conflict'
+           'scheduled_post_replay_identity_conflict',
+           'scheduled_post_automation_job_not_reusable'
        ) THEN
         RETURN jsonb_build_object('held', false, 'error', 'hold_identity_invalid');
     END IF;
