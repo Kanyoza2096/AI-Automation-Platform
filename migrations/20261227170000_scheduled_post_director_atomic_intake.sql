@@ -371,6 +371,10 @@ BEGIN
         RETURN;
     END IF;
 
+    -- Fold lease recovery into the bounded candidate read so the scheduler
+    -- performs one scoped RPC per brand cycle rather than two.
+    PERFORM public.recover_scheduled_post_director_claims(v_workspace, v_brand, 5);
+
     RETURN QUERY
     SELECT s.id::text, s.caption, s.workspace_id::text, s.brand_id::text, s.scheduled_for
       FROM public.scheduled_posts AS s
@@ -395,4 +399,4 @@ GRANT EXECUTE ON FUNCTION public.list_due_scheduled_posts_for_director(TEXT, TEX
     TO service_role;
 
 COMMENT ON FUNCTION public.list_due_scheduled_posts_for_director(TEXT, TEXT, INTEGER)
-    IS 'Returns only due, non-empty scheduled-post candidates for one exact active workspace/brand scope.';
+    IS 'Recovers expired claims and returns due, non-empty candidates for one exact active workspace/brand scope in one bounded RPC.';
