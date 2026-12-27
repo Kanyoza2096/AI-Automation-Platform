@@ -379,7 +379,9 @@ class JobService:
         brand_id: str,
         workspace_id: str,
         source_record_id: str,
-        scheduled_for: str,
+        slot_date: str,
+        slot_hour: int,
+        timezone_name: str,
         job_id: str,
         platform: str = "facebook",
     ) -> AutomationJob:
@@ -390,7 +392,9 @@ class JobService:
             brand_id=brand_id,
             workspace_id=workspace_id,
             source_record_id=source_record_id,
-            scheduled_for=scheduled_for,
+            slot_date=slot_date,
+            slot_hour=slot_hour,
+            timezone_name=timezone_name,
             job_id=job_id,
             platform=platform,
         )
@@ -403,7 +407,7 @@ class JobService:
             if (
                 str(existing.brand_id) != str(brand_id)
                 or str(existing.workspace_id) != str(workspace_id)
-                or str(existing.source) != "scheduled_post"
+                or str(existing.source) != "scheduled"
             ):
                 raise DuplicateJobError(
                     message="Scheduled-post job identity is already bound to another source",
@@ -440,7 +444,7 @@ class JobService:
                     brand_id=brand_id,
                     workspace_id=workspace_id,
                 )
-                if existing is not None and str(existing.source) == "scheduled_post":
+                if existing is not None and str(existing.source) == "scheduled":
                     return existing
                 raise DuplicateJobError(
                     message="Scheduled-post job idempotency identity conflict",
