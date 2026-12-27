@@ -64,3 +64,14 @@ def test_scheduled_post_recovery_rpc_is_service_role_only_and_scope_bound():
     assert "FOR UPDATE OF s SKIP LOCKED" in sql
     assert "REVOKE ALL ON FUNCTION public.recover_scheduled_post_director_claims" in sql
     assert "GRANT EXECUTE ON FUNCTION public.recover_scheduled_post_director_claims" in sql
+
+
+def test_due_candidate_listing_is_bounded_scoped_and_service_role_only():
+    sql = MIGRATION.read_text()
+    assert "list_due_scheduled_posts_for_director" in sql
+    assert "s.workspace_id = v_workspace" in sql
+    assert "s.brand_id = v_brand" in sql
+    assert "NULLIF(btrim(s.caption), '') IS NOT NULL" in sql
+    assert "LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 5), 50))" in sql
+    assert "REVOKE ALL ON FUNCTION public.list_due_scheduled_posts_for_director" in sql
+    assert "GRANT EXECUTE ON FUNCTION public.list_due_scheduled_posts_for_director" in sql
