@@ -16,6 +16,7 @@ MIGRATIONS = [
     ROOT / "migrations" / "216_director_atomic_workspace_mission_admission.sql",
     ROOT / "migrations" / "228_director_manual_content_admission_policy.sql",
     ROOT / "migrations" / "235_director_admission_task_inputs_preview.sql",
+    ROOT / "migrations" / "246_director_admission_brand_editorial_context.sql",
 ]
 
 
@@ -118,6 +119,10 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
                 workspace_id TEXT NOT NULL,
                 slug TEXT,
                 name TEXT,
+                audience_description TEXT,
+                tone TEXT,
+                custom_style_guide TEXT,
+                style_category TEXT,
                 status TEXT NOT NULL
             );
         """)
@@ -182,7 +187,7 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             }],
         }
         fingerprint = "b" * 64
-        conn.execute("INSERT INTO public.brands (id,workspace_id,slug,name,status) VALUES ('brand-a','ws-a','brand-a-slug','Brand A','active')")
+        conn.execute("INSERT INTO public.brands (id,workspace_id,slug,name,audience_description,tone,custom_style_guide,style_category,status) VALUES ('brand-a','ws-a','brand-a-slug','Brand A','SREs and software engineers','Conversational','Use clear technical language.','technology','active')")
         conn.execute("INSERT INTO public.director_scheduled_mission_requests (request_id,workspace_id,brand_id,request_fingerprint,status) VALUES ('request-a','ws-a','brand-a',%s,'proposal_ready')", (fingerprint,))
         conn.execute("""
             INSERT INTO public.director_scheduled_mission_proposals
@@ -253,6 +258,8 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             "brand_id": "brand-a",
             "brand_slug": "brand-a-slug",
             "brand_name": "Brand A",
+            "audience": "SREs and software engineers",
+            "voice": "Use clear technical language.",
         }
 
         mission = conn.execute("""
