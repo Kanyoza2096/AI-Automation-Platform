@@ -2205,6 +2205,16 @@ def create_app(director: Director, *, redis_client=None):
                 return True
             raise HTTPException(503, "Scheduled-post outbox linkage was not confirmed")
 
+        outbox_id = expected_outbox_id
+        from core.publish_outbox import publish_outbox
+        existing_outbox = await asyncio.to_thread(publish_outbox.get, outbox_id, workspace_id)
+        if existing_outbox is not None:
+            await ensure_scheduled_post_outbox_link(str(existing_outbox.id))
+            return {"status": existing_outbox.status, "outbox_id": existing_outbox.id,
+                "decision_id": existing_outbox.decision_id, "workspace_id": workspace_id,
+                "mission_id": mission_id, "idempotent_replay": True,
+                "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
+
         task_rows = {}
         draft_tasks = []
         for canonical_task_id in task_ids:
@@ -2323,17 +2333,6 @@ def create_app(director: Director, *, redis_client=None):
             content_hours = schedule.get("content_hours") or getattr(brand, "content_hours", []) or []
             if (slot_day != now_local.date() or slot_at > now_local or slot_hour not in content_hours):
                 raise HTTPException(409, "Scheduled mission is not due in the brand posting window")
-
-        outbox_id = expected_outbox_id
-        from core.publish_outbox import publish_outbox
-        existing_outbox = await asyncio.to_thread(publish_outbox.get, outbox_id, workspace_id)
-        if existing_outbox is not None:
-            await ensure_scheduled_post_outbox_link(str(existing_outbox.id))
-            return {"status": existing_outbox.status, "outbox_id": existing_outbox.id,
-                "decision_id": existing_outbox.decision_id, "workspace_id": workspace_id,
-                "mission_id": mission_id, "idempotent_replay": True,
-                "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
-
 
         max_posts = schedule.get("max_posts_per_day") or getattr(brand, "max_posts_per_day", None)
         min_interval = schedule.get("min_interval_minutes")
