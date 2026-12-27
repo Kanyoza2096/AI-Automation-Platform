@@ -9,7 +9,7 @@ import hashlib
 import json
 import re
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Mapping
 
 REQUEST_SCHEMA = "kdo.director.scheduled-content-mission-request.v1"
@@ -61,6 +61,9 @@ def build_scheduled_mission_request(
     timezone_name: str,
     platform: str,
     source: str = "scheduled",
+    scheduled_post_id: str | None = None,
+    scheduled_post_caption: str | None = None,
+    scheduled_post_scheduled_for: str | None = None,
 ) -> dict[str, Any]:
     """Build a stable, tenant-scoped request envelope for one scheduled slot."""
     workspace = str(workspace_id or "").strip()
@@ -137,6 +140,28 @@ def build_scheduled_mission_request(
             "publishing_must_use_existing_action_kernel": True,
         },
     }
+    if scheduled_post_id is not None or scheduled_post_caption is not None or scheduled_post_scheduled_for is not None:
+        source_id = str(scheduled_post_id or "").strip()
+        caption = str(scheduled_post_caption or "").strip()
+        scheduled_for_value = str(scheduled_post_scheduled_for or "").strip()
+        if not source_id or len(source_id) > 128:
+            raise ValueError("scheduled_mission_source_record_id_invalid")
+        if not caption or len(caption) > 5000:
+            raise ValueError("scheduled_mission_source_record_caption_invalid")
+        if not scheduled_for_value or len(scheduled_for_value) > 64:
+            raise ValueError("scheduled_mission_source_record_scheduled_for_invalid")
+        try:
+            parsed_scheduled_for = datetime.fromisoformat(scheduled_for_value.replace("Z", "+00:00"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("scheduled_mission_source_record_scheduled_for_invalid") from exc
+        if parsed_scheduled_for.tzinfo is None:
+            raise ValueError("scheduled_mission_source_record_scheduled_for_timezone_required")
+        request["source_record"] = {
+            "type": "scheduled_post",
+            "id": source_id,
+            "caption": caption,
+            "scheduled_for": parsed_scheduled_for.astimezone(timezone.utc).isoformat(),
+        }
     request["request_fingerprint"] = _canonical_sha256(request)
     validate_scheduled_mission_request(request)
     return request
@@ -188,6 +213,30 @@ def validate_scheduled_mission_request(request: Mapping[str, Any]) -> dict[str, 
         raise ValueError("scheduled_mission_slot_hour_invalid")
     if not isinstance(slot["timezone"], str) or not slot["timezone"].strip():
         raise ValueError("scheduled_mission_slot_timezone_invalid")
+
+    source_record = value.get("source_record")
+    if source_record is not None:
+        if not isinstance(source_record, dict) or set(source_record) != {"type", "id", "caption", "scheduled_for"}:
+            raise ValueError("scheduled_mission_source_record_invalid")
+        if source_record.get("type") != "scheduled_post":
+            raise ValueError("scheduled_mission_source_record_type_invalid")
+        source_id = source_record.get("id")
+        caption = source_record.get("caption")
+        scheduled_for_value = source_record.get("scheduled_for")
+        if not isinstance(source_id, str) or not source_id.strip() or len(source_id) > 128:
+            raise ValueError("scheduled_mission_source_record_id_invalid")
+        if not isinstance(caption, str) or not caption.strip() or len(caption) > 5000:
+            raise ValueError("scheduled_mission_source_record_caption_invalid")
+        if not isinstance(scheduled_for_value, str) or len(scheduled_for_value) > 64:
+            raise ValueError("scheduled_mission_source_record_scheduled_for_invalid")
+        try:
+            parsed_scheduled_for = datetime.fromisoformat(scheduled_for_value.replace("Z", "+00:00"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("scheduled_mission_source_record_scheduled_for_invalid") from exc
+        if parsed_scheduled_for.tzinfo is None:
+            raise ValueError("scheduled_mission_source_record_scheduled_for_timezone_required")
+        if parsed_scheduled_for.astimezone(timezone.utc).isoformat() != scheduled_for_value:
+            raise ValueError("scheduled_mission_source_record_scheduled_for_not_canonical")
 
     nerve = value.pop("_nerve", None)
     if nerve is not None:
