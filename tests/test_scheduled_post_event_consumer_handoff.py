@@ -43,3 +43,9 @@ def test_event_consumer_acknowledges_expired_lease_for_fresh_scheduler_reclaim()
     assert '"scheduled_post_claim_lease_invalid"' in source
     assert "awaiting fresh scheduler claim" in source
     assert "Ack this delivery" in source
+
+
+def test_missing_transient_scheduled_post_lease_is_durably_held():
+    source = Path("core/event_consumer.py").read_text()
+    assert "scheduled_post_lease_invalid = True" in source
+    assert 'persist_intake_hold("scheduled_post_source_or_lease_invalid")' in source
