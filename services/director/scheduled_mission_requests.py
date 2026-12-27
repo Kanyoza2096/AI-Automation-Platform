@@ -141,9 +141,13 @@ def build_scheduled_mission_request(
         },
     }
     if scheduled_post_id is not None or scheduled_post_caption is not None or scheduled_post_scheduled_for is not None:
-        source_id = str(scheduled_post_id or "").strip()
-        caption = str(scheduled_post_caption or "").strip()
-        scheduled_for_value = str(scheduled_post_scheduled_for or "").strip()
+        if not all(isinstance(item, str) for item in (
+            scheduled_post_id, scheduled_post_caption, scheduled_post_scheduled_for,
+        )):
+            raise ValueError("scheduled_mission_source_record_fields_must_be_text")
+        source_id = scheduled_post_id.strip()
+        caption = scheduled_post_caption.strip()
+        scheduled_for_value = scheduled_post_scheduled_for.strip()
         if not source_id or len(source_id) > 128:
             raise ValueError("scheduled_mission_source_record_id_invalid")
         if not caption or len(caption) > 5000:
@@ -216,18 +220,30 @@ def validate_scheduled_mission_request(request: Mapping[str, Any]) -> dict[str, 
 
     source_record = value.get("source_record")
     if source_record is not None:
-        if not isinstance(source_record, dict) or set(source_record) != {"type", "id", "caption", "scheduled_for"}:
+        if (
+            not isinstance(source_record, dict)
+            or set(source_record) != {"type", "id", "caption", "scheduled_for"}
+        ):
             raise ValueError("scheduled_mission_source_record_invalid")
         if source_record.get("type") != "scheduled_post":
             raise ValueError("scheduled_mission_source_record_type_invalid")
         source_id = source_record.get("id")
         caption = source_record.get("caption")
         scheduled_for_value = source_record.get("scheduled_for")
-        if not isinstance(source_id, str) or not source_id.strip() or len(source_id) > 128:
+        if (
+            not isinstance(source_id, str) or not source_id.strip()
+            or source_id != source_id.strip() or len(source_id) > 128
+        ):
             raise ValueError("scheduled_mission_source_record_id_invalid")
-        if not isinstance(caption, str) or not caption.strip() or len(caption) > 5000:
+        if (
+            not isinstance(caption, str) or not caption.strip()
+            or caption != caption.strip() or len(caption) > 5000
+        ):
             raise ValueError("scheduled_mission_source_record_caption_invalid")
-        if not isinstance(scheduled_for_value, str) or len(scheduled_for_value) > 64:
+        if (
+            not isinstance(scheduled_for_value, str)
+            or not scheduled_for_value or len(scheduled_for_value) > 64
+        ):
             raise ValueError("scheduled_mission_source_record_scheduled_for_invalid")
         try:
             parsed_scheduled_for = datetime.fromisoformat(scheduled_for_value.replace("Z", "+00:00"))
