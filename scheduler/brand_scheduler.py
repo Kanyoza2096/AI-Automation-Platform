@@ -1943,12 +1943,6 @@ class BrandScheduler:
                     if hasattr(raw_job_status, "value")
                     else str(raw_job_status)
                 )
-                if job_status not in {JobStatus.CREATED.value, JobStatus.DELEGATED.value}:
-                    logger.error(
-                        "[%s] Scheduled-post source job is in non-reusable state; holding row id=%s status=%s",
-                        self.brand.name, source_id, job_status,
-                    )
-                    continue
 
                 from services.director.scheduled_mission_requests import (
                     build_scheduled_mission_request,
@@ -1968,6 +1962,33 @@ class BrandScheduler:
                     scheduled_post_caption=caption,
                     scheduled_post_scheduled_for=scheduled_for_text,
                 )
+                if job_status not in {JobStatus.CREATED.value, JobStatus.DELEGATED.value}:
+                    # A terminal/unknown job must not be retried from scratch.
+                    # Persist a durable source-row hold and clear its lease so
+                    # the candidate RPC cannot endlessly reclaim this row.
+                    hold_response = client.rpc(
+                        "record_director_scheduled_mission_intake_hold",
+                        {
+                            "p_request": request,
+                            "p_reason_code": "scheduled_post_automation_job_not_reusable",
+                        },
+                    ).execute()
+                    hold_receipt = getattr(hold_response, "data", None)
+                    if isinstance(hold_receipt, list):
+                        hold_receipt = hold_receipt[0] if hold_receipt else None
+                    if isinstance(hold_receipt, str):
+                        try:
+                            hold_receipt = json.loads(hold_receipt)
+                        except json.JSONDecodeError:
+                            hold_receipt = None
+                    if not isinstance(hold_receipt, dict) or hold_receipt.get("held") is not True:
+                        raise RuntimeError("scheduled_post_terminal_job_hold_not_confirmed")
+                    logger.error(
+                        "[%s] Scheduled-post source held for reconciliation; job is not reusable id=%s status=%s",
+                        self.brand.name, source_id, job_status,
+                    )
+                    continue
+
                 event_payload = {
                     **request,
                     "_source_claim": {"lease_token": lease_token},
