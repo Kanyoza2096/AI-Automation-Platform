@@ -8,6 +8,7 @@ without contacting a provider or a live database.
 from __future__ import annotations
 
 import hashlib
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -71,6 +72,12 @@ def _outbox_item(
             "caption": "original scheduled caption",
             "scheduled_for": "2026-12-27T16:30:00+00:00",
         }
+        handoff_action_parameters["scheduled_post_source_sha256"] = hashlib.sha256(
+            json.dumps(
+                handoff_evidence["source_record"], sort_keys=True,
+                separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
     return OutboxItem(
         id="obx-director-a",
         workspace_id="ws-a",
