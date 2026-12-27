@@ -1866,25 +1866,8 @@ class BrandScheduler:
             if client is None:
                 raise RuntimeError("scheduled_post_supabase_client_unavailable")
 
-            # Recover only expired claims in this exact active workspace/brand
-            # scope. The old global recovery RPC is intentionally not used here.
-            recovered_response = client.rpc(
-                "recover_scheduled_post_director_claims",
-                {
-                    "p_workspace_id": workspace_id,
-                    "p_brand_id": brand_id,
-                    "p_limit": 5,
-                },
-            ).execute()
-            recovered_rows = getattr(recovered_response, "data", None) or []
-            if recovered_rows:
-                logger.warning(
-                    "[%s] Recovered %s expired scheduled-post claim(s) in Director intake",
-                    self.brand.name, len(recovered_rows),
-                )
-
-            # The list RPC is bounded and tenant-scoped; the claim RPC below
-            # remains the concurrency and authority boundary.
+            # One bounded workspace/brand RPC also recovers expired leases;
+            # the separate claim RPC below remains the concurrency boundary.
             response = client.rpc(
                 "list_due_scheduled_posts_for_director",
                 {
