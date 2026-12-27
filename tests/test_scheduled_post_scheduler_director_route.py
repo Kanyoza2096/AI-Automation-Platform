@@ -27,3 +27,17 @@ def test_scheduled_post_job_service_uses_deterministic_tenant_scoped_identity():
     assert "async def create_scheduled_post_job(" in service
     assert "brand_id=brand_id" in service
     assert "workspace_id=workspace_id" in service
+
+
+def test_non_reusable_scheduled_post_job_is_durably_held_not_reclaimed():
+    source = Path("scheduler/brand_scheduler.py").read_text()
+    migration = Path("migrations/20261227170000_scheduled_post_director_atomic_intake.sql").read_text()
+    method = source.split("    def _check_scheduled_posts(self) -> None:", 1)[1].split(
+        "    def _get_or_create_automation_job(", 1
+    )[0]
+    assert "scheduled_post_automation_job_not_reusable" in method
+    assert '"record_director_scheduled_mission_intake_hold"' in method
+    assert 'hold_receipt.get("held") is not True' in method
+    assert "'scheduled_post_automation_job_not_reusable'" in migration
+    assert "status = 'held_for_reconciliation'" in migration
+    assert "lease_token = NULL" in migration
