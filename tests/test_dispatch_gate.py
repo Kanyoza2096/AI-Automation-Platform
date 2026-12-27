@@ -352,6 +352,8 @@ async def test_boundary_permits_wave_when_adapter_budget_fits():
     assert result["route_budget"] == [
         {"agent_id": "a", "required_seconds": 75.0, "effective_budget_seconds": 75.0}
     ]
+    # The 120s wave envelope must not be passed to a 75s adapter.
+    assert runtime.calls[0]["timeout_seconds"] == 75.0
 
 
 @pytest.mark.asyncio
