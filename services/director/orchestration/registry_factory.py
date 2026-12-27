@@ -10,6 +10,7 @@ from .content_drafting_adapter import TextOnlyContentDraftingMissionAdapter
 from .condition_engine_adapter import ConditionEngineMissionAdapter
 from .system_testing_adapter import KdoSystemTestingMissionAdapter
 from .meta_engine_adapter import MetaEngineMissionAdapter
+from .independent_review_adapter import IndependentReviewMissionAdapter
 from ..specialist_manifest import (
     RuntimeCompatibility,
     SpecialistIsolation,
@@ -41,7 +42,7 @@ def _manifest_for_native_adapter(adapter: Any) -> SpecialistManifest:
             side_effect_class=side_effect_class,
             isolation=SpecialistIsolation(
                 mode="process",
-                network="allowlist" if engine_id == "content_intelligence" else "none",
+                network="allowlist" if engine_id in {"content_intelligence", "independent_reviewer"} else "none",
                 filesystem="read_only",
             ),
             resource_class=SpecialistResources(
@@ -79,6 +80,7 @@ def build_default_adapter_registry(
             repository_client=getattr(director_store, "supabase", None)
         ),
         TextOnlyContentDraftingMissionAdapter(),
+        IndependentReviewMissionAdapter(),
         MetaEngineMissionAdapter(meta_engine),
         ConditionEngineMissionAdapter(
             engine=condition_engine,

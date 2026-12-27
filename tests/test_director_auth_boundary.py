@@ -925,6 +925,33 @@ def test_native_mission_execution_endpoint_awaits_workspace_binding_and_returns_
                 evidence=({"ref": "evidence:one"},), limitations=(),
             )
 
+        async def execute_approved_task_with_review(self, **kwargs):
+            contribution = await self.execute_approved_task(**kwargs)
+            snapshot = SimpleNamespace(
+                version=1,
+                status="running",
+                state_snapshot={
+                    "task_status": {"task-a": "review_required"},
+                    "task_reviews": {
+                        "task-a": [
+                            {
+                                "status": "passed",
+                                "reviewer_agent_ids": ["review-agent-1"],
+                                "reviewer_wave_id": "wave-auto-1",
+                            }
+                        ]
+                    },
+                    "agents": {
+                        "review-agent-1": {
+                            "engine_id": "review-engine",
+                            "capability": "review.analyze",
+                            "contribution": {"adapter_invoked": True},
+                        }
+                    },
+                },
+            )
+            return snapshot, contribution, None
+
     app.state.director_mission_runtime = FakeRuntime()
     response = TestClient(app).post(
         "/missions/mission-a/orchestration/tasks/task-a/execute",
@@ -938,7 +965,13 @@ def test_native_mission_execution_endpoint_awaits_workspace_binding_and_returns_
         },
     )
     assert response.status_code == 200, response.text
-    assert response.json()["summary"] == "Native contribution"
+    payload = response.json()
+    assert payload["summary"] == "Native contribution"
+    assert payload["task_status"] == "review_required"
+    assert payload["review_dispatch"]["review_status"] == "passed"
+    assert payload["review_dispatch"]["review_execution_complete"] is True
+    assert payload["review_dispatch"]["review_verdict_recorded"] is True
+    assert payload["review_dispatch"]["reviewer_agent_id"] == "review-agent-1"
 
 
 def test_native_mission_reconciliation_endpoint_uses_trusted_workspace_operator(monkeypatch):

@@ -556,6 +556,8 @@ def test_agent_contribution_records_token_breakdown():
             "capability": "research.analyze",
             "contribution_status": "completed",
             "summary": "Completed research.",
+            "authority": "none",
+            "side_effect_class": "advisory_only",
             "usage_tokens": 100,
             "provider_calls": 1,
             "cost_usd": 0.01,
