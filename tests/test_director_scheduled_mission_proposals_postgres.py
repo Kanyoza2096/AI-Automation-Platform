@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import pathlib
 import uuid
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
@@ -835,3 +837,38 @@ def test_expired_scheduled_post_claim_recovers_to_queued_for_safe_reclaim():
         new_claim = _claim_scheduled_post(conn, request)
         assert new_claim["id"] == source_id
         assert new_claim["lease_token"] != claim["lease_token"]
+
+
+
+def test_concurrent_scheduled_post_claims_admit_exactly_one_worker():
+    with psycopg.connect(DSN) as conn:
+        request, source_id = _seed_scheduled_post_request(conn)
+
+    barrier = threading.Barrier(2)
+
+    def claim(worker_id):
+        with psycopg.connect(DSN, autocommit=True) as conn:
+            barrier.wait(timeout=5)
+            row = conn.execute(
+                """
+                SELECT to_jsonb(claimed)
+                  FROM public.claim_scheduled_post_for_director(
+                      %s, %s, %s, %s, 300
+                  ) AS claimed
+                """,
+                (
+                    source_id,
+                    worker_id,
+                    request["workspace_id"],
+                    request["brand_id"],
+                ),
+            ).fetchone()
+            return row[0] if row else None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(claim, ["worker-a", "worker-b"]))
+
+    assert sum(result is not None for result in results) == 1
+    winner = next(result for result in results if result is not None)
+    assert winner["status"] == "processing"
+    assert winner["lease_token"]
