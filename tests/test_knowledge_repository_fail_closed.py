@@ -257,6 +257,7 @@ def test_bounded_topic_material_lookup_returns_only_matching_scoped_sources():
         query.selected == "id,workspace_id,brand_id,content,doc_type,title,metadata"
         for query in client.queries
     )
+    assert all(query.contains is None for query in client.queries)
     assert all(
         ("brand_id", "brand-a") in query.filters
         and ("workspace_id", "workspace-a") in query.filters
