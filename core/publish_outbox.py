@@ -616,13 +616,15 @@ class PublishOutbox:
     def _validate_director_handoff(self, item: OutboxItem) -> None:
         """Revalidate Director mission evidence and the exact DecisionGate digest before provider execution."""
         handoff = (item.payload or {}).get("director_handoff")
+        scheduled_post_id = (item.payload or {}).get("scheduled_post_id")
         if handoff is None:
+            if scheduled_post_id is not None:
+                raise RuntimeError("Director scheduled-post outbox is missing its handoff evidence")
             return
         if not isinstance(handoff, Mapping):
             raise RuntimeError("Director outbox handoff evidence is malformed")
         action_parameters = handoff.get("action_parameters")
         evidence = handoff.get("knowledge_evidence")
-        scheduled_post_id = (item.payload or {}).get("scheduled_post_id")
         source_record = handoff.get("source_record")
         if scheduled_post_id is not None:
             if (
