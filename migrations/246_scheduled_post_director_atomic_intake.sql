@@ -142,14 +142,17 @@ BEGIN
     END IF;
 
     IF v_post.status <> 'processing'
-       OR v_post.workspace_id <> v_workspace
-       OR v_post.brand_id <> v_brand
-       OR v_post.caption IS DISTINCT FROM v_caption
-       OR v_post.scheduled_for IS DISTINCT FROM v_scheduled_for
        OR v_post.lease_token IS DISTINCT FROM p_lease_token
        OR v_post.lease_expires_at IS NULL
        OR v_post.lease_expires_at <= now() THEN
-        RAISE EXCEPTION 'scheduled_post_claim_or_source_identity_conflict';
+        RAISE EXCEPTION 'scheduled_post_claim_lease_invalid';
+    END IF;
+
+    IF v_post.workspace_id <> v_workspace
+       OR v_post.brand_id <> v_brand
+       OR v_post.caption IS DISTINCT FROM v_caption
+       OR v_post.scheduled_for IS DISTINCT FROM v_scheduled_for THEN
+        RAISE EXCEPTION 'scheduled_post_source_identity_conflict';
     END IF;
 
     UPDATE public.scheduled_posts
