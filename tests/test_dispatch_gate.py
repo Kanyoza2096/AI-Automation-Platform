@@ -6,6 +6,7 @@ import math
 import pytest
 
 from services.director.orchestration import worker_loop
+from services.director.orchestration.admission_gate import AdmissionVerdict
 from services.director.orchestration.dispatch_gate import (
     PUBLISH_BLOCKER_VETO,
     REASON_AGENT_ID_REQUIRED,
@@ -261,9 +262,9 @@ async def test_boundary_runs_advisory_agents_and_records_the_limitation():
 @pytest.mark.asyncio
 async def test_boundary_refuses_a_blocked_wave_before_any_durable_write(monkeypatch):
     def _blocked(**_kwargs):
-        return DispatchGateDecision(permitted=False, reason_codes=("wave_timeout_invalid",))
+        return AdmissionVerdict(allowed=False, dispatch_blockers=("wave_timeout_invalid",))
 
-    monkeypatch.setattr(worker_loop, "evaluate_dispatch_gate", _blocked)
+    monkeypatch.setattr(worker_loop, "evaluate", _blocked)
     runtime = FakeRuntime()
 
     with pytest.raises(MissionTransitionRejected, match="worker_wave_dispatch_blocked"):
