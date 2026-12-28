@@ -1,39 +1,24 @@
-"""Composed runtime test for scheduled-post autonomy (non-publishing).
+"""Composed scheduled-post autonomy contract tests (no real publishing).
 
-Composes the real production path as far as the current architecture permits,
-against a disposable PostgreSQL instance:
+The suite uses a disposable local PostgreSQL database and composes:
 
     Scheduler._check_scheduled_posts
-        -> scheduled_posts claim RPC (workspace/brand scoped)
-        -> durable Director inbox RPC (atomic source-row handoff)
+        -> scheduled_posts claim RPC
+        -> durable Director inbox RPC
         -> EventConsumer scheduled-post handler
-        -> Director publish-authorization decision (DecisionGate DIRECTOR_AUTO)
-        -> durable publish outbox (exact source binding)
-        -> PublishOutbox.process_item (handoff revalidation)
-        -> scheduled_posts finalizer transition
+        -> real ScheduledMissionProposalProcessor.process (blocked-policy path)
+        -> durable proposal persistence and replay acknowledgement
 
-External social-provider execution is intercepted one layer below the Action
-Kernel (`execute_governed_publish`) and an outbound-socket guard rejects any
-non-loopback connection, so no real publishing can occur.
+A separate HTTP test invokes the registered Director publish-handoff endpoint
+and proves that a non-finalized mission is rejected before plan lookup or any
+publish side effect. The outbox lifecycle test composes the real publish
+outbox and finalizer, but deliberately constructs the internal authorization
+receipt/handoff payload directly rather than claiming to test a successful
+HTTP handoff route. External social-provider execution is intercepted below
+the Action Kernel, and an outbound-socket guard rejects non-loopback traffic.
 
-The production feature flag ``KDO_DIRECTOR_SCHEDULED_POST_INTAKE_ENABLED`` is
-enabled only inside this test process; no environment or deployment config is
-changed.
-
-Deliberately NOT composed (documented seams, not shallow stand-ins):
-  * ``ScheduledMissionProposalProcessor.process`` requires an LLM planner and
-    the live Director swarm/mission tables. It is replaced by a recorder so the
-    test can prove the inbox receipt is what hands off to the Director.
-    Smallest testability refactor: accept the proposal processor as an
-    ``EventConsumer`` constructor dependency (default = current class) so a
-    composed test can pass the real processor with an injected planner port.
-  * The HTTP route ``POST /missions/{id}/orchestration/publish/handoff`` reads
-    the live MissionRuntimeStore. This test performs the exact same sequence of
-    real functions that route performs (decision issuance, canonical decision
-    parameters, outbox enqueue) instead of standing up that store.
-    Smallest testability refactor: extract that sequence into a
-    ``compose_scheduled_publish_handoff(...)`` domain function taking the mission
-    plan as plain data, leaving the route as a thin adapter.
+The production feature flag is enabled only inside the test process. No
+production environment, database, or social account is touched.
 """
 from __future__ import annotations
 
