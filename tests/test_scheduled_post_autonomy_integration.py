@@ -595,8 +595,11 @@ def _seed_due_post(conn, *, caption=CAPTION):
         "INSERT INTO public.brands(id, workspace_id, status) VALUES (%s, %s, 'active')",
         (BRAND, WORKSPACE),
     )
-    scheduled_for = (datetime.now(timezone.utc) - timedelta(minutes=2)).replace(
-        microsecond=0
+    # Anchor the due slot at the current hour boundary. It is always due,
+    # and the Director route's current-brand-window check sees the same slot
+    # even when CI happens to start immediately after an hour boundary.
+    scheduled_for = datetime.now(timezone.utc).replace(
+        minute=0, second=0, microsecond=0
     )
     post_id = f"scheduled-post-{uuid.uuid4().hex[:10]}"
     conn.execute(
