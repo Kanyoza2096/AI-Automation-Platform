@@ -4651,7 +4651,7 @@ def create_app(director: Director, *, redis_client=None):
                 "mission_version": snapshot.version,
                 "complexity_score": assessment.complexity_score,
                 "rationale": assessment.rationale,
-                "spawn_recommended": assessment.spawn_recommended,
+                "spawn_recommended": bool(plan and plan.selected),
                 "candidate_count": len(assessment.candidates),
                 "reserved_agent_ids": reserved_candidate_ids,
                 "target_agent_count": plan.target_agent_count if plan else 0,
