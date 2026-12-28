@@ -613,7 +613,7 @@ def _seed_due_post(conn, *, caption=CAPTION):
     return post_id, scheduled_for
 
 
-def _patch_real_director_processor(monkeypatch, shim, consumer):
+def _patch_real_director_processor(monkeypatch, shim):
     """Use the production proposal processor, with only brand policy made deterministic."""
     import services.director as director_package
     from services.director.scheduled_mission_processor import ScheduledMissionProposalProcessor
@@ -1243,7 +1243,7 @@ def test_real_proposal_processor_persists_blocked_result_and_acknowledges_replay
         post_id, _ = _seed_due_post(conn)
     ctx = _claim_and_emit(monkeypatch, shim)
     ctx["consumer"] = _patch_real_director_processor(
-        monkeypatch, shim, ctx["consumer"]
+        monkeypatch, shim
     )
 
     assert ctx["consumer"]._handle_scheduled_content_mission_request(
