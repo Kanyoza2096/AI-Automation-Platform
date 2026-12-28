@@ -492,11 +492,11 @@ async def _run_wave_locked(
     # path keeps the 120s cap. The gate must judge against the same ceiling the
     # wave was admitted under, or a valid long chain looks like a policy breach.
     max_run_seconds = MAX_SKILL_WAVE_SECONDS if skill_groups is not None else MAX_RUN_SECONDS
-    admission = evaluate(
+    admission_verdict = evaluate(
         AdmissionRequest(
             mission_id=mission_id,
             workspace_id=workspace_id,
-            brief=brief or f"Mission {mission_id}",
+            brief=" ".join(normalized_objectives.values())[:4000] or f"Mission {mission_id}",
             agents=tuple(
                 WaveAgent(
                     agent_id=reservation["agent_id"],
@@ -511,12 +511,12 @@ async def _run_wave_locked(
             wave_budget_seconds=timeout,
         )
     )
-    if existing_wave is None and not admission.dispatch_permitted:
+    if existing_wave is None and not admission_verdict.dispatch_permitted:
         # Enforced at the boundary, before any durable claim exists: a refused
         # wave leaves no partial state and no replayable receipt.
-        detail = ",".join(admission.dispatch_blockers)
-        if admission.route_limited_agent_ids:
-            detail += "|route_limited=" + ",".join(admission.route_limited_agent_ids)
+        detail = ",".join(admission_verdict.dispatch_blockers)
+        if admission_verdict.route_limited_agent_ids:
+            detail += "|route_limited=" + ",".join(admission_verdict.route_limited_agent_ids)
         raise MissionTransitionRejected("worker_wave_dispatch_blocked:" + detail)
     admission = await runtime.store.admit_worker_wave(
         workspace_id=workspace_id,
@@ -836,10 +836,10 @@ async def _run_wave_locked(
         "wave_budget_ceiling_seconds": max_run_seconds,
         "authority": "advisory_only",
         "external_actions_permitted": False,
-        "advisory_agent_ids": list(gate.advisory_agent_ids),
+        "advisory_agent_ids": list(admission_verdict.advisory_agent_ids),
         "capability_limitations": [
             {"agent_id": agent_id, "limitation": limitation}
-            for agent_id, limitation in gate.capability_limitations
+            for agent_id, limitation in admission_verdict.capability_limitations
         ],
         "route_budget": route_budget_view,
     }
@@ -862,10 +862,10 @@ async def _run_wave_locked(
         "authority": "advisory_only",
         "external_actions_permitted": False,
         "task_approval_or_verification_performed": False,
-        "advisory_agent_ids": list(gate.advisory_agent_ids),
+        "advisory_agent_ids": list(admission_verdict.advisory_agent_ids),
         "capability_limitations": [
             {"agent_id": agent_id, "limitation": limitation}
-            for agent_id, limitation in gate.capability_limitations
+            for agent_id, limitation in admission_verdict.capability_limitations
         ],
         "route_budget": route_budget_view,
         **(
