@@ -14,9 +14,10 @@ import os
 import time
 from typing import Any, Mapping, Sequence
 
+from .admission_gate import AdmissionRequest, evaluate
 from .contracts import contribution_outcome_code
+from .dispatch_gate import WaveAgent
 from .runtime import MissionOrchestrationRuntime, MissionTaskNotReady
-from .dispatch_gate import WaveAgent, evaluate_dispatch_gate
 from .state_machine import MissionTransitionRejected
 from .workspace_authorization import WorkspaceAuthorizationDenied
 from ..skills.contracts import MAX_SKILL_WAVE_SECONDS
@@ -491,25 +492,31 @@ async def _run_wave_locked(
     # path keeps the 120s cap. The gate must judge against the same ceiling the
     # wave was admitted under, or a valid long chain looks like a policy breach.
     max_run_seconds = MAX_SKILL_WAVE_SECONDS if skill_groups is not None else MAX_RUN_SECONDS
-    gate = evaluate_dispatch_gate(
-        agents=tuple(
-            WaveAgent(
-                agent_id=reservation["agent_id"],
-                capability=reservation.get("capability") or "",
-                required_seconds=(route_budgets.get(reservation["agent_id"]) or (None, None))[0],
-                budget_seconds=(route_budgets.get(reservation["agent_id"]) or (None, None))[1],
-            )
-            for reservation in reservations
-        ),
-        timeout_seconds=timeout,
-        max_run_seconds=max_run_seconds,
+    admission = evaluate(
+        AdmissionRequest(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            brief=brief or f"Mission {mission_id}",
+            agents=tuple(
+                WaveAgent(
+                    agent_id=reservation["agent_id"],
+                    capability=reservation.get("capability") or "",
+                    required_seconds=(route_budgets.get(reservation["agent_id"]) or (None, None))[0],
+                    budget_seconds=(route_budgets.get(reservation["agent_id"]) or (None, None))[1],
+                )
+                for reservation in reservations
+            ),
+            timeout_seconds=timeout,
+            max_run_seconds=max_run_seconds,
+            wave_budget_seconds=timeout,
+        )
     )
-    if existing_wave is None and not gate.permitted:
+    if existing_wave is None and not admission.dispatch_permitted:
         # Enforced at the boundary, before any durable claim exists: a refused
         # wave leaves no partial state and no replayable receipt.
-        detail = ",".join(gate.reason_codes)
-        if gate.route_limited_agent_ids:
-            detail += "|route_limited=" + ",".join(gate.route_limited_agent_ids)
+        detail = ",".join(admission.dispatch_blockers)
+        if admission.route_limited_agent_ids:
+            detail += "|route_limited=" + ",".join(admission.route_limited_agent_ids)
         raise MissionTransitionRejected("worker_wave_dispatch_blocked:" + detail)
     admission = await runtime.store.admit_worker_wave(
         workspace_id=workspace_id,
