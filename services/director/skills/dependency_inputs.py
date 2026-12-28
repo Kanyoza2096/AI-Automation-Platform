@@ -15,6 +15,17 @@ retrieval contribution had already selected that topic.
 evidence block to ``source_material`` *after* planning, so the planner never
 sees a topic.
 
+Ordering is not the whole story. The proposal path already maps the objective to
+a topic (``scheduled_mission_processor`` sets ``inputs_preview.topic =
+objective[:300]`` and ``scheduled_mission_admission`` normalises it), yet the
+canonical payload still had none, because the admission RPC
+(``migrations/246_director_admission_brand_editorial_context.sql``) rebuilds
+``inputs_preview`` from the tenant-scoped brand row and copies only
+``brand_id``/``brand_slug``/``brand_name``/``audience``/``voice``. The objective
+survives only as ``description`` free text. That is deliberate: an objective is
+an instruction, not a subject, so the canonical preview must not carry it as
+``topic``.
+
 This module derives only inputs that genuinely exist and carries the provenance
 of every value:
 
@@ -66,6 +77,7 @@ REASON_TOO_LONG = "topic_exceeds_skill_input_limit"
 REASON_UNSAFE = "topic_contains_control_characters"
 REASON_UPSTREAM_UNCERTAIN = "upstream_contribution_not_completed"
 REASON_NOT_ALLOWED_BY_TASK = "dependency_specialist_not_allowed_by_task"
+REASON_ADMITTED_TOPIC_DIVERGES = "admitted_topic_differs_from_knowledge_base_selection"
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -347,20 +359,12 @@ def bridge_downstream_task_inputs(
     by_agent: dict[str, BridgedTaskInputs] = {}
     for agent_id in sorted(inputs_by_agent or {}):
         inputs = dict(inputs_by_agent.get(agent_id) or {})
-        planning[agent_id] = inputs
-        if _text(inputs.get(TOPIC_FIELD)):
-            # An admitted topic is authoritative and is never overwritten.
-            by_agent[agent_id] = BridgedTaskInputs(
-                agent_id=agent_id,
-                task_id=_text(inputs.get("task_id")),
-            )
-            continue
-
         task_id = _text(inputs.get("task_id"))
-        candidates: list[TopicSource] = []
-        reasons: list[str] = []
         payload = (task_payloads_by_agent or {}).get(agent_id)
         allowed_pairs = _allowed_pairs(payload)
+
+        candidates: list[TopicSource] = []
+        reasons: list[str] = []
         for dependency_id in _depends_on(inputs):
             found, dependency_reasons = _knowledge_contribution_candidates(
                 state, dependency_id, allowed_pairs=allowed_pairs
@@ -368,8 +372,8 @@ def bridge_downstream_task_inputs(
             candidates.extend(found)
             reasons.extend(dependency_reasons)
 
-        admitted_topic = _admitted_task_topic(payload)
-        if admitted_topic:
+        payload_topic = _admitted_task_topic(payload)
+        if payload_topic:
             candidates.append(
                 TopicSource(
                     source=SOURCE_ADMITTED_TASK,
@@ -378,41 +382,50 @@ def bridge_downstream_task_inputs(
                     capability=_text(payload.get("capability"))
                     or _text(inputs.get("capability")),
                     contribution_status="admitted",
-                    value=admitted_topic,
+                    value=payload_topic,
                 )
             )
 
-        # A completed Knowledge Base step already selected the topic for this
-        # brief, and the runtime treats that selection as authoritative. Only
-        # two *different* Knowledge Base selections are an ambiguity.
         knowledge_topics = sorted(
             {candidate.value for candidate in candidates if candidate.source == SOURCE_UPSTREAM_KB}
         )
-        chosen: TopicSource | None = None
-        if len(knowledge_topics) > 1:
-            reasons.append(REASON_SOURCES_DISAGREE)
-        elif len(knowledge_topics) == 1:
-            chosen = next(
-                candidate
-                for candidate in candidates
-                if candidate.source == SOURCE_UPSTREAM_KB
-                and candidate.value == knowledge_topics[0]
-            )
-        elif admitted_topic:
-            chosen = next(
-                candidate
-                for candidate in candidates
-                if candidate.source == SOURCE_ADMITTED_TASK
-            )
-
         values: dict[str, str] = {}
-        if chosen is not None:
-            topic, refusal = _bounded_topic(chosen.value)
-            if topic:
-                values[TOPIC_FIELD] = topic
-                values[f"{TOPIC_FIELD}_source"] = chosen.source
-            elif refusal:
-                reasons.append(refusal)
+        admitted_topic = _text(inputs.get(TOPIC_FIELD))
+        if admitted_topic:
+            # Never rewrite a value the wave was admitted with. Report a genuine
+            # divergence instead: the drafting adapter is fed the Knowledge Base
+            # selection at execution time (``_merge_advisory_dependency_context``),
+            # so an operator must be able to see that the planner validated a
+            # different topic than the adapter will receive.
+            if len(knowledge_topics) > 1:
+                reasons.append(REASON_SOURCES_DISAGREE)
+            elif knowledge_topics and knowledge_topics[0] != admitted_topic:
+                reasons.append(REASON_ADMITTED_TOPIC_DIVERGES)
+        elif len(knowledge_topics) > 1:
+            # Two genuine Knowledge Base selections are an ambiguity, not a choice.
+            reasons.append(REASON_SOURCES_DISAGREE)
+        else:
+            chosen: TopicSource | None = None
+            if knowledge_topics:
+                chosen = next(
+                    candidate
+                    for candidate in candidates
+                    if candidate.source == SOURCE_UPSTREAM_KB
+                    and candidate.value == knowledge_topics[0]
+                )
+            elif payload_topic:
+                chosen = next(
+                    candidate
+                    for candidate in candidates
+                    if candidate.source == SOURCE_ADMITTED_TASK
+                )
+            if chosen is not None:
+                topic, refusal = _bounded_topic(chosen.value)
+                if topic:
+                    values[TOPIC_FIELD] = topic
+                    values[f"{TOPIC_FIELD}_source"] = chosen.source
+                elif refusal:
+                    reasons.append(refusal)
 
         merged = dict(inputs)
         merged.update(values)

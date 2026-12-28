@@ -12,6 +12,7 @@ carries the genuine topic, refuses to invent one, and stays workspace scoped.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,7 @@ import pytest
 from services.director.orchestration.colony import run_coordinated_wave
 from services.director.orchestration.contracts import MissionTaskContext
 from services.director.skills.dependency_inputs import (
+    REASON_ADMITTED_TOPIC_DIVERGES,
     REASON_NOT_ALLOWED_BY_TASK,
     REASON_SOURCES_DISAGREE,
     REASON_TOO_LONG,
@@ -188,6 +190,18 @@ def test_bridge_never_overwrites_an_admitted_topic():
     assert bridge.planning_inputs["agent-draft"]["topic"] == "admitted subject"
 
 
+def test_bridge_reports_an_admitted_topic_that_differs_from_the_kb_selection():
+    """Never rewrite the admitted value, but never hide the divergence either."""
+    inputs = _draft_inputs()
+    inputs["agent-draft"]["topic"] = "admitted subject"
+    bridge = bridge_downstream_task_inputs(inputs_by_agent=inputs, snapshot=_snapshot())
+    bridged = bridge.by_agent["agent-draft"]
+    assert bridged.values == {}
+    assert REASON_ADMITTED_TOPIC_DIVERGES in bridged.reason_codes
+    # Provenance still shows the Knowledge Base selection that was considered.
+    assert [source.source for source in bridged.sources] == [SOURCE_UPSTREAM_KB]
+
+
 def test_bridge_uses_an_explicit_admitted_task_topic_when_inputs_lost_it():
     bridge = bridge_downstream_task_inputs(
         inputs_by_agent=_draft_inputs(depends_on=()),
@@ -216,6 +230,8 @@ def test_bridge_never_promotes_free_text_description_to_a_topic():
                 "capability": "content.draft_text",
                 "title": "Draft a post about grace",
                 "description": "Write a devotional post about the prodigal son.",
+                "objective": "Write a devotional post about the prodigal son.",
+                "source": "scheduled_post:grace-and-mercy",
                 "inputs_preview": {"brand_id": "brand-a"},
             }
         },
@@ -315,6 +331,55 @@ def test_bridge_honours_the_downstream_task_specialist_grant():
     bridged = bridge.by_agent["agent-draft"]
     assert bridged.values == {}
     assert REASON_NOT_ALLOWED_BY_TASK in bridged.reason_codes
+
+
+# ---------------------------------------------------------------------------
+# Reconciliation: why the topic is genuinely absent from the admitted task
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ADMISSION_RPC = REPO_ROOT / "migrations/246_director_admission_brand_editorial_context.sql"
+
+
+def _admission_preview_block() -> str:
+    sql = ADMISSION_RPC.read_text(encoding="utf-8")
+    start = sql.index("v_preview := jsonb_build_object('brand_id', v_brand_id);")
+    end = sql.index("v_payload := jsonb_build_object(", start)
+    return sql[start:end]
+
+
+def test_admission_rpc_persists_brand_identity_only_in_inputs_preview():
+    """The canonical preview is rebuilt from the brand row, so ``topic`` is lost.
+
+    ``scheduled_mission_processor`` sets ``inputs_preview.topic = objective[:300]``
+    and ``scheduled_mission_admission`` normalises it, but the admission RPC
+    constructs ``v_preview`` from scratch. That is why the production
+    ``inputs_preview`` carried brand_name/audience/voice/brand_id and no topic,
+    and why a planning-time bridge is required rather than a reordering alone.
+    """
+    block = _admission_preview_block()
+    for key in ("brand_id", "brand_slug", "brand_name", "audience", "voice"):
+        assert f"'{key}'" in block
+    for key in ("topic", "brief", "platform", "source_material"):
+        assert f"'{key}'" not in block
+
+
+def test_admission_rpc_keeps_the_objective_only_as_free_text():
+    """``description`` survives; it is an instruction, not a subject."""
+    sql = ADMISSION_RPC.read_text(encoding="utf-8")
+    assert "'description', left(COALESCE(v_task->>'description', ''), 1200)" in sql
+
+
+def test_proposal_path_maps_the_objective_to_a_proposal_only_topic():
+    """Pinned so nobody mistakes the proposal value for an admitted topic."""
+    processor = (REPO_ROOT / "services/director/scheduled_mission_processor.py").read_text(
+        encoding="utf-8"
+    )
+    assert '"topic": objective[:300]' in processor
+    admission = (REPO_ROOT / "services/director/scheduled_mission_admission.py").read_text(
+        encoding="utf-8"
+    )
+    assert '"topic": 300,' in admission
 
 
 # ---------------------------------------------------------------------------

@@ -268,6 +268,29 @@ and both `director_skill_plans` rows were BLOCKED with
 `required_input_unavailable:topic` under `max_steps=1`,
 `knowledge_base_only=true`, `allow_external_research=false`.
 
+Ordering alone does not explain the missing input, and reordering alone would not
+fix it:
+
+| Stage | Carries `topic`? |
+| --- | --- |
+| `scheduled_mission_processor` proposal | yes - `inputs_preview.topic = objective[:300]`, `brief = objective[:3000]` |
+| `scheduled_mission_admission` normalisation | yes - validated and forwarded |
+| admission RPC `persist_director_workspace_mission_admission` (migration 246) | **no** - `v_preview` is rebuilt from the tenant-scoped brand row and copies only `brand_id`/`brand_slug`/`brand_name`/`audience`/`voice` |
+| `_get_workspace_mission_task` hydration | faithful - returns the stored payload unchanged |
+| worker-wave route `safe_preview` | copies `topic` only if the payload has one |
+
+So the canonical payload never contains a `topic` for a scheduled mission, and
+the objective survives only as `description` free text. That is correct: an
+objective is an instruction, not a subject. Promoting it to `topic` at admission
+or in this bridge would fabricate the value the planner is supposed to withhold -
+and it would let a model-authored objective displace the Knowledge Base selection
+the drafting adapter is actually fed at execution time
+(`_merge_advisory_dependency_context`). The bridge therefore reads the genuine
+completed contribution instead. These contracts are pinned by
+`test_admission_rpc_persists_brand_identity_only_in_inputs_preview`,
+`test_admission_rpc_keeps_the_objective_only_as_free_text` and
+`test_proposal_path_maps_the_objective_to_a_proposal_only_topic`.
+
 The bridge runs inside `run_coordinated_wave`, before `build_wave_skill_plan`, and
 derives only inputs that genuinely exist:
 
@@ -291,12 +314,12 @@ and on a `skill_gap_hold` response (including refusal reason codes). No new
 authority: `publish_permitted=false`, `execution_authority_granted=false`,
 `authority=advisory_only`.
 
-Tests: `tests/test_director_skill_dependency_inputs.py` (16) - provenance,
-admitted-topic precedence, no free-text promotion, refusal of an uncertain
-upstream, disagreement, over-limit refusal, specialist-grant enforcement, plus
-live `run_coordinated_wave` cases for completed retrieval → drafting plan,
-missing topic → fail-closed hold, uncertain retrieval → hold, and workspace
-isolation.
+Tests: `tests/test_director_skill_dependency_inputs.py` (20) - provenance,
+admitted-topic precedence and divergence reporting, no free-text promotion,
+refusal of an uncertain upstream, disagreement, over-limit refusal,
+specialist-grant enforcement, admission-RPC reconciliation contracts, plus live
+`run_coordinated_wave` cases for completed retrieval → drafting plan, missing
+topic → fail-closed hold, uncertain retrieval → hold, and workspace isolation.
 
 ## 4.3 Exact activation conditions
 
