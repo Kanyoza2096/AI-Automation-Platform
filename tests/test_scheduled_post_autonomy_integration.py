@@ -732,6 +732,289 @@ def test_real_publish_handoff_http_route_rejects_non_review_mission(
     )
 
 
+def test_real_publish_handoff_http_route_queues_exact_scheduled_post_outbox(
+    wired, monkeypatch
+):
+    """Run the successful HTTP handoff route through the real durable outbox."""
+    from services.director import Director, create_app
+    from services.director.scheduled_mission_admission import (
+        workspace_mission_plan_fingerprint,
+    )
+    from core.publish_outbox import publish_outbox
+
+    shim = wired
+    with psycopg.connect(DSN) as conn:
+        post_id, scheduled_for = _seed_due_post(conn)
+    ctx = _claim_and_emit(monkeypatch, shim)
+    _patch_director_seams(monkeypatch, shim)
+    assert ctx["consumer"]._handle_scheduled_content_mission_request(
+        dict(ctx["payload"])
+    ) is True
+    request = dict(ctx["payload"])
+    request.pop("_source_claim", None)
+
+    mission_id = f"mission-{uuid.uuid4().hex[:12]}"
+    plan_id = f"plan-{uuid.uuid4().hex[:12]}"
+    kb_task_id = f"kb-{uuid.uuid4().hex[:10]}"
+    draft_task_id = f"draft-{uuid.uuid4().hex[:10]}"
+    topic = f"Scheduled KB topic {uuid.uuid4().hex[:8]}"
+    caption = "A grounded scheduled post from the brand Knowledge Base."
+    source_job = {
+        "source_type": "scheduled_automation_job",
+        "workspace_id": WORKSPACE,
+        "brand_id": BRAND,
+        "automation_job_id": request["automation_job_id"],
+        "scheduler_job_id": request["job_id"],
+        "automation_job_idempotency_key": request["automation_job_idempotency_key"],
+        "idempotency_key": request["idempotency_key"],
+        "request_id": request["request_id"],
+        "correlation_id": request["correlation_id"],
+        "request_fingerprint": request["request_fingerprint"],
+    }
+    plan = {
+        "workspace_id": WORKSPACE,
+        "mission_id": mission_id,
+        "brand_id": BRAND,
+        "platform": request["platform"],
+        "trigger_source": "scheduled",
+        "request_id": request["request_id"],
+        "correlation_id": request["correlation_id"],
+        "request_fingerprint": request["request_fingerprint"],
+        "source_job": source_job,
+        "source_record": dict(request["source_record"]),
+        "scheduled_slot": dict(request["scheduled_slot"]),
+        "canonical_task_ids": [kb_task_id, draft_task_id],
+    }
+    plan["plan_fingerprint"] = workspace_mission_plan_fingerprint(plan)
+
+    kb_payload = {
+        "workspace_id": WORKSPACE,
+        "mission_id": mission_id,
+        "brand_id": BRAND,
+        "scope_type": "workspace",
+        "authority": "none",
+        "advisory_only": True,
+        "engine_id": "knowledge_base",
+        "capability": "knowledge.retrieve_brand_material",
+    }
+    draft_payload = {
+        "workspace_id": WORKSPACE,
+        "mission_id": mission_id,
+        "brand_id": BRAND,
+        "scope_type": "workspace",
+        "authority": "none",
+        "advisory_only": True,
+        "execution_authority_granted": False,
+        "external_actions_authorized": False,
+        "engine_id": "content_drafting",
+        "capability": "content.draft_text",
+        "depends_on": [kb_task_id],
+    }
+    agents = {
+        "kb-agent": {
+            "task_id": kb_task_id,
+            "engine_id": "knowledge_base",
+            "capability": "knowledge.retrieve_brand_material",
+            "status": "completed",
+            "contribution": {
+                "status": "completed",
+                "authority": "none",
+                "side_effect_class": "advisory_only",
+                "summary": f"KB_TOPIC: {topic}\\nKB_SOURCE_MATERIAL: verified brand note",
+                "evidence": [{"ref": f"kdo-kb:{BRAND}:note-1", "title": "Brand note"}],
+            },
+        },
+        "draft-agent": {
+            "task_id": draft_task_id,
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+            "status": "completed",
+            "contribution": {
+                "status": "completed",
+                "authority": "none",
+                "side_effect_class": "advisory_only",
+                "summary": caption,
+            },
+        },
+    }
+    snapshot = SimpleNamespace(
+        status="partial",
+        phase="review",
+        task_ids=[kb_task_id, draft_task_id],
+        state_snapshot={
+            "authority": "none",
+            "advisory_only": True,
+            "execution_authority_granted": False,
+            "external_actions_authorized": False,
+            "agents": agents,
+        },
+    )
+    source_job_record = {
+        "id": request["automation_job_id"],
+        "job_id": request["job_id"],
+        "status": "DELEGATED",
+        "result": {"director_delegation": {"request_id": request["request_id"]}},
+    }
+
+    class RuntimeStore:
+        _store = SimpleNamespace(supabase=shim)
+
+        async def get_mission(self, **_kwargs):
+            return {
+                "mission_id": mission_id,
+                "workspace_id": WORKSPACE,
+                "workspace_plan_id": plan_id,
+                "task_ids": [kb_task_id, draft_task_id],
+            }
+
+        async def get_workspace_mission_plan(self, **_kwargs):
+            return {
+                "plan_id": plan_id,
+                "schema_version": "kdo.director.workspace-mission-plan.v1",
+                "plan_fingerprint": plan["plan_fingerprint"],
+                "plan_payload": plan,
+            }
+
+        async def get_source_automation_job(self, **_kwargs):
+            return source_job_record
+
+        async def get_workspace_task(self, *, task_id, **_kwargs):
+            payload = kb_payload if task_id == kb_task_id else draft_payload
+            return {"task_id": task_id, "status": "planned", "payload": payload}
+
+    class Runtime:
+        store = RuntimeStore()
+
+        async def load_snapshot(self, **_kwargs):
+            return snapshot
+
+        async def record_publication_receipt(self, **_kwargs):
+            return True
+
+    class Redis:
+        def set(self, *_args, **_kwargs):
+            return True
+
+    brand = SimpleNamespace(
+        id=BRAND,
+        workspace_id=WORKSPACE,
+        status="active",
+        metadata={"publication_enabled": True},
+        timezone=TIMEZONE,
+        content_hours=list(range(24)),
+        max_posts_per_day=10,
+        post_interval_hours=0,
+        posting_schedule={
+            "timezone": TIMEZONE,
+            "enabled": True,
+            "content_hours": list(range(24)),
+            "max_posts_per_day": 10,
+            "min_interval_minutes": 0,
+        },
+    )
+    import repositories.brand_repository as brand_repository_module
+
+    class BrandRepository:
+        def __init__(self, _supabase):
+            pass
+
+        def find_by_id(self, _brand_id):
+            return brand
+
+    monkeypatch.setattr(brand_repository_module, "BrandRepository", BrandRepository)
+
+    async def enqueue_canonical_publish(**kwargs):
+        item = publish_outbox.enqueue(
+            workspace_id=kwargs["workspace_id"],
+            decision_id=kwargs["decision_id"],
+            correlation_id=kwargs["correlation_id"],
+            brand_id=kwargs["brand_id"],
+            platform=kwargs["platform"],
+            caption=kwargs["caption"],
+            topic=kwargs["topic"],
+            risk_level=kwargs["risk_level"],
+            payload={
+                "topic": kwargs["topic"],
+                "caption": kwargs["caption"],
+                "brand_id": kwargs["brand_id"],
+                "platform": kwargs["platform"],
+                "source": kwargs["source"],
+                "idempotency_key": kwargs["idempotency_key"],
+                "dry_run": False,
+                "director_handoff": kwargs["director_handoff"],
+                "scheduled_post_id": kwargs["scheduled_post_id"],
+            },
+            automation_job_id=kwargs["automation_job_id"],
+            idempotency_key=kwargs["idempotency_key"],
+        )
+        return {
+            "ok": True,
+            "queued": True,
+            "outbox_id": item.id,
+            "decision_id": item.decision_id,
+        }
+
+    import domain.publishing.canonical_pipeline as canonical_pipeline_module
+    monkeypatch.setattr(
+        canonical_pipeline_module, "run_canonical_publish", enqueue_canonical_publish
+    )
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "1")
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_ISSUER", raising=False)
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_AUDIENCE", raising=False)
+    app = create_app(Director(supabase_client=None), redis_client=Redis())
+    app.state.director_mission_runtime = Runtime()
+
+    @app.middleware("http")
+    async def trusted_workload_context(request, call_next):
+        principal_id = "director-integration-test-agent"
+        request.state.request_context = SimpleNamespace(
+            workspace_id=WORKSPACE,
+            principal_id=principal_id,
+            role="operator",
+            species_privileges=False,
+            principal_type="agent",
+            auth_method="workload_token",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        request.state.workload_principal = SimpleNamespace(
+            agent_id=principal_id,
+            workspace_id=WORKSPACE,
+            actor_type="agent",
+            scopes={"director:publish_handoff"},
+        )
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        f"/missions/{mission_id}/orchestration/publish/handoff",
+        headers={"Authorization": "Bearer integration-test-workload"},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "queued_for_publication"
+    assert result["human_approval_required"] is False
+    assert result["provider_publication_confirmed"] is False
+    assert result["canonical_task_state_changed"] is False
+    expected_outbox_id = "obx_" + hashlib.sha256(
+        f"{WORKSPACE}|director-mission-publish:{mission_id}".encode("utf-8")
+    ).hexdigest()[:24]
+    assert result["outbox_id"] == expected_outbox_id
+
+    with psycopg.connect(DSN) as conn:
+        source = _row(
+            conn, "SELECT * FROM public.scheduled_posts WHERE id = %s", (post_id,)
+        )
+        outbox = _row(
+            conn, "SELECT * FROM public.publish_outbox WHERE id = %s",
+            (expected_outbox_id,),
+        )
+    assert source["status"] == "director_pending"
+    assert source["outbox_id"] == expected_outbox_id
+    assert outbox is not None
+    assert outbox["automation_job_id"] == request["automation_job_id"]
+    assert outbox["payload"]["director_handoff"]["mission_id"] == mission_id
+
+
 def _row(conn, sql, params=()):
     cur = conn.execute(sql, params)
     names = [d.name for d in cur.description]
