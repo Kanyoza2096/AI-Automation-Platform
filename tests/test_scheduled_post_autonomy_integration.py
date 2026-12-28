@@ -637,7 +637,14 @@ def _patch_real_director_processor(monkeypatch, shim, consumer):
         )
 
     monkeypatch.setattr(director_package, "get_director", fake_get_director)
-    consumer._scheduled_mission_processor_factory = processor_factory
+    from core.event_consumer import EventConsumer
+    consumer = EventConsumer(
+        supabase_client=shim,
+        scheduled_mission_processor_factory=processor_factory,
+    )
+    # Replace the initially-created consumer so this test exercises the
+    # public constructor seam rather than mutating a private attribute.
+    return consumer
 
 
 def _patch_director_seams(monkeypatch, shim):
@@ -1235,7 +1242,9 @@ def test_real_proposal_processor_persists_blocked_result_and_acknowledges_replay
     with psycopg.connect(DSN) as conn:
         post_id, _ = _seed_due_post(conn)
     ctx = _claim_and_emit(monkeypatch, shim)
-    _patch_real_director_processor(monkeypatch, shim, ctx["consumer"])
+    ctx["consumer"] = _patch_real_director_processor(
+        monkeypatch, shim, ctx["consumer"]
+    )
 
     assert ctx["consumer"]._handle_scheduled_content_mission_request(
         dict(ctx["payload"])
