@@ -237,7 +237,10 @@ def test_bridge_never_overwrites_an_admitted_topic():
         dependency_tasks=_dependency_tasks(),
     )
     assert bridge.by_agent["agent-draft"].values == {}
-    assert bridge.planning_inputs["agent-draft"]["topic"] == "admitted subject"
+    # The durable admitted input remains untouched, but the conflicting topic
+    # is withheld from the derived planner/adapter context.
+    assert inputs["agent-draft"]["topic"] == "admitted subject"
+    assert "topic" not in bridge.planning_inputs["agent-draft"]
 
 
 def test_bridge_reports_an_admitted_topic_that_differs_from_the_kb_selection():
