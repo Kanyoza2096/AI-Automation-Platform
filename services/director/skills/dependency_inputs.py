@@ -470,19 +470,23 @@ def bridge_downstream_task_inputs(
         )
         values: dict[str, str] = {}
         admitted_topic = _text(inputs.get(TOPIC_FIELD))
+        topic_conflict = False
         if admitted_topic:
-            # Never rewrite a value the wave was admitted with. Report a genuine
-            # divergence instead: the drafting adapter is fed the Knowledge Base
-            # selection at execution time (``_merge_advisory_dependency_context``),
-            # so an operator must be able to see that the planner validated a
-            # different topic than the adapter will receive.
+            # Never mutate the durable admitted request. But a conflict must
+            # remove the topic from this derived planning view: otherwise the
+            # planner can approve the admitted topic while the adapter later
+            # receives the different KB topic through advisory dependency
+            # context. Missing required input makes the planner hold safely.
             if len(knowledge_topics) > 1:
                 reasons.append(REASON_SOURCES_DISAGREE)
+                topic_conflict = True
             elif knowledge_topics and knowledge_topics[0] != admitted_topic:
                 reasons.append(REASON_ADMITTED_TOPIC_DIVERGES)
+                topic_conflict = True
         elif len(knowledge_topics) > 1:
             # Two genuine Knowledge Base selections are an ambiguity, not a choice.
             reasons.append(REASON_SOURCES_DISAGREE)
+            topic_conflict = True
         else:
             chosen: TopicSource | None = None
             if knowledge_topics:
@@ -506,7 +510,13 @@ def bridge_downstream_task_inputs(
                 elif refusal:
                     reasons.append(refusal)
 
+        # This is a derived planner/adapter context, not the durable admitted
+        # payload or fingerprint. Fail closed on conflicting subjects by
+        # withholding the required topic so SkillComposer emits a skill gap hold.
         merged = dict(inputs)
+        if topic_conflict:
+            merged.pop(TOPIC_FIELD, None)
+            merged.pop(f"{TOPIC_FIELD}_source", None)
         merged.update(values)
         planning[agent_id] = merged
         by_agent[agent_id] = BridgedTaskInputs(
