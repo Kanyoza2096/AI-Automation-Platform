@@ -11,6 +11,8 @@ on:
       - "routes/owner_commands.py"
       - "tests/test_scheduler_manual_publishing_fence.py"
       - "tests/test_universal_brand_content_routing.py"
+      - "tests/test_c73_scheduled_reconciliation.py"
+      - "tests/test_scheduled_post_scheduler_director_route.py"
       - "tests/test_post_scheduler_director_only.py"
       - "tests/test_legacy_owner_news_safe_hold.py"
       - ".github/workflows/post-scheduler-director-hold-tests.yml"
@@ -44,6 +46,8 @@ jobs:
           test_files=(
             tests/test_scheduler_manual_publishing_fence.py
             tests/test_universal_brand_content_routing.py
+            tests/test_c73_scheduled_reconciliation.py
+            tests/test_scheduled_post_scheduler_director_route.py
           )
           if [ -f tests/test_post_scheduler_director_only.py ]; then
             test_files+=(tests/test_post_scheduler_director_only.py)

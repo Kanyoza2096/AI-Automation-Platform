@@ -145,6 +145,67 @@ def test_plan_conversion_requires_auto_admission_and_is_deterministic():
     assert first["external_actions_authorized"] is False
 
 
+def _scheduled_post_proposal():
+    proposal = _proposal()
+    proposal.update({
+        "trigger_source": "scheduled",
+        "correlation_id": "corr-abc",
+        "request_fingerprint": "a" * 64,
+        "platform": "facebook",
+        "scheduled_slot": {
+            "date": "2026-12-27",
+            "hour": 18,
+            "timezone": "Africa/Blantyre",
+        },
+        "source_job": {
+            "source_type": "scheduled_automation_job",
+            "workspace_id": "workspace-a",
+            "brand_id": "brand-a",
+            "automation_job_id": "job-scheduled-post-42",
+            "scheduler_job_id": "pub-scheduled-post-42",
+            "automation_job_idempotency_key": "scheduled-post-abc",
+            "idempotency_key": "scheduled-content:scheduled-post-abc",
+            "request_id": "request_abc",
+            "correlation_id": "corr-abc",
+            "request_fingerprint": "a" * 64,
+        },
+        "source_record": {
+            "type": "scheduled_post",
+            "id": "scheduled-row-42",
+            "caption": "  Exact original caption  ",
+            "scheduled_for": "2026-12-27T16:30:00+00:00",
+        },
+    })
+    return proposal
+
+
+def test_plan_conversion_preserves_and_fingerprints_scheduled_post_source_identity():
+    proposal = _scheduled_post_proposal()
+    decision = evaluate_scheduled_mission_admission(
+        workspace_id="workspace-a", proposal=proposal, policy=_policy()
+    )
+    plan = build_workspace_mission_plan(
+        workspace_id="workspace-a", proposal=proposal, admission_decision=decision
+    )
+    assert plan["source_record"] == proposal["source_record"]
+    fingerprint = plan["plan_fingerprint"]
+    tampered = deepcopy(plan)
+    tampered["source_record"]["id"] = "another-row"
+    assert workspace_mission_plan_fingerprint(tampered) != fingerprint
+
+
+def test_plan_conversion_rejects_noncanonical_scheduled_post_timestamp():
+    proposal = _scheduled_post_proposal()
+    proposal["source_record"]["scheduled_for"] = "2026-12-27T18:30:00+02:00"
+    decision = evaluate_scheduled_mission_admission(
+        workspace_id="workspace-a", proposal=proposal, policy=_policy()
+    )
+    with pytest.raises(MissionAdmissionPolicyError, match="timestamp_not_canonical"):
+        build_workspace_mission_plan(
+            workspace_id="workspace-a", proposal=proposal, admission_decision=decision
+        )
+
+
 def test_manual_publication_requires_explicit_durable_intent():
     proposal_only = {
         "expected_outcome": "A reviewable content proposal with supporting evidence. "

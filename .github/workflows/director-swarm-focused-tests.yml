@@ -26,6 +26,15 @@ on:
       - "core/event_consumer.py"
       - "migrations/212_director_scheduled_mission_request_inbox.sql"
       - "migrations/213_director_scheduled_mission_proposals.sql"
+      - "migrations/20261227170000_scheduled_post_director_atomic_intake.sql"
+      - "tests/test_director_scheduled_mission_proposals_postgres.py"
+      - "tests/test_scheduled_post_director_atomic_intake_migration.py"
+      - "tests/test_scheduled_post_event_consumer_handoff.py"
+      - "tests/test_scheduled_post_outbox_finalizer.py"
+      - "tests/test_scheduled_post_publish_source_binding.py"
+      - "tests/test_scheduled_post_scheduler_director_route.py"
+      - "tests/test_scheduled_post_automation_job.py"
+      - "tests/test_director_publish_handoff_binding.py"
       - "tests/test_scheduled_mission_processor.py"
       - "tests/test_scheduled_mission_proposal_api.py"
       - "tests/test_director_scheduled_mission_proposals_postgres.py"
@@ -158,6 +167,14 @@ on:
       - "core/event_consumer.py"
       - "migrations/212_director_scheduled_mission_request_inbox.sql"
       - "migrations/213_director_scheduled_mission_proposals.sql"
+      - "migrations/20261227170000_scheduled_post_director_atomic_intake.sql"
+      - "tests/test_director_scheduled_mission_proposals_postgres.py"
+      - "tests/test_scheduled_post_director_atomic_intake_migration.py"
+      - "tests/test_scheduled_post_event_consumer_handoff.py"
+      - "tests/test_scheduled_post_outbox_finalizer.py"
+      - "tests/test_scheduled_post_publish_source_binding.py"
+      - "tests/test_scheduled_post_scheduler_director_route.py"
+      - "tests/test_scheduled_post_automation_job.py"
       - "tests/test_scheduled_mission_processor.py"
       - "tests/test_scheduled_mission_proposal_api.py"
       - "tests/test_director_scheduled_mission_proposals_postgres.py"
@@ -287,6 +304,16 @@ jobs:
           python -m pytest -q tests/test_director_plan_revision_contract.py
           python -m pytest -q tests/test_director_cognition_control_plane.py -k "pending_outcome_and_preserves_origin_trace"
           python -m pytest -q tests/test_director_authority_api.py -k "cognition_assessment"
+      - name: Run scheduled-post Director source identity contracts
+        run: |
+          python -m pytest -q tests/test_scheduled_post_director_atomic_intake_migration.py
+          python -m pytest -q tests/test_scheduled_post_event_consumer_handoff.py
+          python -m pytest -q tests/test_scheduled_post_automation_job.py
+          python -m pytest -q tests/test_scheduled_post_scheduler_director_route.py
+          python -m pytest -q tests/test_scheduled_post_publish_source_binding.py
+          python -m pytest -q tests/test_scheduled_post_outbox_finalizer.py
+          python -m pytest -q tests/test_director_publish_handoff_binding.py
+          python -m pytest -q tests/test_scheduled_mission_admission_policy.py -k "scheduled_post"
 
   production-db-readonly-contract:
     runs-on: ubuntu-22.04

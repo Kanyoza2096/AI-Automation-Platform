@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Mapping
 
 SCHEMA_VERSION = "kdo.director.workspace-mission-plan.v1"
@@ -269,6 +269,41 @@ def build_workspace_mission_plan(
             raise MissionAdmissionPolicyError("scheduled_source_job_correlation_mismatch")
     elif source_job is not None:
         raise MissionAdmissionPolicyError("manual_proposal_cannot_bind_scheduled_job")
+
+    scheduled_post_source = proposal.get("source_record")
+    if scheduled_post_source is not None:
+        raw_trigger_source = str(proposal.get("trigger_source") or "").strip().lower()
+        if raw_trigger_source != "scheduled" or not isinstance(source_job, Mapping):
+            raise MissionAdmissionPolicyError("scheduled_post_source_requires_scheduled_job")
+        if (
+            not isinstance(scheduled_post_source, Mapping)
+            or set(scheduled_post_source) != {"type", "id", "caption", "scheduled_for"}
+            or scheduled_post_source.get("type") != "scheduled_post"
+        ):
+            raise MissionAdmissionPolicyError("scheduled_post_source_record_invalid")
+        source_id = _text(scheduled_post_source.get("id"), "scheduled_post_source_id")
+        caption = scheduled_post_source.get("caption")
+        timestamp = scheduled_post_source.get("scheduled_for")
+        if not isinstance(caption, str) or not caption.strip() or len(caption) > 5000:
+            raise MissionAdmissionPolicyError("scheduled_post_source_caption_invalid")
+        if not isinstance(timestamp, str) or not timestamp or len(timestamp) > 64:
+            raise MissionAdmissionPolicyError("scheduled_post_source_timestamp_invalid")
+        try:
+            parsed_timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        except (TypeError, ValueError) as exc:
+            raise MissionAdmissionPolicyError("scheduled_post_source_timestamp_invalid") from exc
+        if (
+            parsed_timestamp.tzinfo is None
+            or parsed_timestamp.astimezone(timezone.utc).isoformat() != timestamp
+        ):
+            raise MissionAdmissionPolicyError("scheduled_post_source_timestamp_not_canonical")
+        scheduled_post_source = {
+            "type": "scheduled_post",
+            "id": source_id,
+            "caption": caption,
+            "scheduled_for": timestamp,
+        }
+
     trigger_source = str(proposal.get("trigger_source") or ("scheduled" if isinstance(source_job, Mapping) else "legacy")).strip().lower()
     manual_trigger_receipt = None
     scheduled_slot = None
@@ -394,6 +429,7 @@ def build_workspace_mission_plan(
         **({"manual_trigger_receipt": manual_trigger_receipt} if manual_trigger_receipt else {}),
         **({"scheduled_slot": scheduled_slot} if scheduled_slot else {}),
         **({"source_job": dict(source_job)} if isinstance(source_job, Mapping) else {}),
+        **({"source_record": scheduled_post_source} if isinstance(scheduled_post_source, Mapping) else {}),
         "objective": _text((proposal.get("plan_summary") or {}).get("summary") or proposal.get("summary"), "plan_summary", 2000),
         "tasks": normalized_tasks,
         "admission_decision": dict(admission_decision),

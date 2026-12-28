@@ -427,6 +427,54 @@ class AutomationJob(BaseModel):
         )
 
     @classmethod
+    def for_scheduled_post(
+        cls,
+        *,
+        brand_id: str,
+        workspace_id: str,
+        source_record_id: str,
+        slot_date: str,
+        slot_hour: int,
+        timezone_name: str,
+        job_id: str,
+        platform: str = "facebook",
+    ) -> "AutomationJob":
+        """Build a stable job for one scheduled_posts row and its local slot."""
+        import hashlib
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        brand = str(brand_id or "").strip()
+        workspace = str(workspace_id or "").strip()
+        source_id = str(source_record_id or "").strip()
+        public_job_id = str(job_id or "").strip()
+        if not brand or not workspace or not source_id or not public_job_id:
+            raise ValueError("scheduled_post_job_identity_required")
+        if len(source_id) > 128 or len(public_job_id) > 128:
+            raise ValueError("scheduled_post_job_identity_too_long")
+        if isinstance(slot_hour, bool) or not isinstance(slot_hour, int) or not 0 <= slot_hour <= 23:
+            raise ValueError("scheduled_post_job_slot_hour_invalid")
+        try:
+            zone = ZoneInfo(str(timezone_name or "UTC"))
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("scheduled_post_job_timezone_invalid") from exc
+        local_slot = datetime.fromisoformat(
+            f"{slot_date}T{slot_hour:02d}:00:00"
+        ).replace(tzinfo=zone)
+        stable_identity = f"{workspace}|{brand}|{source_id}"
+        key_digest = hashlib.sha256(stable_identity.encode("utf-8")).hexdigest()
+        return cls(
+            job_id=public_job_id,
+            idempotency_key=f"scheduled-post-{key_digest}",
+            brand_id=brand,
+            workspace_id=workspace,
+            platform=str(platform or "facebook").strip().lower(),
+            workflow_type=WorkflowType.CONTENT_PUBLISH,
+            source="scheduled",
+            scheduled_for=local_slot.astimezone(timezone.utc),
+            status=JobStatus.CREATED,
+        )
+
+    @classmethod
     def for_manual_trigger(
         cls,
         brand_id: str,

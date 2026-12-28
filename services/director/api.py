@@ -616,6 +616,7 @@ def _director_handoff_authorization_parameters(
     caption: str,
     decision_id: str | None = None,
     automation_job_id: str | None = None,
+    scheduled_post_id: str | None = None,
 ) -> Dict[str, Any]:
     """Build the exact publish payload the Action Kernel will re-authorize.
 
@@ -631,7 +632,7 @@ def _director_handoff_authorization_parameters(
         topic=topic,
         caption=caption,
         decision_id=decision_id,
-        scheduled_post_id=None,
+        scheduled_post_id=scheduled_post_id,
         automation_job_id=automation_job_id,
         image_url=None,
         image_bytes=None,
@@ -1952,6 +1953,11 @@ def create_app(director: Director, *, redis_client=None):
             or recorded_fingerprint != computed_fingerprint
             or plan.get("brand_id") != str(plan.get("brand_id") or "").strip()):
             raise HTTPException(409, "Persisted mission plan fingerprint or identity is invalid")
+        idempotency_key = "director-mission-publish:" + mission_id
+        expected_outbox_id = "obx_" + hashlib.sha256(
+            f"{workspace_id}|{idempotency_key}".encode("utf-8")
+        ).hexdigest()[:24]
+
         task_ids = plan.get("canonical_task_ids")
         snapshot_task_ids = getattr(snapshot, "task_ids", None)
         if (not isinstance(task_ids, list) or not task_ids or len(task_ids) > 50
@@ -2058,6 +2064,156 @@ def create_app(director: Director, *, redis_client=None):
                 )
         else:
             raise HTTPException(409, "Only authenticated manual or due scheduled missions can publish")
+
+        # A scheduled_posts queue mission carries a second, independent source
+        # identity. Re-read that exact row at handoff time: the plan fingerprint
+        # proves what was admitted, while this lookup proves the source row is
+        # still the same tenant-bound, acknowledged queue item.
+        scheduled_post_id = None
+        scheduled_post_source = plan.get("source_record")
+        source_row = None
+        source_db = None
+        if scheduled_post_source is not None:
+            required_post_source_fields = {"type", "id", "caption", "scheduled_for"}
+            if (
+                trigger_source != "scheduled"
+                or not isinstance(scheduled_post_source, Mapping)
+                or set(scheduled_post_source) != required_post_source_fields
+                or scheduled_post_source.get("type") != "scheduled_post"
+                or not str(scheduled_post_source.get("id") or "").strip()
+                or not isinstance(scheduled_post_source.get("caption"), str)
+                or not scheduled_post_source.get("caption").strip()
+                or not isinstance(scheduled_post_source.get("scheduled_for"), str)
+            ):
+                raise HTTPException(409, "Scheduled-post source identity is malformed")
+            source_db = getattr(getattr(runtime.store, "_store", None), "supabase", None)
+            if source_db is None:
+                raise HTTPException(503, "Scheduled-post source storage is unavailable")
+            try:
+                source_response = await asyncio.to_thread(
+                    lambda: source_db.table("scheduled_posts")
+                    .select(
+                        "id,workspace_id,brand_id,caption,scheduled_for,status,outbox_id,"
+                        "director_request_id,director_automation_job_id"
+                    )
+                    .eq("id", str(scheduled_post_source["id"]))
+                    .eq("workspace_id", workspace_id)
+                    .eq("brand_id", str(plan.get("brand_id") or ""))
+                    .eq("director_request_id", str(plan.get("request_id") or ""))
+                    .eq("director_automation_job_id", str(automation_job_id or ""))
+                    .limit(2)
+                    .execute()
+                )
+            except Exception as exc:
+                raise HTTPException(503, "Scheduled-post source identity lookup failed") from exc
+            source_rows = getattr(source_response, "data", None) or []
+            if isinstance(source_rows, Mapping):
+                source_rows = [source_rows]
+            if len(source_rows) != 1:
+                raise HTTPException(409, "Scheduled-post source row is not durably bound to this Director mission")
+            source_row = source_rows[0]
+            try:
+                source_time = datetime.fromisoformat(
+                    str(scheduled_post_source["scheduled_for"]).replace("Z", "+00:00")
+                )
+                stored_time = datetime.fromisoformat(
+                    str(source_row.get("scheduled_for") or "").replace("Z", "+00:00")
+                )
+                if source_time.tzinfo is None or stored_time.tzinfo is None:
+                    raise ValueError("timezone_required")
+                source_time_utc = source_time.astimezone(timezone.utc)
+                stored_time_utc = stored_time.astimezone(timezone.utc)
+            except Exception as exc:
+                raise HTTPException(409, "Scheduled-post source timestamp is invalid") from exc
+            source_status = str(source_row.get("status") or "")
+            source_outbox_id = source_row.get("outbox_id")
+            if (
+                source_row.get("id") != scheduled_post_source.get("id")
+                or source_row.get("workspace_id") != workspace_id
+                or str(source_row.get("brand_id")) != str(plan.get("brand_id"))
+                or source_row.get("caption") != scheduled_post_source.get("caption")
+                or stored_time_utc != source_time_utc
+                or source_row.get("director_request_id") != plan.get("request_id")
+                or source_row.get("director_automation_job_id") != automation_job_id
+                or source_status not in {"director_pending", "outbox_pending", "published", "uncertain", "failed"}
+                or source_outbox_id not in (None, "", expected_outbox_id)
+            ):
+                raise HTTPException(409, "Scheduled-post source row no longer matches its admitted identity")
+            scheduled_post_id = str(source_row["id"])
+
+        async def ensure_scheduled_post_outbox_link(outbox_id_value: str) -> bool:
+            if scheduled_post_id is None:
+                return True
+            if source_row is None or source_db is None:
+                raise HTTPException(503, "Scheduled-post source identity is unavailable for outbox linkage")
+            if source_row.get("outbox_id") == outbox_id_value:
+                return True
+            if str(source_row.get("status") or "") != "director_pending":
+                # A terminal row is acceptable only when the finalizer already
+                # wrote the exact deterministic outbox ID.
+                raise HTTPException(409, "Scheduled-post source row has no matching durable outbox link")
+            try:
+                def _update_source_outbox_link():
+                    query = source_db.table("scheduled_posts").update(
+                        {"outbox_id": outbox_id_value}
+                    ).eq("id", scheduled_post_id).eq(
+                        "workspace_id", workspace_id
+                    ).eq("brand_id", str(plan.get("brand_id") or "")).eq(
+                        "status", "director_pending"
+                    ).eq("director_request_id", str(plan.get("request_id") or "")).eq(
+                        "director_automation_job_id", str(automation_job_id or "")
+                    )
+                    if source_row.get("outbox_id") is None:
+                        query = query.is_("outbox_id", "null")
+                    else:
+                        query = query.eq("outbox_id", source_row.get("outbox_id"))
+                    return query.select("id,outbox_id,status").execute()
+
+                link_response = await asyncio.to_thread(_update_source_outbox_link)
+            except Exception as exc:
+                raise HTTPException(503, "Scheduled-post outbox linkage could not be persisted") from exc
+            linked_rows = getattr(link_response, "data", None) or []
+            if isinstance(linked_rows, Mapping):
+                linked_rows = [linked_rows]
+            if len(linked_rows) == 1 and linked_rows[0].get("outbox_id") == outbox_id_value:
+                source_row["outbox_id"] = outbox_id_value
+                return True
+            # The worker may have finalized the source row while this request
+            # was linking it. Accept only an exact re-read showing that same link.
+            try:
+                verify_response = await asyncio.to_thread(
+                    lambda: source_db.table("scheduled_posts").select(
+                        "id,outbox_id,status"
+                    ).eq("id", scheduled_post_id).eq(
+                        "workspace_id", workspace_id
+                    ).eq("brand_id", str(plan.get("brand_id") or "")).eq(
+                        "director_request_id", str(plan.get("request_id") or "")
+                    ).eq("director_automation_job_id", str(automation_job_id or "")).limit(2).execute()
+                )
+            except Exception as exc:
+                raise HTTPException(503, "Scheduled-post outbox linkage could not be verified") from exc
+            verify_rows = getattr(verify_response, "data", None) or []
+            if isinstance(verify_rows, Mapping):
+                verify_rows = [verify_rows]
+            if (
+                len(verify_rows) == 1
+                and verify_rows[0].get("outbox_id") == outbox_id_value
+                and verify_rows[0].get("status") in {"director_pending", "outbox_pending", "published", "uncertain", "failed"}
+            ):
+                source_row["outbox_id"] = outbox_id_value
+                source_row["status"] = verify_rows[0].get("status")
+                return True
+            raise HTTPException(503, "Scheduled-post outbox linkage was not confirmed")
+
+        outbox_id = expected_outbox_id
+        from core.publish_outbox import publish_outbox
+        existing_outbox = await asyncio.to_thread(publish_outbox.get, outbox_id, workspace_id)
+        if existing_outbox is not None:
+            await ensure_scheduled_post_outbox_link(str(existing_outbox.id))
+            return {"status": existing_outbox.status, "outbox_id": existing_outbox.id,
+                "decision_id": existing_outbox.decision_id, "workspace_id": workspace_id,
+                "mission_id": mission_id, "idempotent_replay": True,
+                "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
 
         task_rows = {}
         draft_tasks = []
@@ -2178,17 +2334,6 @@ def create_app(director: Director, *, redis_client=None):
             if (slot_day != now_local.date() or slot_at > now_local or slot_hour not in content_hours):
                 raise HTTPException(409, "Scheduled mission is not due in the brand posting window")
 
-        idempotency_key = "director-mission-publish:" + mission_id
-        outbox_id = "obx_" + hashlib.sha256(f"{workspace_id}|{idempotency_key}".encode("utf-8")).hexdigest()[:24]
-        from core.publish_outbox import publish_outbox
-        existing_outbox = await asyncio.to_thread(publish_outbox.get, outbox_id, workspace_id)
-        if existing_outbox is not None:
-            return {"status": existing_outbox.status, "outbox_id": existing_outbox.id,
-                "decision_id": existing_outbox.decision_id, "workspace_id": workspace_id,
-                "mission_id": mission_id, "idempotent_replay": True,
-                "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
-
-
         max_posts = schedule.get("max_posts_per_day") or getattr(brand, "max_posts_per_day", None)
         min_interval = schedule.get("min_interval_minutes")
         if min_interval is None:
@@ -2245,6 +2390,7 @@ def create_app(director: Director, *, redis_client=None):
             "mission_id": mission_id, "workspace_plan_id": workspace_plan_id,
             "trigger_source": trigger_source, "director_agent_id": director_agent_id,
             "draft_task_id": canonical_task_id, "knowledge_task_id": knowledge_sources[0]["task_id"],
+            **({"source_request_id": str(plan.get("request_id") or "")} if scheduled_post_source is not None else {}),
             "knowledge_evidence": knowledge_sources[0]["evidence"],
             "plan_fingerprint": recorded_fingerprint,
         }
@@ -2255,8 +2401,17 @@ def create_app(director: Director, *, redis_client=None):
             "knowledge_refs": [item["ref"] for item in knowledge_sources[0]["evidence"]],
             "trigger_source": trigger_source, "idempotency_key": idempotency_key,
             "correlation_id": str(plan.get("correlation_id") or mission_id),
+            "scheduled_post_id": scheduled_post_id,
         }
         handoff_evidence["caption_sha256"] = action_parameters["caption_sha256"]
+        if scheduled_post_source is not None:
+            handoff_evidence["source_record"] = dict(scheduled_post_source)
+            action_parameters["scheduled_post_source_sha256"] = hashlib.sha256(
+                json.dumps(
+                    dict(scheduled_post_source), sort_keys=True,
+                    separators=(",", ":"), ensure_ascii=False,
+                ).encode("utf-8")
+            ).hexdigest()
         handoff_evidence["action_parameters"] = action_parameters
         # The outbox worker re-authorizes through the Action Kernel, which
         # recomputes the digest from its own canonical publish payload. Bind the
@@ -2265,6 +2420,7 @@ def create_app(director: Director, *, redis_client=None):
         decision_parameters = _director_handoff_authorization_parameters(
             brand_id=brand_id, platform=platform, topic=topic, caption=caption.strip(),
             automation_job_id=automation_job_id,
+            scheduled_post_id=scheduled_post_id,
         )
         handoff_evidence["decision_parameters"] = decision_parameters
         try:
@@ -2280,7 +2436,8 @@ def create_app(director: Director, *, redis_client=None):
                 topic=topic, caption=caption.strip(), source=trigger_source, risk_level="low",
                 decision_id=str(getattr(decision, "decision_id", "")), durable=True,
                 idempotency_key=idempotency_key, correlation_id=str(plan.get("correlation_id") or mission_id),
-                automation_job_id=automation_job_id, brand=brand, director_handoff=handoff_evidence,
+                automation_job_id=automation_job_id, scheduled_post_id=scheduled_post_id,
+                brand=brand, director_handoff=handoff_evidence,
                 defer_image_generation=True,
             )
         except Exception as exc:
@@ -2288,6 +2445,10 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(503, "Canonical publish handoff could not be queued") from exc
         if not isinstance(result, Mapping) or result.get("ok") is not True or result.get("queued") is not True:
             raise HTTPException(503, "Canonical publish outbox did not confirm a durable queue receipt")
+        confirmed_outbox_id = str(result.get("outbox_id") or "")
+        if confirmed_outbox_id != expected_outbox_id:
+            raise HTTPException(409, "Canonical publish outbox ID does not match the mission idempotency identity")
+        await ensure_scheduled_post_outbox_link(confirmed_outbox_id)
         # Link the durable outbox admission to the mission journal so a later
         # publication is attributable. The outbox is still the authority; this
         # record grants nothing and never marks a task executed or verified.

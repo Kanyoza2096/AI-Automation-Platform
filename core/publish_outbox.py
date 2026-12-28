@@ -22,6 +22,7 @@ import threading
 import uuid
 import base64
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, timedelta
@@ -556,32 +557,138 @@ class PublishOutbox:
         self._save(item)
         return item
 
-    def _finalize_scheduled_post(self, item: OutboxItem, status: str, error: Optional[str] = None) -> None:
-        """Reconcile the durable scheduled_posts intent with the outbox outcome."""
+    def _finalize_scheduled_post(self, item: OutboxItem, status: str, error: Optional[str] = None) -> bool:
+        """Reconcile the exact tenant-bound scheduled_posts row with the outbox outcome."""
         scheduled_post_id = (item.payload or {}).get("scheduled_post_id")
-        if not scheduled_post_id or not self._db:
-            return
-        try:
-            update = {"status": status}
-            if status == "published":
-                update["completed_at"] = datetime.now(timezone.utc).isoformat()
-            elif error:
-                update["error"] = str(error)[:500]
-            self._db.table("scheduled_posts").update(update).eq("id", scheduled_post_id).in_("status", ["processing", "outbox_pending"]).execute()
-        except Exception as exc:
-            logger.error("Scheduled post finalization failed id=%s status=%s: %s", scheduled_post_id, status, exc)
+        if not scheduled_post_id:
+            return True
+        if not self._db:
+            confirmed = False
+        else:
+            try:
+                update = {"status": status, "outbox_id": item.id}
+                if status == "published":
+                    update["completed_at"] = datetime.now(timezone.utc).isoformat()
+                elif error:
+                    update["error"] = str(error)[:500]
+                response = self._db.table("scheduled_posts").update(update).eq(
+                    "id", scheduled_post_id
+                ).eq(
+                    "workspace_id", item.workspace_id
+                ).eq(
+                    "brand_id", item.brand_id
+                ).or_(
+                    f"outbox_id.is.null,outbox_id.eq.{item.id}"
+                ).in_(
+                    "status", ["processing", "outbox_pending", "director_pending", status]
+                ).select("id,status,outbox_id").execute()
+                rows = getattr(response, "data", None) or []
+                confirmed = any(
+                    isinstance(row, Mapping)
+                    and str(row.get("id")) == str(scheduled_post_id)
+                    and str(row.get("status")) == str(status)
+                    and str(row.get("outbox_id")) == str(item.id)
+                    for row in rows
+                )
+            except Exception as exc:
+                logger.error(
+                    "Scheduled post finalization failed id=%s status=%s: %s",
+                    scheduled_post_id, status, exc,
+                )
+                confirmed = False
+        item.payload = {
+            **(item.payload or {}),
+            "scheduled_post_finalization": {
+                "status": "confirmed" if confirmed else "reconciliation_required",
+                "source_row_status": status,
+                **({} if confirmed else {"reason": "source_row_update_not_confirmed"}),
+            },
+        }
+        if not confirmed:
+            logger.error(
+                "Scheduled post source-row finalization requires reconciliation id=%s workspace=%s brand=%s target=%s",
+                scheduled_post_id, item.workspace_id, item.brand_id, status,
+            )
+        return confirmed
 
     # ── Item processing ──────────────────────────────────────────────
 
     def _validate_director_handoff(self, item: OutboxItem) -> None:
         """Revalidate Director mission evidence and the exact DecisionGate digest before provider execution."""
         handoff = (item.payload or {}).get("director_handoff")
+        scheduled_post_id = (item.payload or {}).get("scheduled_post_id")
         if handoff is None:
+            if scheduled_post_id is not None:
+                raise RuntimeError("Director scheduled-post outbox is missing its handoff evidence")
             return
         if not isinstance(handoff, Mapping):
             raise RuntimeError("Director outbox handoff evidence is malformed")
         action_parameters = handoff.get("action_parameters")
         evidence = handoff.get("knowledge_evidence")
+        source_record = handoff.get("source_record")
+        if scheduled_post_id is not None:
+            if (
+                not isinstance(source_record, Mapping)
+                or set(source_record) != {"type", "id", "caption", "scheduled_for"}
+                or source_record.get("type") != "scheduled_post"
+                or str(source_record.get("id") or "") != str(scheduled_post_id)
+                or not isinstance(source_record.get("caption"), str)
+                or not source_record.get("caption").strip()
+                or not isinstance(source_record.get("scheduled_for"), str)
+                or not str(handoff.get("source_request_id") or "").strip()
+                or not isinstance(action_parameters, Mapping)
+                or action_parameters.get("scheduled_post_id") != scheduled_post_id
+            ):
+                raise RuntimeError("Director outbox scheduled-post source identity is incomplete")
+            source_record_digest = hashlib.sha256(json.dumps(
+                dict(source_record), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")).hexdigest()
+            if action_parameters.get("scheduled_post_source_sha256") != source_record_digest:
+                raise RuntimeError("Director outbox scheduled-post source fingerprint mismatch")
+            if self._db is None:
+                raise RuntimeError("Director outbox scheduled-post source storage is unavailable")
+            try:
+                source_response = self._db.table("scheduled_posts").select(
+                    "id,workspace_id,brand_id,caption,scheduled_for,status,outbox_id,"
+                    "director_request_id,director_automation_job_id"
+                ).eq("id", str(scheduled_post_id)).eq(
+                    "workspace_id", item.workspace_id
+                ).eq("brand_id", item.brand_id).eq(
+                    "status", "director_pending"
+                ).eq("director_request_id", str(handoff.get("source_request_id"))).eq(
+                    "director_automation_job_id", str(item.automation_job_id or "")
+                ).limit(2).execute()
+                source_rows = getattr(source_response, "data", None) or []
+                if isinstance(source_rows, Mapping):
+                    source_rows = [source_rows]
+                if len(source_rows) != 1:
+                    raise RuntimeError("Director outbox scheduled-post source row is not pending for this mission")
+                source_row = source_rows[0]
+                source_time = datetime.fromisoformat(
+                    str(source_record["scheduled_for"]).replace("Z", "+00:00")
+                )
+                stored_time = datetime.fromisoformat(
+                    str(source_row.get("scheduled_for") or "").replace("Z", "+00:00")
+                )
+                if source_time.tzinfo is None or stored_time.tzinfo is None:
+                    raise ValueError("timezone_required")
+                if (
+                    source_row.get("id") != scheduled_post_id
+                    or source_row.get("workspace_id") != item.workspace_id
+                    or str(source_row.get("brand_id")) != str(item.brand_id)
+                    or source_row.get("caption") != source_record.get("caption")
+                    or stored_time.astimezone(timezone.utc) != source_time.astimezone(timezone.utc)
+                    or source_row.get("director_request_id") != handoff.get("source_request_id")
+                    or source_row.get("director_automation_job_id") != item.automation_job_id
+                    or source_row.get("outbox_id") not in (None, "", item.id)
+                ):
+                    raise RuntimeError("Director outbox scheduled-post source identity changed")
+            except Exception as exc:
+                if isinstance(exc, RuntimeError):
+                    raise
+                raise RuntimeError("Director outbox scheduled-post source verification failed") from exc
+        elif source_record is not None:
+            raise RuntimeError("Director outbox source record has no scheduled_post_id")
         if (not isinstance(action_parameters, Mapping) or not isinstance(evidence, list) or not evidence
             or handoff.get("trigger_source") not in {"manual", "scheduled"}
             or not re.fullmatch(r"[0-9a-f]{64}", str(handoff.get("plan_fingerprint") or ""))
