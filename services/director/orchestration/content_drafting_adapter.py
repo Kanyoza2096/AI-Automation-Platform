@@ -129,29 +129,63 @@ class TextOnlyContentDraftingMissionAdapter:
             str(context.inputs.get("brand_id") or "").strip()
         )
         has_completed_brand_knowledge = False
+        dependency_items: list[Any] = []
         dependency_marker = "KDO_ADVISORY_DEPENDENCY_CONTEXT_JSON:"
         marker_index = source_material.rfind(dependency_marker)
         if marker_index >= 0:
             try:
-                dependency_items = json.loads(
+                parsed_dependencies = json.loads(
                     source_material[marker_index + len(dependency_marker):]
+                )
+                dependency_items = (
+                    parsed_dependencies if isinstance(parsed_dependencies, list) else []
                 )
             except (TypeError, ValueError):
                 dependency_items = []
-            if isinstance(dependency_items, list):
-                has_completed_brand_knowledge = any(
-                    isinstance(item, Mapping)
-                    and item.get("status") == "advisory_completed"
-                    and item.get("engine_id") == "knowledge_base"
-                    and str(item.get("summary") or "").startswith("KB_TOPIC: ")
-                    and "KB_SOURCE_MATERIAL:" in str(item.get("summary") or "")
-                    and any(
-                        isinstance(evidence, Mapping)
-                        and str(evidence.get("ref") or "").startswith("kdo-kb:")
-                        for evidence in (item.get("evidence") or [])
-                    )
-                    for item in dependency_items
+            has_completed_brand_knowledge = any(
+                isinstance(item, Mapping)
+                and item.get("status") == "advisory_completed"
+                and item.get("engine_id") == "knowledge_base"
+                and str(item.get("summary") or "").startswith("KB_TOPIC: ")
+                and "KB_SOURCE_MATERIAL:" in str(item.get("summary") or "")
+                and any(
+                    isinstance(evidence, Mapping)
+                    and str(evidence.get("ref") or "").startswith("kdo-kb:")
+                    for evidence in (item.get("evidence") or [])
                 )
+                for item in dependency_items
+            )
+
+        # Preserve source lineage from the completed KB dependency on the
+        # resulting draft. These references describe what the drafter used;
+        # they are not independent verification and do not grant authority.
+        source_evidence: list[dict[str, str]] = []
+        seen_evidence_refs: set[str] = set()
+        for item in dependency_items:
+            if not (
+                isinstance(item, Mapping)
+                and item.get("status") == "advisory_completed"
+                and item.get("engine_id") == "knowledge_base"
+                and str(item.get("summary") or "").startswith("KB_TOPIC: ")
+                and "KB_SOURCE_MATERIAL:" in str(item.get("summary") or "")
+            ):
+                continue
+            for evidence_item in item.get("evidence") or []:
+                if not isinstance(evidence_item, Mapping):
+                    continue
+                ref = str(evidence_item.get("ref") or "").strip()
+                if not ref.startswith("kdo-kb:") or ref in seen_evidence_refs:
+                    continue
+                seen_evidence_refs.add(ref)
+                source_evidence.append({
+                    "ref": ref[:500],
+                    "title": str(evidence_item.get("title") or "")[:200],
+                    "url": str(evidence_item.get("url") or "")[:1000],
+                })
+                if len(source_evidence) >= 8:
+                    break
+            if len(source_evidence) >= 8:
+                break
         if brand_scoped_mission and not has_completed_brand_knowledge:
             return EngineContribution(
                 engine_id=self.engine_id,
@@ -302,6 +336,7 @@ class TextOnlyContentDraftingMissionAdapter:
             status="completed" if mode == "full" else "partial",
             summary=caption,
             findings=[rationale],
+            evidence=source_evidence,
             limitations=[
                 "Advisory draft only; downstream editorial and governed publishing checks remain required."
             ],
@@ -314,6 +349,10 @@ class TextOnlyContentDraftingMissionAdapter:
                 "rationale_truncated": rationale_truncated,
                 "rationale_original_length": rationale_original_length,
                 "draft_only": True,
+                "source_evidence_refs": [item["ref"] for item in source_evidence],
+                "evidence_lineage": (
+                    "inherited_from_completed_kb_dependency" if source_evidence else "none"
+                ),
                 "media_rendered": False,
                 "content_history_mutated": False,
                 "publish_invoked": False,
