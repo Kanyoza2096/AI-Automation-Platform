@@ -1,0 +1,49 @@
+name: Scheduled Post Autonomy Integration
+
+on:
+  pull_request:
+    paths:
+      - "tests/test_scheduled_post_autonomy_integration.py"
+      - ".github/workflows/scheduled-post-autonomy-integration.yml"
+  push:
+    branches:
+      - staging
+    paths:
+      - "tests/test_scheduled_post_autonomy_integration.py"
+      - ".github/workflows/scheduled-post-autonomy-integration.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  scheduled-post-runtime-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: scheduled-post-test-password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: scheduled-post-runtime-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d scheduled-post-runtime-tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install application and PostgreSQL test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pytest-asyncio "psycopg[binary]"
+      - name: Run scheduled-post autonomy integration against disposable PostgreSQL
+        env:
+          KDO_SCHEDULED_POST_RUNTIME_TEST_DSN: postgresql://postgres:scheduled-post-test-password@localhost:5432/scheduled-post-runtime-tests
+          ENVIRONMENT: development
+        run: python -m pytest -q tests/test_scheduled_post_autonomy_integration.py
