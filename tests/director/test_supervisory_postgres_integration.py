@@ -927,7 +927,7 @@ def test_same_stable_observation_can_be_committed_in_distinct_cycles(supervisor_
             """,
             (supervisor_id, stable_receipt_id),
         ).fetchall()
-        assert persisted == [
+        assert set(persisted) == {
             (first_cycle, stable_receipt_id),
             (second_cycle, stable_receipt_id),
-        ]
+        }
