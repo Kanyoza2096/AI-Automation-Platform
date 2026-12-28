@@ -21,6 +21,10 @@ from services.director.orchestration.colony import run_coordinated_wave
 from services.director.orchestration.contracts import MissionTaskContext
 from services.director.skills.dependency_inputs import (
     REASON_ADMITTED_TOPIC_DIVERGES,
+    REASON_DEPENDENCY_RESULT_MISSING,
+    REASON_DEPENDENCY_STATUS,
+    REASON_DEPENDENCY_UNAVAILABLE,
+    REASON_DOWNSTREAM_NOT_ALLOWED,
     REASON_NOT_ALLOWED_BY_TASK,
     REASON_SOURCES_DISAGREE,
     REASON_TOO_LONG,
@@ -114,11 +118,47 @@ def _snapshot(
     )
 
 
-def _draft_payload(*, allowed: tuple[tuple[str, str], ...] | None = None) -> dict:
-    allowed = allowed if allowed is not None else (
-        (KB_ENGINE, KB_CAPABILITY),
-        (DRAFT_ENGINE, DRAFT_CAPABILITY),
-    )
+def _dependency_row(
+    *,
+    status: str = "planned",
+    allowed: tuple[tuple[str, str], ...] | None = None,
+    workspace_id: str = "workspace-a",
+    mission_id: str = "mission-a",
+) -> dict:
+    """A canonical ``director_tasks`` row as the scoped store returns it."""
+    allowed = allowed if allowed is not None else ((KB_ENGINE, KB_CAPABILITY),)
+    return {
+        "status": status,
+        "workspace_id": workspace_id,
+        "mission_id": mission_id,
+        "payload": {
+            "workspace_id": workspace_id,
+            "mission_id": mission_id,
+            "status": status,
+            "engine_id": KB_ENGINE,
+            "capability": KB_CAPABILITY,
+            "allowed_specialists": [
+                {"engine_id": engine_id, "capability": capability}
+                for engine_id, capability in allowed
+            ],
+        },
+    }
+
+
+def _dependency_tasks(**kwargs) -> dict:
+    return {"task-kb": _dependency_row(**kwargs)}
+
+
+def _draft_payload(
+    *,
+    allowed: tuple[tuple[str, str], ...] | None = None,
+    topic: str | None = None,
+) -> dict:
+    # Production shape: the admission RPC persists only the task's own pair.
+    allowed = allowed if allowed is not None else ((DRAFT_ENGINE, DRAFT_CAPABILITY),)
+    preview: dict[str, object] = {"brand_id": "brand-a", "brand_name": "GrowthBridge"}
+    if topic is not None:
+        preview["topic"] = topic
     return {
         "engine_id": DRAFT_ENGINE,
         "capability": DRAFT_CAPABILITY,
@@ -126,7 +166,7 @@ def _draft_payload(*, allowed: tuple[tuple[str, str], ...] | None = None) -> dic
             {"engine_id": engine_id, "capability": capability}
             for engine_id, capability in allowed
         ],
-        "inputs_preview": {"brand_id": "brand-a", "brand_name": "GrowthBridge"},
+        "inputs_preview": preview,
     }
 
 
@@ -150,7 +190,10 @@ def _draft_inputs(*, depends_on: tuple[str, ...] = ("task-kb",)) -> dict:
 
 def test_bridge_carries_topic_from_completed_kb_contribution_with_provenance():
     bridge = bridge_downstream_task_inputs(
-        inputs_by_agent=_draft_inputs(), snapshot=_snapshot()
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(),
+        task_payloads_by_agent={"agent-draft": _draft_payload()},
+        dependency_tasks=_dependency_tasks(),
     )
     bridged = bridge.by_agent["agent-draft"]
     assert bridged.values["topic"] == KB_TOPIC
@@ -158,8 +201,8 @@ def test_bridge_carries_topic_from_completed_kb_contribution_with_provenance():
     assert bridge.planning_inputs["agent-draft"]["topic"] == KB_TOPIC
     source = bridged.sources[0]
     assert source.task_id == "task-kb"
-    assert source.engine_id == "knowledge_base"
-    assert source.capability == "knowledge.retrieve_brand_material"
+    assert source.engine_id == KB_ENGINE
+    assert source.capability == KB_CAPABILITY
     assert source.contribution_status == "completed"
     view = bridge.to_operator_view()
     assert view["bridged_agents"] == ["agent-draft"]
@@ -167,17 +210,20 @@ def test_bridge_carries_topic_from_completed_kb_contribution_with_provenance():
     assert view["execution_authority_granted"] is False
 
 
-def test_bridge_reads_the_canonical_completed_task_result_surface():
+def test_bridge_reads_a_completed_canonical_task_result():
+    """A completed/verified task uses the canonical task_results surface."""
     task_results = {
         "task-kb": {
-            "engine_id": "knowledge_base",
-            "capability": "knowledge.retrieve_brand_material",
+            "engine_id": KB_ENGINE,
+            "capability": KB_CAPABILITY,
             "summary": KB_SUMMARY,
         }
     }
     bridge = bridge_downstream_task_inputs(
         inputs_by_agent=_draft_inputs(),
         snapshot=_snapshot(agents={}, task_results=task_results),
+        task_payloads_by_agent={"agent-draft": _draft_payload()},
+        dependency_tasks=_dependency_tasks(status="completed"),
     )
     assert bridge.by_agent["agent-draft"].values["topic"] == KB_TOPIC
 
@@ -185,7 +231,11 @@ def test_bridge_reads_the_canonical_completed_task_result_surface():
 def test_bridge_never_overwrites_an_admitted_topic():
     inputs = _draft_inputs()
     inputs["agent-draft"]["topic"] = "admitted subject"
-    bridge = bridge_downstream_task_inputs(inputs_by_agent=inputs, snapshot=_snapshot())
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=inputs,
+        snapshot=_snapshot(),
+        dependency_tasks=_dependency_tasks(),
+    )
     assert bridge.by_agent["agent-draft"].values == {}
     assert bridge.planning_inputs["agent-draft"]["topic"] == "admitted subject"
 
@@ -194,11 +244,14 @@ def test_bridge_reports_an_admitted_topic_that_differs_from_the_kb_selection():
     """Never rewrite the admitted value, but never hide the divergence either."""
     inputs = _draft_inputs()
     inputs["agent-draft"]["topic"] = "admitted subject"
-    bridge = bridge_downstream_task_inputs(inputs_by_agent=inputs, snapshot=_snapshot())
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=inputs,
+        snapshot=_snapshot(),
+        dependency_tasks=_dependency_tasks(),
+    )
     bridged = bridge.by_agent["agent-draft"]
     assert bridged.values == {}
     assert REASON_ADMITTED_TOPIC_DIVERGES in bridged.reason_codes
-    # Provenance still shows the Knowledge Base selection that was considered.
     assert [source.source for source in bridged.sources] == [SOURCE_UPSTREAM_KB]
 
 
@@ -207,11 +260,7 @@ def test_bridge_uses_an_explicit_admitted_task_topic_when_inputs_lost_it():
         inputs_by_agent=_draft_inputs(depends_on=()),
         snapshot=_snapshot(agents={}),
         task_payloads_by_agent={
-            "agent-draft": {
-                "engine_id": "content_drafting",
-                "capability": "content.draft_text",
-                "inputs_preview": {"brand_id": "brand-a", "topic": "stewardship"},
-            }
+            "agent-draft": _draft_payload(topic="stewardship"),
         },
     )
     bridged = bridge.by_agent["agent-draft"]
@@ -219,15 +268,18 @@ def test_bridge_uses_an_explicit_admitted_task_topic_when_inputs_lost_it():
     assert bridged.values["topic_source"] == SOURCE_ADMITTED_TASK
 
 
-def test_bridge_never_promotes_free_text_description_to_a_topic():
-    """A task description is an instruction, not a subject. Do not fabricate."""
+def test_bridge_never_promotes_free_text_to_a_topic():
+    """A task description/objective is an instruction, not a subject."""
     bridge = bridge_downstream_task_inputs(
         inputs_by_agent=_draft_inputs(depends_on=()),
         snapshot=_snapshot(agents={}),
         task_payloads_by_agent={
             "agent-draft": {
-                "engine_id": "content_drafting",
-                "capability": "content.draft_text",
+                "engine_id": DRAFT_ENGINE,
+                "capability": DRAFT_CAPABILITY,
+                "allowed_specialists": [
+                    {"engine_id": DRAFT_ENGINE, "capability": DRAFT_CAPABILITY}
+                ],
                 "title": "Draft a post about grace",
                 "description": "Write a devotional post about the prodigal son.",
                 "objective": "Write a devotional post about the prodigal son.",
@@ -240,18 +292,34 @@ def test_bridge_never_promotes_free_text_description_to_a_topic():
     assert bridge.planning_inputs["agent-draft"].get("topic") is None
 
 
+# --- runtime authorization contract ----------------------------------------
+
+
 def test_bridge_refuses_an_uncertain_upstream_contribution():
     snapshot = _snapshot(
-        agents={
-            "agent-kb": _kb_agent(
-                status="outcome_unknown", contribution_status="failed"
-            )
-        },
+        agents={"agent-kb": _kb_agent(status="outcome_unknown", contribution_status="failed")},
         task_results={"task-kb": _kb_task_result(contribution_status="failed")},
-        task_status={"task-kb": "outcome_unknown"},
     )
     bridge = bridge_downstream_task_inputs(
-        inputs_by_agent=_draft_inputs(), snapshot=snapshot
+        inputs_by_agent=_draft_inputs(),
+        snapshot=snapshot,
+        dependency_tasks=_dependency_tasks(),
+    )
+    bridged = bridge.by_agent["agent-draft"]
+    assert bridged.values == {}
+    assert REASON_UPSTREAM_UNCERTAIN in bridged.reason_codes
+
+
+def test_bridge_refuses_a_partial_upstream_contribution():
+    """The runtime accepts only ``completed``; ``partial`` is never a source."""
+    snapshot = _snapshot(
+        agents={"agent-kb": _kb_agent(contribution_status="partial")},
+        task_results={"task-kb": _kb_task_result(contribution_status="partial")},
+    )
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=_draft_inputs(),
+        snapshot=snapshot,
+        dependency_tasks=_dependency_tasks(),
     )
     bridged = bridge.by_agent["agent-draft"]
     assert bridged.values == {}
@@ -262,15 +330,118 @@ def test_bridge_refuses_a_non_advisory_contribution():
     agent = _kb_agent()
     agent["contribution"]["side_effect_class"] = "external_write"
     bridge = bridge_downstream_task_inputs(
-        inputs_by_agent=_draft_inputs(), snapshot=_snapshot(agents={"agent-kb": agent})
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(agents={"agent-kb": agent}),
+        dependency_tasks=_dependency_tasks(),
     )
     assert bridge.by_agent["agent-draft"].values == {}
+
+
+def test_bridge_requires_the_agent_contribution_grant():
+    """A contribution entry alone is not enough; the agent row must grant it."""
+    agent = _kb_agent()
+    del agent["contribution"]
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(agents={"agent-kb": agent}),
+        dependency_tasks=_dependency_tasks(),
+    )
+    assert bridge.by_agent["agent-draft"].values == {}
+
+
+def test_bridge_requires_a_completed_agent_row():
+    agent = _kb_agent(status="running")
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(agents={"agent-kb": agent}, task_results={}),
+        dependency_tasks=_dependency_tasks(),
+    )
+    bridged = bridge.by_agent["agent-draft"]
+    assert bridged.values == {}
+    assert REASON_UPSTREAM_UNCERTAIN in bridged.reason_codes
+
+
+def test_bridge_refuses_a_summary_without_a_verified_grant():
+    """A ``task_results`` summary alone is not a source for a non-canonical task."""
+    snapshot = _snapshot(
+        agents={},
+        task_results={"task-kb": {"engine_id": KB_ENGINE, "summary": KB_SUMMARY}},
+    )
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=_draft_inputs(),
+        snapshot=snapshot,
+        dependency_tasks=_dependency_tasks(status="planned"),
+    )
+    bridged = bridge.by_agent["agent-draft"]
+    assert bridged.values == {}
+    assert REASON_UPSTREAM_UNCERTAIN in bridged.reason_codes
+
+
+def test_bridge_fails_closed_without_a_completed_result_for_a_completed_task():
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(agents={}, task_results={}),
+        dependency_tasks=_dependency_tasks(status="completed"),
+    )
+    bridged = bridge.by_agent["agent-draft"]
+    assert bridged.values == {}
+    assert REASON_DEPENDENCY_RESULT_MISSING in bridged.reason_codes
+
+
+def test_bridge_fails_closed_without_the_dependency_task_payload():
+    """No scoped dependency row means no authorization evidence, so no bridge."""
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(),
+        dependency_tasks={},
+    )
+    bridged = bridge.by_agent["agent-draft"]
+    assert bridged.values == {}
+    assert REASON_DEPENDENCY_UNAVAILABLE in bridged.reason_codes
+
+
+def test_bridge_fails_closed_for_a_dependency_that_did_not_complete():
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(),
+        dependency_tasks=_dependency_tasks(status="outcome_unknown"),
+    )
+    bridged = bridge.by_agent["agent-draft"]
+    assert bridged.values == {}
+    assert REASON_DEPENDENCY_STATUS in bridged.reason_codes
+
+
+def test_bridge_requires_the_dependency_payload_to_allow_the_kb_specialist():
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(),
+        dependency_tasks=_dependency_tasks(
+            allowed=((DRAFT_ENGINE, DRAFT_CAPABILITY),)
+        ),
+    )
+    bridged = bridge.by_agent["agent-draft"]
+    assert bridged.values == {}
+    assert REASON_NOT_ALLOWED_BY_TASK in bridged.reason_codes
+
+
+def test_bridge_requires_the_downstream_payload_to_allow_its_own_specialist():
+    bridge = bridge_downstream_task_inputs(
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(),
+        task_payloads_by_agent={
+            "agent-draft": _draft_payload(allowed=((KB_ENGINE, KB_CAPABILITY),))
+        },
+        dependency_tasks=_dependency_tasks(),
+    )
+    bridged = bridge.by_agent["agent-draft"]
+    assert bridged.values == {}
+    assert REASON_DOWNSTREAM_NOT_ALLOWED in bridged.reason_codes
 
 
 def test_bridge_refuses_disagreeing_knowledge_base_topics():
     second_agent = _kb_agent()
     second_agent["task_id"] = "task-kb-2"
-    second_agent["contribution"]["summary"] = "KB_TOPIC: A different subject\nKB_CATEGORY: x"
+    second_agent["contribution"]["summary"] = "KB_TOPIC: A different subject"
     second_result = _kb_task_result(agent_id="agent-kb-2")
     second_result["task_id"] = "task-kb-2"
     second_result["agent_contributions"][0]["summary"] = "KB_TOPIC: A different subject"
@@ -280,8 +451,11 @@ def test_bridge_refuses_disagreeing_knowledge_base_topics():
         snapshot=_snapshot(
             agents={"agent-kb": _kb_agent(), "agent-kb-2": second_agent},
             task_results={"task-kb": _kb_task_result(), "task-kb-2": second_result},
-            task_status={"task-kb": "completed", "task-kb-2": "completed"},
         ),
+        dependency_tasks={
+            "task-kb": _dependency_row(),
+            "task-kb-2": _dependency_row(),
+        },
     )
     bridged = bridge.by_agent["agent-draft"]
     assert bridged.values == {}
@@ -292,7 +466,9 @@ def test_bridge_refuses_to_truncate_a_topic_over_the_skill_limit():
     agent = _kb_agent()
     agent["contribution"]["summary"] = "KB_TOPIC: " + "x" * 400
     bridge = bridge_downstream_task_inputs(
-        inputs_by_agent=_draft_inputs(), snapshot=_snapshot(agents={"agent-kb": agent})
+        inputs_by_agent=_draft_inputs(),
+        snapshot=_snapshot(agents={"agent-kb": agent}),
+        dependency_tasks=_dependency_tasks(),
     )
     bridged = bridge.by_agent["agent-draft"]
     assert bridged.values == {}
@@ -304,33 +480,11 @@ def test_bridge_ignores_a_non_knowledge_engine_contribution():
     agent["engine_id"] = "content_intelligence"
     agent["capability"] = "research.analyze"
     bridge = bridge_downstream_task_inputs(
-        inputs_by_agent=_draft_inputs(), snapshot=_snapshot(agents={"agent-kb": agent})
-    )
-    assert bridge.by_agent["agent-draft"].values == {}
-
-
-def test_bridge_requires_the_agent_contribution_grant():
-    """A contribution entry alone is not enough; the agent row must grant it."""
-    agent = _kb_agent()
-    del agent["contribution"]
-    bridge = bridge_downstream_task_inputs(
-        inputs_by_agent=_draft_inputs(), snapshot=_snapshot(agents={"agent-kb": agent})
-    )
-    assert bridge.by_agent["agent-draft"].values == {}
-
-
-def test_bridge_honours_the_downstream_task_specialist_grant():
-    """The drafting task must allow the Knowledge Base specialist it consumes."""
-    bridge = bridge_downstream_task_inputs(
         inputs_by_agent=_draft_inputs(),
-        snapshot=_snapshot(),
-        task_payloads_by_agent={
-            "agent-draft": _draft_payload(allowed=((DRAFT_ENGINE, DRAFT_CAPABILITY),))
-        },
+        snapshot=_snapshot(agents={"agent-kb": agent}),
+        dependency_tasks=_dependency_tasks(),
     )
-    bridged = bridge.by_agent["agent-draft"]
-    assert bridged.values == {}
-    assert REASON_NOT_ALLOWED_BY_TASK in bridged.reason_codes
+    assert bridge.by_agent["agent-draft"].values == {}
 
 
 # ---------------------------------------------------------------------------
@@ -385,6 +539,29 @@ def test_proposal_path_maps_the_objective_to_a_proposal_only_topic():
 # ---------------------------------------------------------------------------
 # Live colony path
 # ---------------------------------------------------------------------------
+
+class _ScopedTaskStore(InMemoryDurableColonyStore):
+    """In-memory store with the canonical scoped ``get_workspace_task`` read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.task_rows: dict[str, dict] = {}
+
+    async def get_workspace_task(self, *, task_id: str, workspace_id: str, mission_id: str):
+        row = self.task_rows.get(task_id)
+        if row is None:
+            return None
+        # Mirror the real store: a row outside this workspace/mission is invisible.
+        payload = row.get("payload") or {}
+        if (
+            row.get("workspace_id") != workspace_id
+            or row.get("mission_id") != mission_id
+            or payload.get("workspace_id") != workspace_id
+            or payload.get("mission_id") != mission_id
+        ):
+            return None
+        return dict(row)
+
 
 class _SkillRuntime(DeterministicColonyRuntime):
     """Real colony runtime with a real adapter registry and recorded invocations."""
@@ -484,7 +661,8 @@ def _runtime(
 async def test_draft_wave_plans_after_a_completed_kb_retrieval(monkeypatch):
     """The confirmed production gap: planning must see the retrieved topic."""
     monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
-    store = InMemoryDurableColonyStore()
+    store = _ScopedTaskStore()
+    store.task_rows["task-kb"] = _dependency_row()
     runtime, registry = _runtime(
         store,
         agents=_draft_only_agents(),
@@ -527,7 +705,7 @@ async def test_draft_wave_plans_after_a_completed_kb_retrieval(monkeypatch):
 @pytest.mark.asyncio
 async def test_draft_wave_still_holds_when_no_topic_genuinely_exists(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
-    store = InMemoryDurableColonyStore()
+    store = _ScopedTaskStore()
     runtime, registry = _runtime(
         store,
         agents=_draft_only_agents(),
@@ -562,7 +740,8 @@ async def test_draft_wave_still_holds_when_no_topic_genuinely_exists(monkeypatch
 @pytest.mark.asyncio
 async def test_draft_wave_does_not_bridge_from_an_uncertain_kb_retrieval(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
-    store = InMemoryDurableColonyStore()
+    store = _ScopedTaskStore()
+    store.task_rows["task-kb"] = _dependency_row(status="outcome_unknown")
     uncertain = _kb_agent(status="outcome_unknown", contribution_status="failed")
     runtime, registry = _runtime(
         store,
@@ -590,7 +769,73 @@ async def test_draft_wave_does_not_bridge_from_an_uncertain_kb_retrieval(monkeyp
     assert runtime.invoked == []
     bridged = result["skill_input_bridge"]["tasks"]["agent-draft"]
     assert bridged["bridged_fields"] == []
-    assert REASON_UPSTREAM_UNCERTAIN in bridged["reason_codes"]
+    # An outcome_unknown dependency task is not completed, so nothing is bridged.
+    assert bridged["reason_codes"] == [REASON_DEPENDENCY_STATUS]
+
+
+@pytest.mark.asyncio
+async def test_draft_wave_holds_when_the_dependency_row_cannot_be_read(monkeypatch):
+    """No scoped dependency row means no authorization evidence: fail closed."""
+    monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
+    store = _ScopedTaskStore()
+    runtime, registry = _runtime(
+        store,
+        agents=_draft_only_agents(),
+        snapshot_agents={"agent-kb": _kb_agent(), **_draft_only_agents()},
+    )
+
+    result = await run_coordinated_wave(
+        runtime,
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        agent_ids=["agent-draft"],
+        objectives={"agent-draft": "draft the post"},
+        inputs_by_agent=_draft_inputs(),
+        idempotency_prefix="colony-bridge-06",
+        correlation_id="correlation-bridge-06",
+        timeout_seconds=60,
+        skill_service=_service(registry),
+    )
+
+    assert result["status"] == "skill_gap_hold"
+    assert runtime.invoked == []
+    assert store.claim_attempts == []
+    bridged = result["skill_input_bridge"]["tasks"]["agent-draft"]
+    assert bridged["bridged_fields"] == []
+    assert bridged["reason_codes"] == [REASON_DEPENDENCY_UNAVAILABLE]
+
+
+@pytest.mark.asyncio
+async def test_draft_wave_holds_when_the_dependency_payload_denies_the_kb_pair(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
+    store = _ScopedTaskStore()
+    store.task_rows["task-kb"] = _dependency_row(
+        allowed=((DRAFT_ENGINE, DRAFT_CAPABILITY),)
+    )
+    runtime, registry = _runtime(
+        store,
+        agents=_draft_only_agents(),
+        snapshot_agents={"agent-kb": _kb_agent(), **_draft_only_agents()},
+    )
+
+    result = await run_coordinated_wave(
+        runtime,
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        agent_ids=["agent-draft"],
+        objectives={"agent-draft": "draft the post"},
+        inputs_by_agent=_draft_inputs(),
+        idempotency_prefix="colony-bridge-07",
+        correlation_id="correlation-bridge-07",
+        timeout_seconds=60,
+        skill_service=_service(registry),
+    )
+
+    assert result["status"] == "skill_gap_hold"
+    assert runtime.invoked == []
+    bridged = result["skill_input_bridge"]["tasks"]["agent-draft"]
+    assert bridged["bridged_fields"] == []
+    assert bridged["reason_codes"] == [REASON_NOT_ALLOWED_BY_TASK]
 
 
 @pytest.mark.asyncio
@@ -598,7 +843,10 @@ async def test_bridge_does_not_cross_workspace_or_mission_boundaries(monkeypatch
     """A completed retrieval in another workspace never seeds this mission."""
     monkeypatch.setenv("KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED", "true")
 
-    other_store = InMemoryDurableColonyStore()
+    other_store = _ScopedTaskStore()
+    other_store.task_rows["task-kb"] = _dependency_row(
+        workspace_id="workspace-b", mission_id="mission-b"
+    )
     other_runtime, other_registry = _runtime(
         other_store,
         agents=_draft_only_agents(),
@@ -622,7 +870,10 @@ async def test_bridge_does_not_cross_workspace_or_mission_boundaries(monkeypatch
 
     # Same task and agent ids, same process, but this workspace's own snapshot
     # has no completed retrieval contribution.
-    store = InMemoryDurableColonyStore()
+    store = _ScopedTaskStore()
+    # The retrieval row lives in workspace-a, but this wave's own mission has no
+    # completed contribution, so nothing may be bridged.
+    store.task_rows["task-kb"] = _dependency_row()
     runtime, registry = _runtime(
         store,
         agents=_draft_only_agents(),

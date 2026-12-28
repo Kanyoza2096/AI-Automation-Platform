@@ -30,11 +30,22 @@ This module derives only inputs that genuinely exist and carries the provenance
 of every value:
 
 * ``upstream_knowledge_base_contribution`` - the ``KB_TOPIC:`` contract line the
-  brand Knowledge Base adapter emits, read from a completed/partial upstream
-  dependency contribution bound to the exact ``knowledge_base`` /
-  ``knowledge.retrieve_brand_material`` specialist;
+  brand Knowledge Base adapter emits, resolved exactly as
+  ``MissionOrchestrationRuntime`` authorizes a dependency:
+  - the dependency must be read as a canonical ``director_tasks`` row through the
+    workspace- and mission-scoped store; a row that cannot be read is never a
+    source (``dependency_task_payload_unavailable``);
+  - a ``completed``/``verified`` task uses the canonical ``task_results`` surface;
+  - ``planned``/``approval_required``/``approved`` may only use a contribution
+    whose entry, persisted agent row and that row's own grant are all exactly
+    ``completed`` and advisory-only, and whose specialist pair the **dependency**
+    payload's ``allowed_specialists`` contains. ``partial``, ``outcome_unknown``,
+    ``needs_reconciliation`` and ``failed`` are never sources and never retried;
 * ``admitted_task_topic`` - an explicit structured ``topic`` already present on
   the admitted task payload, used only when the dispatch inputs lost it.
+
+The consuming task must also allow its own specialist pair, mirroring
+``ensure_task_dependencies_ready``.
 
 It deliberately does not derive a topic from free text. A task ``title``,
 ``description``, composed objective or the mission's scheduled-post caption is
@@ -59,13 +70,17 @@ KNOWLEDGE_ENGINE_ID = "knowledge_base"
 KNOWLEDGE_CAPABILITY = "knowledge.retrieve_brand_material"
 _KB_TOPIC_PREFIX = "KB_TOPIC:"
 
-# Only a specialist that ran to a usable conclusion may seed a downstream input.
-# ``outcome_unknown`` and ``needs_reconciliation`` are deliberately absent: an
-# uncertain upstream is never a source and never retried from here.
-_USABLE_CONTRIBUTION_STATUSES = frozenset({"completed", "partial"})
+# Mirrors ``MissionOrchestrationRuntime._completed_advisory_dependency_contribution``
+# exactly: only "completed" is usable. ``partial`` is not a usable conclusion and
+# ``outcome_unknown`` / ``needs_reconciliation`` are never a source or a retry.
+_USABLE_CONTRIBUTION_STATUSES = frozenset({"completed"})
 _UNCERTAIN_AGENT_STATUSES = frozenset(
-    {"outcome_unknown", "needs_reconciliation", "failed", "cancelled"}
+    {"outcome_unknown", "needs_reconciliation", "failed", "cancelled", "partial"}
 )
+# Dependency task statuses, as the runtime branches on them.
+_CANONICAL_DEPENDENCY_STATUSES = frozenset({"completed", "verified"})
+_ADVISORY_DEPENDENCY_STATUSES = frozenset({"planned", "approval_required", "approved"})
+MAX_ADVISORY_DEPENDENCIES = 3
 _ADVISORY_AUTHORITY = "none"
 _ADVISORY_SIDE_EFFECT = "advisory_only"
 
@@ -76,7 +91,13 @@ REASON_SOURCES_DISAGREE = "topic_sources_disagree"
 REASON_TOO_LONG = "topic_exceeds_skill_input_limit"
 REASON_UNSAFE = "topic_contains_control_characters"
 REASON_UPSTREAM_UNCERTAIN = "upstream_contribution_not_completed"
+REASON_DEPENDENCY_UNAVAILABLE = "dependency_task_payload_unavailable"
+REASON_DEPENDENCY_STATUS = "dependency_task_not_completed"
+REASON_DEPENDENCY_RESULT_MISSING = "dependency_result_missing"
+REASON_DEPENDENCY_LIMIT = "dependency_limit_exceeded"
+REASON_DEPENDENCY_REFERENCE = "dependency_reference_invalid"
 REASON_NOT_ALLOWED_BY_TASK = "dependency_specialist_not_allowed_by_task"
+REASON_DOWNSTREAM_NOT_ALLOWED = "task_specialist_not_allowed_by_own_payload"
 REASON_ADMITTED_TOPIC_DIVERGES = "admitted_topic_differs_from_knowledge_base_selection"
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -198,15 +219,14 @@ class WaveInputBridge:
         }
 
 
-def _allowed_pairs(task_payload: Any) -> set[tuple[str, str]] | None:
-    """The downstream task's own specialist grant.
+def _allowed_pairs(task_payload: Any) -> set[tuple[str, str]]:
+    """The specialist pairs a canonical task payload declares it may use.
 
-    ``None`` means the caller supplied no admitted payload, so this check cannot
-    run. An empty set means the payload declares no allowed specialist, which
-    allows none - the same fail-closed reading the runtime uses.
+    An empty set allows none, which is the fail-closed reading the runtime uses
+    (``mission_task_advisory_specialist_not_allowed``).
     """
     if not isinstance(task_payload, Mapping):
-        return None
+        return set()
     raw = task_payload.get("allowed_specialists")
     if not isinstance(raw, (list, tuple)):
         return set()
@@ -221,43 +241,54 @@ def _allowed_pairs(task_payload: Any) -> set[tuple[str, str]] | None:
     return pairs
 
 
-def _knowledge_contribution_candidates(
-    state: Mapping[str, Any],
-    dependency_id: str,
-    *,
-    allowed_pairs: set[tuple[str, str]] | None,
-) -> tuple[list[TopicSource], list[str]]:
-    """The newest genuine Knowledge Base topic for one dependency task.
+def _source(
+    *, dependency_id: str, engine_id: str, capability: str, status: str, value: str
+) -> TopicSource:
+    return TopicSource(
+        source=SOURCE_UPSTREAM_KB,
+        task_id=dependency_id,
+        engine_id=engine_id,
+        capability=capability,
+        contribution_status=status,
+        value=value,
+    )
 
-    Mirrors ``MissionOrchestrationRuntime._completed_advisory_dependency_contribution``:
-    a completed, advisory-only contribution entry cross-checked against the
-    persisted agent row and that row's own contribution grant.
+
+def _advisory_contribution_topic(
+    state: Mapping[str, Any], dependency_id: str, dependency_payload: Mapping[str, Any]
+) -> tuple[TopicSource | None, list[str]]:
+    """Mirror ``_completed_advisory_dependency_contribution`` for a KB selection.
+
+    Every branch fails closed: the contribution entry, the persisted agent row and
+    that row's own grant must all be ``completed`` and advisory-only, and the
+    dependency payload must itself allow the contributing specialist pair.
     """
-    candidates: list[TopicSource] = []
-    reasons: list[str] = []
+    allowed = _allowed_pairs(dependency_payload)
+    if not allowed:
+        return None, []
     agents = state.get("agents")
     agents = agents if isinstance(agents, Mapping) else {}
     task_results = state.get("task_results")
     task_results = task_results if isinstance(task_results, Mapping) else {}
     task_result = task_results.get(dependency_id)
     contributions = (
-        task_result.get("agent_contributions")
-        if isinstance(task_result, Mapping)
-        else None
+        task_result.get("agent_contributions") if isinstance(task_result, Mapping) else None
     )
-
+    if not contributions:
+        # A summary with no persisted contribution is not an authorized source.
+        return None, [REASON_UPSTREAM_UNCERTAIN]
+    reasons: list[str] = []
     for entry in reversed(list(contributions or [])[-8:]):
         if not isinstance(entry, Mapping):
             continue
         engine_id = _text(entry.get("engine_id"))
         capability = _text(entry.get("capability"))
-        if engine_id != KNOWLEDGE_ENGINE_ID or capability != KNOWLEDGE_CAPABILITY:
+        if (
+            _text(entry.get("authority")) != _ADVISORY_AUTHORITY
+            or _text(entry.get("side_effect_class")) != _ADVISORY_SIDE_EFFECT
+        ):
             continue
-        if allowed_pairs is not None and (engine_id, capability) not in allowed_pairs:
-            reasons.append(REASON_NOT_ALLOWED_BY_TASK)
-            continue
-        agent_id = _text(entry.get("agent_id"))
-        agent = agents.get(agent_id) if agent_id else None
+        agent = agents.get(_text(entry.get("agent_id")) or "\x00")
         if not isinstance(agent, Mapping):
             continue
         grant = agent.get("contribution")
@@ -267,66 +298,83 @@ def _knowledge_contribution_candidates(
             or _text(agent.get("capability")) != capability
         ):
             continue
-        if _text(agent.get("status")).lower() in _UNCERTAIN_AGENT_STATUSES:
-            # An uncertain upstream is never a source, and is never retried here.
-            reasons.append(REASON_UPSTREAM_UNCERTAIN)
-            continue
-        status = _text(entry.get("status")).lower()
-        if status not in _USABLE_CONTRIBUTION_STATUSES:
-            reasons.append(REASON_UPSTREAM_UNCERTAIN)
-            continue
+        entry_status = _text(entry.get("status")).lower()
         if (
-            _text(entry.get("authority")) != _ADVISORY_AUTHORITY
-            or _text(entry.get("side_effect_class")) != _ADVISORY_SIDE_EFFECT
-        ):
-            continue
-        if not isinstance(grant, Mapping) or _text(grant.get("status")).lower() != status:
-            continue
-        if (
-            _text(grant.get("authority")) != _ADVISORY_AUTHORITY
+            _text(agent.get("status")).lower() != "completed"
+            or entry_status != "completed"
+            or not isinstance(grant, Mapping)
+            or _text(grant.get("status")).lower() != "completed"
+            or _text(grant.get("authority")) != _ADVISORY_AUTHORITY
             or _text(grant.get("side_effect_class")) != _ADVISORY_SIDE_EFFECT
         ):
+            # Never a source, and never retried from here.
+            reasons.append(REASON_UPSTREAM_UNCERTAIN)
+            continue
+        if (engine_id, capability) not in allowed:
+            reasons.append(REASON_NOT_ALLOWED_BY_TASK)
+            continue
+        if engine_id != KNOWLEDGE_ENGINE_ID or capability != KNOWLEDGE_CAPABILITY:
             continue
         topic = _topic_from_summary(grant.get("summary") or entry.get("summary"))
         if topic:
-            candidates.append(
-                TopicSource(
-                    source=SOURCE_UPSTREAM_KB,
-                    task_id=dependency_id,
+            return (
+                _source(
+                    dependency_id=dependency_id,
                     engine_id=engine_id,
                     capability=capability,
-                    contribution_status=status,
+                    status="completed",
                     value=topic,
-                )
+                ),
+                reasons,
             )
-        break
+    return None, reasons
 
-    # A task promoted to completed/verified carries its own canonical summary.
-    task_status = state.get("task_status")
-    task_status = task_status if isinstance(task_status, Mapping) else {}
-    if isinstance(task_result, Mapping):
-        status = _text(task_status.get(dependency_id)).lower()
-        engine_id = _text(task_result.get("engine_id"))
-        capability = _text(task_result.get("capability"))
-        if (
-            engine_id == KNOWLEDGE_ENGINE_ID
-            and capability == KNOWLEDGE_CAPABILITY
-            and status in {"completed", "verified"}
-            and (allowed_pairs is None or (engine_id, capability) in allowed_pairs)
-        ):
-            topic = _topic_from_summary(task_result.get("summary"))
-            if topic:
-                candidates.append(
-                    TopicSource(
-                        source=SOURCE_UPSTREAM_KB,
-                        task_id=dependency_id,
-                        engine_id=engine_id,
-                        capability=capability,
-                        contribution_status=status,
-                        value=topic,
-                    )
-                )
-    return candidates, reasons
+
+def _dependency_topic(
+    state: Mapping[str, Any],
+    dependency_id: str,
+    dependency_task: Any,
+) -> tuple[TopicSource | None, list[str]]:
+    """Resolve one declared dependency exactly as the runtime authorizes it.
+
+    ``dependency_task`` is the canonical ``director_tasks`` row (``status`` plus
+    ``payload``) read through the workspace- and mission-scoped store. A missing
+    or out-of-scope row is never bridged.
+    """
+    if not isinstance(dependency_task, Mapping):
+        return None, [REASON_DEPENDENCY_UNAVAILABLE]
+    status = _text(dependency_task.get("status")).lower()
+    payload = dependency_task.get("payload")
+    payload = payload if isinstance(payload, Mapping) else {}
+
+    if status in _CANONICAL_DEPENDENCY_STATUSES:
+        task_results = state.get("task_results")
+        task_results = task_results if isinstance(task_results, Mapping) else {}
+        result = task_results.get(dependency_id)
+        if not isinstance(result, Mapping) or not _text(result.get("summary")):
+            return None, [REASON_DEPENDENCY_RESULT_MISSING]
+        engine_id = _text(result.get("engine_id"))
+        capability = _text(result.get("capability"))
+        if engine_id != KNOWLEDGE_ENGINE_ID or capability != KNOWLEDGE_CAPABILITY:
+            return None, []
+        topic = _topic_from_summary(result.get("summary"))
+        if not topic:
+            return None, []
+        return (
+            _source(
+                dependency_id=dependency_id,
+                engine_id=engine_id,
+                capability=capability,
+                status=status,
+                value=topic,
+            ),
+            [],
+        )
+
+    if status in _ADVISORY_DEPENDENCY_STATUSES:
+        return _advisory_contribution_topic(state, dependency_id, payload)
+
+    return None, [REASON_DEPENDENCY_STATUS]
 
 
 def _admitted_task_topic(task_payload: Any) -> str:
@@ -347,29 +395,60 @@ def bridge_downstream_task_inputs(
     inputs_by_agent: Mapping[str, Mapping[str, Any]] | None,
     snapshot: Any,
     task_payloads_by_agent: Mapping[str, Mapping[str, Any]] | None = None,
+    dependency_tasks: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> WaveInputBridge:
     """Merge genuinely present ``topic`` values into the planning inputs.
 
     The caller keeps the admitted inputs as the durable fingerprint and uses
     ``planning_inputs`` only for skill planning and dispatch context, exactly as
     it already does for peer context and upstream evidence.
+
+    ``dependency_tasks`` maps a declared dependency task id to its canonical
+    ``director_tasks`` row (``status`` plus ``payload``), read through the
+    workspace- and mission-scoped store. When a declared dependency has no such
+    row, nothing is bridged for it: missing scope evidence is never inferred.
     """
     state = _state(snapshot)
     planning: dict[str, Mapping[str, Any]] = {}
     by_agent: dict[str, BridgedTaskInputs] = {}
+    dependency_tasks = dependency_tasks or {}
     for agent_id in sorted(inputs_by_agent or {}):
         inputs = dict(inputs_by_agent.get(agent_id) or {})
         task_id = _text(inputs.get("task_id"))
         payload = (task_payloads_by_agent or {}).get(agent_id)
-        allowed_pairs = _allowed_pairs(payload)
 
         candidates: list[TopicSource] = []
         reasons: list[str] = []
-        for dependency_id in _depends_on(inputs):
-            found, dependency_reasons = _knowledge_contribution_candidates(
-                state, dependency_id, allowed_pairs=allowed_pairs
+
+        # Mirror ``ensure_task_dependencies_ready``: a task may only consume
+        # advisory inputs when its own payload allows its own specialist pair.
+        if isinstance(payload, Mapping):
+            own_pair = (_text(payload.get("engine_id")), _text(payload.get("capability")))
+            if own_pair[0] and own_pair[1] and own_pair not in _allowed_pairs(payload):
+                reasons.append(REASON_DOWNSTREAM_NOT_ALLOWED)
+                by_agent[agent_id] = BridgedTaskInputs(
+                    agent_id=agent_id,
+                    task_id=task_id,
+                    reason_codes=tuple(dict.fromkeys(reasons)),
+                )
+                continue
+
+        dependencies = _depends_on(inputs)
+        if len(dependencies) > MAX_ADVISORY_DEPENDENCIES:
+            reasons.append(REASON_DEPENDENCY_LIMIT)
+            dependencies = ()
+        elif dependencies and (
+            task_id in dependencies or len(set(dependencies)) != len(dependencies)
+        ):
+            reasons.append(REASON_DEPENDENCY_REFERENCE)
+            dependencies = ()
+
+        for dependency_id in dependencies:
+            found, dependency_reasons = _dependency_topic(
+                state, dependency_id, dependency_tasks.get(dependency_id)
             )
-            candidates.extend(found)
+            if found is not None:
+                candidates.append(found)
             reasons.extend(dependency_reasons)
 
         payload_topic = _admitted_task_topic(payload)
@@ -444,6 +523,7 @@ __all__ = [
     "BRIDGE_SCHEMA",
     "BridgedTaskInputs",
     "KNOWLEDGE_CAPABILITY",
+    "MAX_ADVISORY_DEPENDENCIES",
     "KNOWLEDGE_ENGINE_ID",
     "SOURCE_ADMITTED_TASK",
     "SOURCE_UPSTREAM_KB",

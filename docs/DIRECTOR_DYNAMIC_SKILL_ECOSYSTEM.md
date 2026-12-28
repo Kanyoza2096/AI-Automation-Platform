@@ -296,8 +296,23 @@ derives only inputs that genuinely exist:
 
 | Source | Read from | Notes |
 | --- | --- | --- |
-| `upstream_knowledge_base_contribution` | the `KB_TOPIC:` line of a completed/partial advisory-only contribution from the exact `knowledge_base` / `knowledge.retrieve_brand_material` specialist on a declared `depends_on` task | mirrors `_completed_advisory_dependency_contribution`: contribution entry + persisted agent row + that row's own grant, plus the downstream task's `allowed_specialists` when the payload is supplied |
-| `admitted_task_topic` | an explicit structured `topic` on the admitted task payload | used only when the dispatch inputs lost it |
+| `upstream_knowledge_base_contribution` | the `KB_TOPIC:` line of a completed, advisory-only contribution from the exact `knowledge_base` / `knowledge.retrieve_brand_material` specialist on a declared `depends_on` task | mirrors `MissionOrchestrationRuntime` exactly (table below) |
+| `admitted_task_topic` | an explicit structured `topic` on the admitted task payload | used only when the dispatch inputs lost it; no grant needed, it is the task's own admitted field |
+
+Dependency authorization is the runtime's, not an approximation of it:
+
+| Dependency task status (scoped `director_tasks` row) | Usable source |
+| --- | --- |
+| row unreadable, or outside this workspace/mission | none - `dependency_task_payload_unavailable` |
+| `completed` / `verified` | canonical `task_results` summary only (`dependency_result_missing` when absent) |
+| `planned` / `approval_required` / `approved` | only a contribution whose entry, persisted agent row and that row's own grant are all exactly `completed` and advisory-only, **and** whose specialist pair the dependency payload's `allowed_specialists` contains (`dependency_specialist_not_allowed_by_task` otherwise) |
+| anything else (`outcome_unknown`, `needs_reconciliation`, `running`, ...) | none - `dependency_task_not_completed`, never retried |
+
+`partial` is not a usable conclusion: only `completed` is, exactly as in
+`_completed_advisory_dependency_contribution`. A `task_results` summary with no
+verified grant is never a source for a non-canonical task. The consuming task
+must additionally allow its own specialist pair in its own
+`allowed_specialists`, mirroring `ensure_task_dependencies_ready`.
 
 It never derives a topic from free text: the task `title`, `description`,
 composed objective and the mission's scheduled-post caption are instructions, not
@@ -314,12 +329,14 @@ and on a `skill_gap_hold` response (including refusal reason codes). No new
 authority: `publish_permitted=false`, `execution_authority_granted=false`,
 `authority=advisory_only`.
 
-Tests: `tests/test_director_skill_dependency_inputs.py` (20) - provenance,
+Tests: `tests/test_director_skill_dependency_inputs.py` (29) - provenance,
 admitted-topic precedence and divergence reporting, no free-text promotion,
-refusal of an uncertain upstream, disagreement, over-limit refusal,
-specialist-grant enforcement, admission-RPC reconciliation contracts, plus live
+refusal of an uncertain or `partial` upstream, disagreement, over-limit refusal,
+missing dependency row, dependency allowlist, downstream allowlist,
+summary-without-grant refusal, admission-RPC reconciliation contracts, plus live
 `run_coordinated_wave` cases for completed retrieval → drafting plan, missing
-topic → fail-closed hold, uncertain retrieval → hold, and workspace isolation.
+topic → fail-closed hold, unreadable dependency row → hold, dependency allowlist
+denial → hold, uncertain retrieval → hold, and workspace isolation.
 
 ## 4.3 Exact activation conditions
 

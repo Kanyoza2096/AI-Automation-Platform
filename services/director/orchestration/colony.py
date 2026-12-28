@@ -689,6 +689,65 @@ def _skill_wave_integration_enabled() -> bool:
     }
 
 
+MAX_SKILL_ADVISORY_DEPENDENCIES = 3
+# The bridge only authorizes three advisory dependencies per task; separate rows
+# are read once per wave. Cap the read count so a malformed wave cannot turn the
+# bridge into an unbounded scan.
+MAX_DEPENDENCY_ROW_READS = 64
+
+
+async def _load_dependency_task_rows(
+    runtime: Any,
+    *,
+    mission_id: str,
+    workspace_id: str,
+    inputs_by_agent: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    """Read declared dependency task rows through the scoped canonical store.
+
+    Only rows the store returns for this workspace and mission are usable, so
+    workspace/mission isolation is enforced at the read, not by the caller. Any
+    dependency that cannot be read is simply absent from the result and is
+    therefore never bridged.
+    """
+    dependency_ids: list[str] = []
+    for inputs in (inputs_by_agent or {}).values():
+        raw = inputs.get("depends_on") if isinstance(inputs, Mapping) else None
+        if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple)):
+            continue
+        for value in raw[:MAX_SKILL_ADVISORY_DEPENDENCIES]:
+            dependency_id = str(value).strip()
+            if (
+                dependency_id
+                and dependency_id not in dependency_ids
+                and len(dependency_ids) < MAX_DEPENDENCY_ROW_READS
+            ):
+                dependency_ids.append(dependency_id)
+    if not dependency_ids:
+        return {}
+    store = getattr(runtime, "store", None)
+    getter = getattr(store, "get_workspace_task", None)
+    if not callable(getter):
+        return {}
+    rows: dict[str, dict[str, Any]] = {}
+    for dependency_id in dependency_ids:
+        try:
+            row = await getter(
+                task_id=dependency_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+        except Exception as exc:  # noqa: BLE001 - an unreadable row is never bridged
+            logger.warning(
+                "director_skill_dependency_read_failed mission=%s task=%s: %s",
+                mission_id,
+                dependency_id,
+                type(exc).__name__,
+            )
+            continue
+        if isinstance(row, Mapping):
+            rows[dependency_id] = dict(row)
+    return rows
+
+
 def _skill_gap_hold_response(
     *,
     mission_id: str,
@@ -1033,10 +1092,17 @@ async def run_coordinated_wave(
             # Base contribution's selected topic, or an explicit topic on the
             # admitted task) before the planner validates required inputs. The
             # admitted inputs remain the durable request identity.
+            dependency_tasks = await _load_dependency_task_rows(
+                runtime,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                inputs_by_agent=inputs_by_agent,
+            )
             input_bridge = bridge_downstream_task_inputs(
                 inputs_by_agent=inputs_by_agent or {},
                 snapshot=snapshot,
                 task_payloads_by_agent=task_payloads_by_agent,
+                dependency_tasks=dependency_tasks,
             )
             skill_wave = build_wave_skill_plan(
                 skill_service,
