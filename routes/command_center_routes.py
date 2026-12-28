@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from core.request_context import RequestContext
 from core.security.deps import require_platform_or_species_privileges
 
@@ -171,6 +172,18 @@ def _sources(request: Request) -> dict:
     return sources
 
 
+async def _sources_async(request: Request) -> dict:
+    """Run synchronous runtime/database reads without blocking the ASGI loop.
+
+    The source adapters use the synchronous Supabase client. Calling them
+    directly from an async route blocks the single Uvicorn event loop while
+    network I/O is in flight, delaying unrelated health and gateway requests.
+    Keep the existing workspace-scoped, read-only source composition intact,
+    but execute it in Starlette's bounded worker thread pool.
+    """
+    return await run_in_threadpool(_sources, request)
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Routes — read-model
 # ═══════════════════════════════════════════════════════════════════════════
@@ -180,7 +193,7 @@ def _sources(request: Request) -> dict:
 async def command_center_read_model(request: Request):
     from services.v72_2_command_center_read_model import CommandCenterReadModel
     workspace_id = _workspace_id(request)
-    sources = _sources(request)
+    sources = await _sources_async(request)
     truth_sections = sources.pop("_truth_sections", None)
     if truth_sections:
         from services.v72_2_command_center_read_model import SECTIONS
