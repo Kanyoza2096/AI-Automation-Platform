@@ -49,6 +49,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import psycopg
+from fastapi.testclient import TestClient
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 import pytest
@@ -687,6 +688,63 @@ def _claim_and_emit(monkeypatch, shim):
         "bus": bus,
         "scheduler": scheduler,
     }
+
+
+def test_real_publish_handoff_http_route_rejects_non_review_mission(
+    monkeypatch,
+):
+    """Exercise the registered HTTP endpoint and its workload authority guard."""
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "1")
+    app = create_app(Director(supabase_client=None))
+
+    class Runtime:
+        store = SimpleNamespace(
+            get_mission=lambda **_kwargs: pytest.fail("non-review mission must stop before plan lookup")
+        )
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            assert mission_id == "mission-not-finalized"
+            assert workspace_id == WORKSPACE
+            return SimpleNamespace(
+                status="completed",
+                phase="complete",
+                state_snapshot={},
+                task_ids=[],
+            )
+
+    app.state.director_mission_runtime = Runtime()
+
+    @app.middleware("http")
+    async def trusted_workload_context(request, call_next):
+        principal_id = "director-integration-test-agent"
+        request.state.request_context = SimpleNamespace(
+            workspace_id=WORKSPACE,
+            principal_id=principal_id,
+            role="operator",
+            species_privileges=False,
+            principal_type="agent",
+            auth_method="workload_token",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        request.state.workload_principal = SimpleNamespace(
+            agent_id=principal_id,
+            workspace_id=WORKSPACE,
+            actor_type="agent",
+            scopes={"director:publish_handoff"},
+        )
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        "/missions/mission-not-finalized/orchestration/publish/handoff",
+        headers={"Authorization": "Bearer integration-test-workload"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "Only a finalized advisory mission in review can enter the publish handoff"
+    )
 
 
 def _row(conn, sql, params=()):
