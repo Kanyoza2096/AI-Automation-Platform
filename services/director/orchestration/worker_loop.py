@@ -91,6 +91,7 @@ async def run_spawned_wave(
     timeout_seconds: float = MAX_RUN_SECONDS,
     director_id: str = "director",
     skill_wave_plan: Any | None = None,
+    skill_input_bridge: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run a deterministic, bounded set of persisted spawned agents.
 
@@ -167,6 +168,7 @@ async def run_spawned_wave(
                 idempotency_prefix=idempotency_prefix, correlation_id=correlation_id,
                 timeout=timeout, director_id=director_id,
                 skill_wave_plan=skill_wave_plan,
+                skill_input_bridge=skill_input_bridge,
             )
             wave_span.outcome(_wave_outcome_code(result))
         return result
@@ -403,6 +405,7 @@ async def _run_wave_locked(
     dispatch_inputs_by_agent: Mapping[str, Mapping[str, Any]] | None,
     idempotency_prefix: str, correlation_id: str, timeout: float, director_id: str,
     skill_wave_plan: Any | None = None,
+    skill_input_bridge: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     skill_groups = _skill_wave_groups(skill_wave_plan, selected)
     skill_step_by_agent = (
@@ -850,6 +853,8 @@ async def _run_wave_locked(
     }
     if skill_wave_plan is not None and callable(getattr(skill_wave_plan, "to_operator_view", None)):
         wave_summary["skill_plan"] = skill_wave_plan.to_operator_view()
+    if skill_input_bridge is not None:
+        wave_summary["skill_input_bridge"] = dict(skill_input_bridge)
     finalized = await runtime.store.finalize_worker_wave(
         workspace_id=workspace_id, mission_id=mission_id,
         wave_id=wave_id, result_summary=wave_summary,
@@ -878,4 +883,5 @@ async def _run_wave_locked(
             if skill_wave_plan is not None and callable(getattr(skill_wave_plan, "to_operator_view", None))
             else {}
         ),
+        **({"skill_input_bridge": dict(skill_input_bridge)} if skill_input_bridge is not None else {}),
     }

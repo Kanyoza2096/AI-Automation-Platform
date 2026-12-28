@@ -253,6 +253,91 @@ Tests: `tests/test_director_skill_wave_advisory.py` (unit + live
 `run_coordinated_wave` proving the downstream adapter receives the evidence and
 the advisory block is recorded and inadmissible).
 
+### Dependency input bridge (planning-time `topic`)
+
+`services/director/skills/dependency_inputs.py` closes a gap that evidence
+passing cannot: `wave_advisory` appends to `source_material` **after** planning,
+so a second wave could not satisfy a manifest-required input that the completed
+first wave had already produced.
+
+Production trace (2026-12-28): a two-task plan (Knowledge Base retrieval →
+`content.draft_text`) executed as two waves. The retrieval wave completed. The
+drafting wave then planned alone, `topic` was absent from the admitted
+`inputs_preview` (migration 246 persists brand identity and editorial context),
+and both `director_skill_plans` rows were BLOCKED with
+`required_input_unavailable:topic` under `max_steps=1`,
+`knowledge_base_only=true`, `allow_external_research=false`.
+
+Ordering alone does not explain the missing input, and reordering alone would not
+fix it:
+
+| Stage | Carries `topic`? |
+| --- | --- |
+| `scheduled_mission_processor` proposal | yes - `inputs_preview.topic = objective[:300]`, `brief = objective[:3000]` |
+| `scheduled_mission_admission` normalisation | yes - validated and forwarded |
+| admission RPC `persist_director_workspace_mission_admission` (migration 246) | **no** - `v_preview` is rebuilt from the tenant-scoped brand row and copies only `brand_id`/`brand_slug`/`brand_name`/`audience`/`voice` |
+| `_get_workspace_mission_task` hydration | faithful - returns the stored payload unchanged |
+| worker-wave route `safe_preview` | copies `topic` only if the payload has one |
+
+So the canonical payload never contains a `topic` for a scheduled mission, and
+the objective survives only as `description` free text. That is correct: an
+objective is an instruction, not a subject. Promoting it to `topic` at admission
+or in this bridge would fabricate the value the planner is supposed to withhold -
+and it would let a model-authored objective displace the Knowledge Base selection
+the drafting adapter is actually fed at execution time
+(`_merge_advisory_dependency_context`). The bridge therefore reads the genuine
+completed contribution instead. These contracts are pinned by
+`test_admission_rpc_persists_brand_identity_only_in_inputs_preview`,
+`test_admission_rpc_keeps_the_objective_only_as_free_text` and
+`test_proposal_path_maps_the_objective_to_a_proposal_only_topic`.
+
+The bridge runs inside `run_coordinated_wave`, before `build_wave_skill_plan`, and
+derives only inputs that genuinely exist:
+
+| Source | Read from | Notes |
+| --- | --- | --- |
+| `upstream_knowledge_base_contribution` | the `KB_TOPIC:` line of a completed, advisory-only contribution from the exact `knowledge_base` / `knowledge.retrieve_brand_material` specialist on a declared `depends_on` task | mirrors `MissionOrchestrationRuntime` exactly (table below) |
+| `admitted_task_topic` | an explicit structured `topic` on the admitted task payload | used only when the dispatch inputs lost it; no grant needed, it is the task's own admitted field |
+
+Dependency authorization is the runtime's, not an approximation of it:
+
+| Dependency task status (scoped `director_tasks` row) | Usable source |
+| --- | --- |
+| row unreadable, or outside this workspace/mission | none - `dependency_task_payload_unavailable` |
+| `completed` / `verified` | canonical `task_results` summary only (`dependency_result_missing` when absent) |
+| `planned` / `approval_required` / `approved` | only a contribution whose entry, persisted agent row and that row's own grant are all exactly `completed` and advisory-only, **and** whose specialist pair the dependency payload's `allowed_specialists` contains (`dependency_specialist_not_allowed_by_task` otherwise) |
+| anything else (`outcome_unknown`, `needs_reconciliation`, `running`, ...) | none - `dependency_task_not_completed`, never retried |
+
+`partial` is not a usable conclusion: only `completed` is, exactly as in
+`_completed_advisory_dependency_contribution`. A `task_results` summary with no
+verified grant is never a source for a non-canonical task. The consuming task
+must additionally allow its own specialist pair in its own
+`allowed_specialists`, mirroring `ensure_task_dependencies_ready`.
+
+It never derives a topic from free text: the task `title`, `description`,
+composed objective and the mission's scheduled-post caption are instructions, not
+subjects. A topic longer than the skill's 300-char input limit is refused rather
+than truncated. Two different Knowledge Base selections across two dependencies
+are reported as `topic_sources_disagree` instead of silently picking one. An
+`outcome_unknown` / `needs_reconciliation` upstream is never a source and is
+never retried.
+
+Bridged values are delivered to the planner and to the adapter as derived
+context; the admitted inputs stay the durable request identity. Provenance is
+recorded in `skill_input_bridge` on the wave result, in the durable wave summary,
+and on a `skill_gap_hold` response (including refusal reason codes). No new
+authority: `publish_permitted=false`, `execution_authority_granted=false`,
+`authority=advisory_only`.
+
+Tests: `tests/test_director_skill_dependency_inputs.py` (29) - provenance,
+admitted-topic precedence and divergence reporting, no free-text promotion,
+refusal of an uncertain or `partial` upstream, disagreement, over-limit refusal,
+missing dependency row, dependency allowlist, downstream allowlist,
+summary-without-grant refusal, admission-RPC reconciliation contracts, plus live
+`run_coordinated_wave` cases for completed retrieval → drafting plan, missing
+topic → fail-closed hold, unreadable dependency row → hold, dependency allowlist
+denial → hold, uncertain retrieval → hold, and workspace isolation.
+
 ## 4.3 Exact activation conditions
 
 Both flags are environment variables read at call time, default **off**. Neither

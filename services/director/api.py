@@ -5037,7 +5037,8 @@ def create_app(director: Director, *, redis_client=None):
                 agent_ids=body.agent_ids, objectives=derived_objectives, inputs_by_agent=derived_inputs,
                 idempotency_prefix=body.idempotency_prefix, correlation_id=body.correlation_id,
                 timeout_seconds=body.timeout_seconds, director_id=_trusted_actor(request),
-                skill_service=skill_service if skill_wave_on else None)
+                skill_service=skill_service if skill_wave_on else None,
+                task_payloads_by_agent=task_payloads_by_agent)
             if prompt_composition is not None:
                 result["prompt_composition"] = prompt_composition
             return {"accepted": result.get("status") != "skill_gap_hold", **result}
