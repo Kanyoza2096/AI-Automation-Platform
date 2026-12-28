@@ -509,6 +509,11 @@ async def _run_wave_locked(
             timeout_seconds=timeout,
             max_run_seconds=max_run_seconds,
             wave_budget_seconds=timeout,
+            # This worker has authoritative per-agent adapter budgets, not the
+            # ordered provider fallback chain. The dispatch gate validates the
+            # former; route-chain deadline planning remains required when a
+            # caller supplies actual RouteAttempt records.
+            route_chain_required=False,
         )
     )
     if existing_wave is None and not admission_verdict.dispatch_permitted:
