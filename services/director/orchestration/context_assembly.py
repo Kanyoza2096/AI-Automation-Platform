@@ -97,13 +97,14 @@ class MissionContextRequest:
     vetoes: tuple[ReviewerVeto, ...] = ()
     precedent_limit: int = DEFAULT_LIMIT
     persona_resolver: Callable[[str], bool] | None = field(default=None, compare=False, repr=False)
+    require_route_attempts: bool = True
 
     def __post_init__(self) -> None:
         for name in ("mission_id", "workspace_id", "brief"):
             value = getattr(self, name)
             if not str(value or "").strip():
                 raise ContextAssemblyError(f"context_{name}_required")
-        if not self.route_attempts and not self.route_blockers:
+        if self.require_route_attempts and not self.route_attempts and not self.route_blockers:
             raise ContextAssemblyError("context_route_attempts_required")
         for blocker in self.route_blockers:
             if not isinstance(blocker, str) or not blocker.strip():
