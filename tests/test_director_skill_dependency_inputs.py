@@ -253,6 +253,8 @@ def test_bridge_reports_an_admitted_topic_that_differs_from_the_kb_selection():
     assert bridged.values == {}
     assert REASON_ADMITTED_TOPIC_DIVERGES in bridged.reason_codes
     assert [source.source for source in bridged.sources] == [SOURCE_UPSTREAM_KB]
+    # Conflicting request and KB subjects cannot reach planning/adapter context.
+    assert "topic" not in bridge.planning_inputs["agent-draft"]
 
 
 def test_bridge_uses_an_explicit_admitted_task_topic_when_inputs_lost_it():
@@ -460,6 +462,7 @@ def test_bridge_refuses_disagreeing_knowledge_base_topics():
     bridged = bridge.by_agent["agent-draft"]
     assert bridged.values == {}
     assert REASON_SOURCES_DISAGREE in bridged.reason_codes
+    assert "topic" not in bridge.planning_inputs["agent-draft"]
 
 
 def test_bridge_refuses_to_truncate_a_topic_over_the_skill_limit():
