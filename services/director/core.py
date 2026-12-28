@@ -580,6 +580,7 @@ class Director:
 
         self._loop_task: Optional[asyncio.Task] = None
         self._event_task: Optional[asyncio.Task] = None
+        self._leader_task: Optional[asyncio.Task] = None
         self._cognition_persistence_tasks: set[asyncio.Task] = set()
         self._cognition_memory_persistence_tails: Dict[str, asyncio.Task] = {}
         self._execution_semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_EXECUTIONS)
@@ -587,6 +588,16 @@ class Director:
         self._mission_owned_by_v2: set[str] = set()
         self._lock = asyncio.Lock()
         self._dependency_lock = asyncio.Lock()
+
+        # Single-leader coordination: only one Director instance dispatches waves.
+        # pg_try_advisory_xact_lock makes the lock transaction-scoped; a crashed
+        # leader never holds it past its transaction boundary.
+        self._leader_holder_id: Optional[str] = None
+        self._leader_ttl_seconds: int = 120
+        self._leader_hold_duration_seconds: float = 30.0
+        self._leader_last_acquired_monotonic: Optional[float] = None
+        self._instance_id: str = os.environ.get("DIRECTOR_INSTANCE_ID", str(uuid.uuid4())[:8])
+        self._workspace_id: Optional[str] = os.environ.get("DIRECTOR_WORKSPACE_ID") or None
 
         self.observers: Dict[str, FunctionObserver] = {}
         self.engine_discovery_report: dict = {
@@ -1358,6 +1369,7 @@ class Director:
         self.started = now()
         self._loop_task = asyncio.create_task(self._main_loop(), name="director-loop")
         self._event_task = asyncio.create_task(self._event_drain_loop(), name="director-events")
+        self._leader_task = asyncio.create_task(self._leadership_loop(), name="director-leadership")
         asyncio.create_task(self._startup())
         log.info("👔 Director v%s ONLINE", self.VERSION)
 
@@ -1366,7 +1378,7 @@ class Director:
             return
         log.info("Stopping Director...")
         self.running = False
-        for task in [self._loop_task, self._event_task]:
+        for task in [self._loop_task, self._event_task, self._leader_task]:
             if task and not task.done():
                 task.cancel()
                 try:
@@ -1375,6 +1387,7 @@ class Director:
                     pass
         self._loop_task = None
         self._event_task = None
+        self._leader_task = None
         pending_cognition_writes = set(self._cognition_persistence_tasks)
         if pending_cognition_writes:
             _, pending_cognition_writes = await asyncio.wait(
@@ -1412,6 +1425,103 @@ class Director:
             "learning_signals": len(self.learning_loop.signals),
         }
 
+    # ═════════════════════════════════════════════════════════════════════════════
+    # SINGLE-LEADER COORDINATION
+    # ═════════════════════════════════════════════════════════════════════════════
+
+    async def _try_acquire_leadership(self) -> bool:
+        """Attempt to become the single active Director leader.
+
+        Uses a PostgreSQL advisory lock so only one Director instance holds
+        leadership at a time. Returns True if this instance is now the leader,
+        False otherwise. Fails closed: any error means no leadership is claimed.
+        """
+        leader_key = f"{self._workspace_id or 'default'}:director-leader"
+        holder_id = f"{self._instance_id}:{os.getpid()}"
+
+        try:
+            acquired = await self.store.try_acquire_leader_lock(
+                leader_key=leader_key,
+                holder_id=holder_id,
+                ttl_seconds=self._leader_ttl_seconds,
+            )
+        except Exception as exc:
+            log.warning(
+                "Director: leadership acquisition failed closed: %s",
+                sanitize_error_message(exc),
+            )
+            return False
+
+        if acquired:
+            self._leader_holder_id = holder_id
+            self._leader_last_acquired_monotonic = time.monotonic()
+            log.info("Director: acquired leadership (holder=%s)", holder_id)
+            return True
+
+        self._leader_holder_id = None
+        self._leader_last_acquired_monotonic = None
+        return False
+
+    async def _release_leadership(self) -> None:
+        """Release the Director leadership lock if held by this instance."""
+        if not self._leader_holder_id:
+            return
+
+        holder_id = self._leader_holder_id
+        leader_key = f"{self._workspace_id or 'default'}:director-leader"
+
+        try:
+            released = await self.store.release_leader_lock(
+                leader_key=leader_key,
+                holder_id=holder_id,
+            )
+        except Exception as exc:
+            log.warning(
+                "Director: leadership release failed: %s",
+                sanitize_error_message(exc),
+            )
+            released = False
+
+        if released:
+            log.info("Director: released leadership (holder=%s)", holder_id)
+        else:
+            log.warning(
+                "Director: leadership release returned False (holder=%s, may have expired)",
+                holder_id,
+            )
+
+        self._leader_holder_id = None
+        self._leader_last_acquired_monotonic = None
+
+    async def _leadership_loop(self) -> None:
+        """Continuously maintain leadership for this Director instance.
+
+        Attempts to acquire the leadership lock on every iteration. Non-leaders
+        skip wave dispatch in _main_loop.
+        """
+        while self.running:
+            try:
+                acquired = await self._try_acquire_leadership()
+                if not acquired:
+                    await asyncio.sleep(min(self.interval, 5))
+                    continue
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                log.warning(
+                    "Director: leadership loop error: %s",
+                    sanitize_error_message(exc),
+                )
+                await asyncio.sleep(min(self.interval, 5))
+                continue
+
+            await asyncio.sleep(min(self.interval, self._leader_hold_duration_seconds))
+
+        try:
+            await self._release_leadership()
+        except Exception:
+            pass
+
     async def _main_loop(self) -> None:
         last_minute = None
         while self.running:
@@ -1438,7 +1548,10 @@ class Director:
                 self._consecutive_failures = 0
                 if self.last_plan is None or (now() - self.last_plan).total_seconds() >= 1800:
                     await self._build_plan_async()
-                await self._execute_due_async()
+                if self._leader_holder_id:
+                    await self._execute_due_async()
+                else:
+                    log.debug("Director: not leader, skipping wave dispatch")
                 if self._mission_approval_reconciliation_scan_pending or self._mission_approval_reconciliation_pending:
                     await self._reconcile_mission_approvals(
                         include_all=self._mission_approval_reconciliation_scan_pending
