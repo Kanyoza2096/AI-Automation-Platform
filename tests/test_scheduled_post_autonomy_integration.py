@@ -9,13 +9,15 @@ The suite uses a disposable local PostgreSQL database and composes:
         -> real ScheduledMissionProposalProcessor.process (blocked-policy path)
         -> durable proposal persistence and replay acknowledgement
 
-A separate HTTP test invokes the registered Director publish-handoff endpoint
-and proves that a non-finalized mission is rejected before plan lookup or any
-publish side effect. The outbox lifecycle test composes the real publish
-outbox and finalizer, but deliberately constructs the internal authorization
-receipt/handoff payload directly rather than claiming to test a successful
-HTTP handoff route. External social-provider execution is intercepted below
-the Action Kernel, and an outbound-socket guard rejects non-loopback traffic.
+The registered Director publish-handoff HTTP endpoint is exercised for both
+rejection and successful queue admission. The success case validates the
+persisted mission/source/task/evidence and workload-grant contracts, issues
+the real internal authorization decision, writes to the real PostgreSQL
+publish outbox, links the exact scheduled_posts row, and records the receipt.
+Only the canonical-pipeline connector adapter is replaced with a test adapter;
+no social provider is called. The outbox worker/finalizer lifecycle is also
+exercised against real SQL functions with provider execution intercepted below
+the Action Kernel and non-loopback outbound networking blocked.
 
 The production feature flag is enabled only inside the test process. No
 production environment, database, or social account is touched.
