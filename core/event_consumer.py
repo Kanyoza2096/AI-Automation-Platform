@@ -60,9 +60,11 @@ class EventConsumer:
         supabase_client=None,
         *,
         sleep_func: Optional[Callable[[float], None]] = None,
+        scheduled_mission_processor_factory: Optional[Callable[..., Any]] = None,
     ):
         self.shared_bus = shared_bus
         self.supabase = supabase_client
+        self._scheduled_mission_processor_factory = scheduled_mission_processor_factory
 
         self._running = False
         self._thread = None
@@ -483,10 +485,13 @@ class EventConsumer:
                 # behind the separate workload flag, brand allowlist, and live
                 # workload grant, dispatch a bounded advisory swarm. Any publish
                 # handoff remains a separate capability and Action Kernel path.
-                from services.director.scheduled_mission_processor import (
-                    ScheduledMissionProposalProcessor,
-                )
-                processor = ScheduledMissionProposalProcessor(
+                processor_factory = self._scheduled_mission_processor_factory
+                if processor_factory is None:
+                    from services.director.scheduled_mission_processor import (
+                        ScheduledMissionProposalProcessor,
+                    )
+                    processor_factory = ScheduledMissionProposalProcessor
+                processor = processor_factory(
                     director_store=store,
                     supabase_client=supabase,
                 )

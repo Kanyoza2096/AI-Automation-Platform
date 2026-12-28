@@ -494,6 +494,11 @@ class ScheduledMissionProposalProcessor:
         )
         if row.get("request_fingerprint") != request_fingerprint:
             raise ScheduledProposalValidationError("scheduled_proposal_request_fingerprint_conflict")
+        # A durable blocked proposal is terminal for this request. A replay
+        # must acknowledge the already-recorded policy outcome instead of
+        # trying to claim a request whose inbox row is no longer claimable.
+        if row.get("status") == "blocked":
+            return True
         if row.get("status") == "review_required" and isinstance(row.get("payload"), Mapping):
             action_type = (
                 "manual_content_research"
