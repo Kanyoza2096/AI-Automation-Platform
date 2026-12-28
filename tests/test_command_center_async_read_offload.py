@@ -19,7 +19,7 @@ def _function(module, name):
 
 def _awaited_calls(function):
     return {
-        node.func.id
+        node.value.func.id
         for node in ast.walk(function)
         if isinstance(node, ast.Await)
         and isinstance(node.value, ast.Call)
