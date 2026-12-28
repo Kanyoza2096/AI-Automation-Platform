@@ -12,6 +12,7 @@ on:
       - "routes/command_center_routes.py"
       - "api/routers/system.py"
       - "tests/test_evidence_provenance.py"
+      - "tests/test_command_center_async_read_offload.py"
       - ".github/workflows/command-center-evidence-provenance.yml"
   workflow_dispatch:
 
@@ -30,5 +31,5 @@ jobs:
         run: python -m pip install "pytest>=8.0"
       - name: Compile changed modules
         run: python -m py_compile core/evidence_provenance.py routes/command_center_routes.py api/routers/system.py
-      - name: Run provenance regression tests
-        run: python -m pytest tests/test_evidence_provenance.py -q
+      - name: Run provenance and ASGI offload regression tests
+        run: python -m pytest tests/test_evidence_provenance.py tests/test_command_center_async_read_offload.py -q
