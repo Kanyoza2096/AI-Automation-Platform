@@ -119,6 +119,7 @@ class AdmissionRequest:
     wave_budget_seconds: float
     route_attempts: tuple[RouteAttempt, ...] = ()
     route_blockers: tuple[str, ...] = ()
+    route_chain_required: bool = True
     sector: str = ""
     capabilities: tuple[str, ...] = ()
     role_plan: Any | None = None
@@ -155,6 +156,7 @@ def evaluate(
         route_attempts=request.route_attempts,
         wave_budget_seconds=request.wave_budget_seconds,
         route_blockers=request.route_blockers,
+        require_route_attempts=request.route_chain_required,
         sector=request.sector,
         capabilities=request.capabilities,
         role_plan=request.role_plan,
