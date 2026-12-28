@@ -689,9 +689,15 @@ def _skill_wave_integration_enabled() -> bool:
     }
 
 
-def _skill_gap_hold_response(*, mission_id: str, workspace_id: str, hold: Any) -> dict[str, Any]:
+def _skill_gap_hold_response(
+    *,
+    mission_id: str,
+    workspace_id: str,
+    hold: Any,
+    input_bridge: Any | None = None,
+) -> dict[str, Any]:
     """An explicit hold. No claim, no adapter call and no fabricated agent."""
-    return {
+    response = {
         "mission_id": mission_id,
         "workspace_id": workspace_id,
         "status": STATUS_SKILL_GAP_HOLD,
@@ -703,6 +709,11 @@ def _skill_gap_hold_response(*, mission_id: str, workspace_id: str, hold: Any) -
         "requires_operator_attention": True,
         "skill_wave": hold.to_operator_view(),
     }
+    if input_bridge is not None:
+        # Provenance of the inputs the planner did see: which fields were
+        # bridged, from where, and why a bridge was refused.
+        response["skill_input_bridge"] = input_bridge.to_operator_view()
+    return response
 
 
 def _skill_wave_fail_closed_response(
@@ -758,12 +769,18 @@ async def run_coordinated_wave(
     claim_lease_seconds: int = DEFAULT_CLAIM_LEASE_SECONDS,
     max_parallel_agents: int = MAX_PARALLEL_AGENTS,
     skill_service: Any | None = None,
+    task_payloads_by_agent: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run a bounded wave through the colony, then the real dispatch path.
 
     ``run_spawned_wave`` remains the only executor. This function adds durable
     claims, peer context, and result publication around it. It never dispatches
     an agent the Director did not already spawn.
+
+    ``task_payloads_by_agent`` carries the already-loaded admitted task payloads.
+    They are read-only evidence for the deterministic skill-input bridge: an
+    explicit structured ``topic`` on the admitted task is used when the dispatch
+    inputs lost it. Nothing here writes to them.
     """
     if not str(workspace_id or "").strip() or not str(mission_id or "").strip():
         raise MissionTransitionRejected("workspace_mission_identity_required")
@@ -932,6 +949,11 @@ async def run_coordinated_wave(
                 if isinstance(persisted_summary.get("skill_plan"), Mapping)
                 else None
             ),
+            "skill_input_bridge": (
+                dict(persisted_summary.get("skill_input_bridge"))
+                if isinstance(persisted_summary.get("skill_input_bridge"), Mapping)
+                else None
+            ),
             "colony": {
                 "schema_version": COLONY_SCHEMA,
                 "replayed": True,
@@ -983,6 +1005,7 @@ async def run_coordinated_wave(
         }
 
     skill_wave = None
+    input_bridge = None
     if _skill_wave_integration_enabled():
         # Once the rollout flag is enabled the wave must bind every selected
         # agent to an ACTIVE trusted native skill and pass through the execution
@@ -1004,14 +1027,24 @@ async def run_coordinated_wave(
                 SkillWaveHold,
                 build_wave_skill_plan,
             )
+            from ..skills.dependency_inputs import bridge_downstream_task_inputs
 
+            # Bridge only inputs that genuinely exist (a completed Knowledge
+            # Base contribution's selected topic, or an explicit topic on the
+            # admitted task) before the planner validates required inputs. The
+            # admitted inputs remain the durable request identity.
+            input_bridge = bridge_downstream_task_inputs(
+                inputs_by_agent=inputs_by_agent or {},
+                snapshot=snapshot,
+                task_payloads_by_agent=task_payloads_by_agent,
+            )
             skill_wave = build_wave_skill_plan(
                 skill_service,
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 agents={agent.agent_id: agent for agent in decision.selected},
                 objectives=objectives,
-                inputs_by_agent=inputs_by_agent or {},
+                inputs_by_agent=input_bridge.planning_inputs,
                 tasks=tasks,
                 budget_seconds=timeout_seconds,
                 max_budget_seconds=MAX_SKILL_WAVE_SECONDS,
@@ -1021,6 +1054,7 @@ async def run_coordinated_wave(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 hold=hold,
+                input_bridge=input_bridge,
             )
         except Exception as exc:
             # A planning infrastructure failure is not a capability gap and must
@@ -1130,6 +1164,23 @@ async def run_coordinated_wave(
             stable_inputs, _coordination_agents(selected_agents)
         )
 
+        # Deliver the same bridged values the planner validated to the adapter.
+        # They are derived context (never part of the durable fingerprint) and an
+        # admitted value is never overwritten. They go first so the runtime's
+        # bounded input mapping (first 20 keys) cannot drop a required input.
+        if input_bridge is not None:
+            for bridged_agent_id, bridged in input_bridge.by_agent.items():
+                if not bridged.values or bridged_agent_id not in dispatch_inputs:
+                    continue
+                existing = dispatch_inputs[bridged_agent_id]
+                merged_dispatch = {
+                    key: value
+                    for key, value in bridged.values.items()
+                    if key not in existing
+                }
+                merged_dispatch.update(existing)
+                dispatch_inputs[bridged_agent_id] = merged_dispatch
+
         # Pass upstream task evidence to downstream agents. This is derived
         # context (not part of the durable fingerprint) and only runs when a
         # skill plan is bound, so the pre-integration path is unchanged.
@@ -1154,6 +1205,9 @@ async def run_coordinated_wave(
             timeout_seconds=effective_timeout,
             director_id=director_id,
             skill_wave_plan=skill_wave,
+            skill_input_bridge=(
+                input_bridge.to_operator_view() if input_bridge is not None else None
+            ),
         )
 
         # Publish through the blackboard contract. A concurrent admission returns

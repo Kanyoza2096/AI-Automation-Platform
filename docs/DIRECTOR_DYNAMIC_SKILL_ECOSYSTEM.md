@@ -253,6 +253,51 @@ Tests: `tests/test_director_skill_wave_advisory.py` (unit + live
 `run_coordinated_wave` proving the downstream adapter receives the evidence and
 the advisory block is recorded and inadmissible).
 
+### Dependency input bridge (planning-time `topic`)
+
+`services/director/skills/dependency_inputs.py` closes a gap that evidence
+passing cannot: `wave_advisory` appends to `source_material` **after** planning,
+so a second wave could not satisfy a manifest-required input that the completed
+first wave had already produced.
+
+Production trace (2026-12-28): a two-task plan (Knowledge Base retrieval →
+`content.draft_text`) executed as two waves. The retrieval wave completed. The
+drafting wave then planned alone, `topic` was absent from the admitted
+`inputs_preview` (migration 246 persists brand identity and editorial context),
+and both `director_skill_plans` rows were BLOCKED with
+`required_input_unavailable:topic` under `max_steps=1`,
+`knowledge_base_only=true`, `allow_external_research=false`.
+
+The bridge runs inside `run_coordinated_wave`, before `build_wave_skill_plan`, and
+derives only inputs that genuinely exist:
+
+| Source | Read from | Notes |
+| --- | --- | --- |
+| `upstream_knowledge_base_contribution` | the `KB_TOPIC:` line of a completed/partial advisory-only contribution from the exact `knowledge_base` / `knowledge.retrieve_brand_material` specialist on a declared `depends_on` task | mirrors `_completed_advisory_dependency_contribution`: contribution entry + persisted agent row + that row's own grant, plus the downstream task's `allowed_specialists` when the payload is supplied |
+| `admitted_task_topic` | an explicit structured `topic` on the admitted task payload | used only when the dispatch inputs lost it |
+
+It never derives a topic from free text: the task `title`, `description`,
+composed objective and the mission's scheduled-post caption are instructions, not
+subjects. A topic longer than the skill's 300-char input limit is refused rather
+than truncated. Two different Knowledge Base selections across two dependencies
+are reported as `topic_sources_disagree` instead of silently picking one. An
+`outcome_unknown` / `needs_reconciliation` upstream is never a source and is
+never retried.
+
+Bridged values are delivered to the planner and to the adapter as derived
+context; the admitted inputs stay the durable request identity. Provenance is
+recorded in `skill_input_bridge` on the wave result, in the durable wave summary,
+and on a `skill_gap_hold` response (including refusal reason codes). No new
+authority: `publish_permitted=false`, `execution_authority_granted=false`,
+`authority=advisory_only`.
+
+Tests: `tests/test_director_skill_dependency_inputs.py` (16) - provenance,
+admitted-topic precedence, no free-text promotion, refusal of an uncertain
+upstream, disagreement, over-limit refusal, specialist-grant enforcement, plus
+live `run_coordinated_wave` cases for completed retrieval → drafting plan,
+missing topic → fail-closed hold, uncertain retrieval → hold, and workspace
+isolation.
+
 ## 4.3 Exact activation conditions
 
 Both flags are environment variables read at call time, default **off**. Neither
