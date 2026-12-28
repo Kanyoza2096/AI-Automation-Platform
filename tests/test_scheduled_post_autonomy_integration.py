@@ -214,6 +214,7 @@ _ALLOWED_COLUMNS = {
         "consecutive_not_found",
     },
     "director_scheduled_mission_requests": {"*"},
+    "director_scheduled_mission_proposals": {"*"},
 }
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -608,6 +609,33 @@ def _seed_due_post(conn, *, caption=CAPTION):
     return post_id, scheduled_for
 
 
+def _patch_real_director_processor(monkeypatch, shim, consumer):
+    """Use the production proposal processor, with only brand policy made deterministic."""
+    import services.director as director_package
+    from services.director.scheduled_mission_processor import ScheduledMissionProposalProcessor
+
+    director = SimpleNamespace(store=SimpleNamespace(supabase=shim))
+
+    async def fake_get_director():
+        return director
+
+    def processor_factory(*, director_store, supabase_client):
+        # Intake has already persisted the request and atomically moved the
+        # scheduled_posts row. Make the existing brand inactive before the
+        # real processor reads it, exercising its durable blocked-proposal
+        # branch without an LLM call, swarm dispatch, or external side effect.
+        supabase_client.table("brands").update({"status": "inactive"}).eq(
+            "id", BRAND
+        ).eq("workspace_id", WORKSPACE).execute()
+        return ScheduledMissionProposalProcessor(
+            director_store=director_store,
+            supabase_client=supabase_client,
+        )
+
+    monkeypatch.setattr(director_package, "get_director", fake_get_director)
+    consumer._scheduled_mission_processor_factory = processor_factory
+
+
 def _patch_director_seams(monkeypatch, shim):
     import services.director as director_package
     import services.director.scheduled_mission_processor as processor_module
@@ -682,6 +710,24 @@ _RPC_SQL = {
     "record_director_scheduled_post_mission_request": (
         "SELECT public.record_director_scheduled_post_mission_request(%s, %s) AS receipt",
         ("p_request", "p_lease_token"),
+        "scalar",
+    ),
+    "claim_director_scheduled_mission_request": (
+        "SELECT public.claim_director_scheduled_mission_request(%s, %s, %s) AS receipt",
+        ("p_workspace_id", "p_request_id", "p_lease_seconds"),
+        "scalar",
+    ),
+    "record_director_scheduled_mission_proposal": (
+        "SELECT public.record_director_scheduled_mission_proposal(%s, %s, %s, %s, %s, %s, %s) AS receipt",
+        (
+            "p_workspace_id", "p_request_id", "p_processing_token",
+            "p_proposal_id", "p_proposal_fingerprint", "p_status", "p_payload",
+        ),
+        "scalar",
+    ),
+    "release_director_scheduled_mission_request": (
+        "SELECT public.release_director_scheduled_mission_request(%s, %s, %s) AS receipt",
+        ("p_workspace_id", "p_request_id", "p_processing_token"),
         "scalar",
     ),
     "record_director_scheduled_mission_intake_hold": (
@@ -835,6 +881,56 @@ def test_scheduler_to_inbox_preserves_identity_lease_and_idempotent_intake(
 # ═══════════════════════════════════════════════════════════════════════════
 # 2. Lease and source identity are enforced by the real SQL functions
 # ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_real_proposal_processor_persists_blocked_result_and_acknowledges_replay(
+    wired, monkeypatch
+):
+    """Exercise EventConsumer -> the real processor -> durable proposal SQL."""
+    shim = wired
+    with psycopg.connect(DSN) as conn:
+        post_id, _ = _seed_due_post(conn)
+    ctx = _claim_and_emit(monkeypatch, shim)
+    _patch_real_director_processor(monkeypatch, shim, ctx["consumer"])
+
+    assert ctx["consumer"]._handle_scheduled_content_mission_request(
+        dict(ctx["payload"])
+    ) is True
+
+    request = dict(ctx["payload"])
+    request.pop("_source_claim", None)
+    with psycopg.connect(DSN) as conn:
+        proposal = _row(
+            conn,
+            "SELECT * FROM public.director_scheduled_mission_proposals WHERE request_id = %s",
+            (request["request_id"],),
+        )
+        inbox = _row(
+            conn,
+            "SELECT * FROM public.director_scheduled_mission_requests WHERE request_id = %s",
+            (request["request_id"],),
+        )
+        source = _row(
+            conn, "SELECT * FROM public.scheduled_posts WHERE id = %s", (post_id,)
+        )
+
+    assert proposal is not None
+    assert proposal["status"] == "blocked"
+    assert proposal["payload"]["block_reasons"] == ["brand_not_active_at_processing_time"]
+    assert inbox["status"] == "blocked"
+    assert source["status"] == "director_pending"
+
+    # A durable terminal policy outcome is acknowledged on replay; it is not
+    # re-claimed, re-planned, or duplicated.
+    assert ctx["consumer"]._handle_scheduled_content_mission_request(
+        dict(ctx["payload"])
+    ) is True
+    with psycopg.connect(DSN) as conn:
+        count = conn.execute(
+            "SELECT count(*) FROM public.director_scheduled_mission_proposals WHERE request_id = %s",
+            (request["request_id"],),
+        ).fetchone()[0]
+    assert count == 1
 
 
 def test_stale_lease_is_acknowledged_without_consuming_the_source(
