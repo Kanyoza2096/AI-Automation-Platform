@@ -239,7 +239,7 @@ async def command_center_situation(request: Request):
     """Compact operator situation summary. Read-only. Never executes."""
     workspace_id = _workspace_id(request)
     try:
-        sources = _sources(request)
+        sources = await _sources_async(request)
         truth_sections = sources.pop("_truth_sections", None)
         if truth_sections is not None:
             sections = {key: value.as_dict() for key, value in truth_sections.items()}
