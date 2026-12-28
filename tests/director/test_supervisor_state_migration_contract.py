@@ -94,3 +94,10 @@ def test_unknown_cycle_operator_reconciliation_is_evidence_bound_and_idempotent(
     assert "director_supervisor_reconciliation_version_conflict" in sql
     assert "director_supervisor_reconciliation_partial_commit_artifacts" in sql
     assert "pg_advisory_xact_lock(hashtextextended(transition_key, 0))" in sql
+
+
+def test_receipt_primary_key_is_scoped_to_supervision_cycle():
+    sql = (ROOT / "migrations" / "199_director_supervisor_cycle_scoped_receipts.sql").read_text(encoding="utf-8")
+    assert "DROP CONSTRAINT IF EXISTS director_supervisor_observation_receipts_pkey" in sql
+    assert "DROP CONSTRAINT IF EXISTS director_supervisor_receipts_cycle_id_unique" in sql
+    assert "PRIMARY KEY (cycle_id, receipt_id)" in sql

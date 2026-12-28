@@ -21,6 +21,7 @@ from psycopg.types.json import Jsonb
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "migrations" / "197_director_persistent_supervisor_state.sql"
 MIGRATION_FIX = ROOT / "migrations" / "198_director_supervisor_digest_delimiter.sql"
+MIGRATION_RECEIPT_IDENTITY = ROOT / "migrations" / "199_director_supervisor_cycle_scoped_receipts.sql"
 
 
 @pytest.fixture(scope="session")
@@ -48,6 +49,7 @@ def supervisor_pg_dsn():
         # Applying the migration here tests real DDL/RPC behavior, not SQL text.
         conn.execute(MIGRATION.read_text(encoding="utf-8"))
         conn.execute(MIGRATION_FIX.read_text(encoding="utf-8"))
+        conn.execute(MIGRATION_RECEIPT_IDENTITY.read_text(encoding="utf-8"))
 
     return dsn
 
@@ -863,3 +865,69 @@ def test_concurrent_supervisor_instances_cannot_reserve_distinct_cycles_at_same_
             (supervisor_id,),
         ).fetchone()
     assert persisted == (1, "running", 1)
+
+
+def test_same_stable_observation_can_be_committed_in_distinct_cycles(supervisor_pg_dsn):
+    """Stable source observation IDs may recur across cycle-scoped receipt journals."""
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    first_cycle = f"cycle-{uuid.uuid4().hex}"
+    second_cycle = f"cycle-{uuid.uuid4().hex}"
+    stable_receipt_id = "platform-service-observation-stable-revision-7"
+
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        first_reservation = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="platform",
+            scope_id="platform", workspace_id=None, expected_version=0,
+            cycle_id=first_cycle, idempotency_key="observation-cycle-one",
+            fingerprint="1" * 64,
+        )
+        conn.commit()
+        assert first_reservation["status"] == "running"
+
+        first_receipt = _receipt(stable_receipt_id)
+        first_commit = _commit(
+            conn, supervisor_id=supervisor_id, scope_type="platform",
+            scope_id="platform", cycle_id=first_cycle, expected_version=1,
+            checkpoint_id=f"checkpoint:{first_cycle}",
+            assessment_id=f"assessment:{first_cycle}",
+            receipts=[first_receipt], receipt_ids=[stable_receipt_id],
+        )
+        conn.commit()
+        assert first_commit["committed"] is True
+
+        second_reservation = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="platform",
+            scope_id="platform", workspace_id=None, expected_version=2,
+            cycle_id=second_cycle, idempotency_key="observation-cycle-two",
+            fingerprint="2" * 64,
+        )
+        conn.commit()
+        assert second_reservation["status"] == "running"
+
+        second_receipt = _receipt(stable_receipt_id)
+        second_commit = _commit(
+            conn, supervisor_id=supervisor_id, scope_type="platform",
+            scope_id="platform", cycle_id=second_cycle, expected_version=3,
+            checkpoint_id=f"checkpoint:{second_cycle}",
+            assessment_id=f"assessment:{second_cycle}",
+            receipts=[second_receipt], receipt_ids=[stable_receipt_id],
+        )
+        conn.commit()
+        assert second_commit["committed"] is True
+
+        persisted = conn.execute(
+            """
+            SELECT cycle_id, receipt_id
+              FROM public.director_supervisor_observation_receipts
+             WHERE supervisor_id = %s
+               AND scope_type = 'platform'
+               AND scope_id = 'platform'
+               AND receipt_id = %s
+             ORDER BY cycle_id
+            """,
+            (supervisor_id, stable_receipt_id),
+        ).fetchall()
+        assert set(persisted) == {
+            (first_cycle, stable_receipt_id),
+            (second_cycle, stable_receipt_id),
+        }
