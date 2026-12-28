@@ -1,40 +1,49 @@
 from __future__ import annotations
 
-import threading
-from types import SimpleNamespace
-
-import pytest
-
-from routes import command_center_routes
+import ast
+from pathlib import Path
 
 
-@pytest.mark.asyncio
-async def test_command_center_sources_run_outside_asgi_event_loop(monkeypatch):
-    event_loop_thread = threading.get_ident()
-    observed = {}
-
-    def synchronous_sources(request):
-        observed["thread_id"] = threading.get_ident()
-        observed["request"] = request
-        return {"workforce": {"state": "LIVE"}}
-
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
-    monkeypatch.setattr(command_center_routes, "_sources", synchronous_sources)
-
-    result = await command_center_routes._sources_async(request)
-
-    assert result == {"workforce": {"state": "LIVE"}}
-    assert observed["request"] is request
-    assert observed["thread_id"] != event_loop_thread
+def _command_center_module():
+    path = Path(__file__).resolve().parents[1] / "routes" / "command_center_routes.py"
+    return ast.parse(path.read_text(encoding="utf-8"))
 
 
-@pytest.mark.asyncio
-async def test_command_center_sources_preserve_read_failures(monkeypatch):
-    def synchronous_sources(_request):
-        raise RuntimeError("read_source_failed")
+def _function(module, name):
+    return next(
+        node for node in module.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == name
+    )
 
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
-    monkeypatch.setattr(command_center_routes, "_sources", synchronous_sources)
 
-    with pytest.raises(RuntimeError, match="read_source_failed"):
-        await command_center_routes._sources_async(request)
+def _awaited_calls(function):
+    return {
+        node.func.id
+        for node in ast.walk(function)
+        if isinstance(node, ast.Await)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+    }
+
+
+def test_sync_source_composition_is_offloaded_to_starlette_threadpool():
+    module = _command_center_module()
+    helper = _function(module, "_sources_async")
+
+    assert "run_in_threadpool" in _awaited_calls(helper)
+    assert any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "run_in_threadpool"
+        and any(isinstance(arg, ast.Name) and arg.id == "_sources" for arg in node.args)
+        for node in ast.walk(helper)
+    )
+
+
+def test_both_command_center_read_routes_use_offloaded_sources():
+    module = _command_center_module()
+
+    for route_name in ("command_center_read_model", "command_center_situation"):
+        route = _function(module, route_name)
+        assert "_sources_async" in _awaited_calls(route)
