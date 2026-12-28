@@ -117,6 +117,17 @@ CREATE TABLE public.brands (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
+    name TEXT,
+    slug TEXT,
+    tone TEXT,
+    language TEXT,
+    audience_description TEXT,
+    style_category TEXT,
+    custom_style_guide TEXT,
+    hashtags JSONB,
+    topic_categories JSONB,
+    custom_topics JSONB,
+    posting_schedule JSONB,
     UNIQUE (workspace_id, id)
 );
 
@@ -191,7 +202,11 @@ def schema():
 # ═══════════════════════════════════════════════════════════════════════════
 
 _ALLOWED_COLUMNS = {
-    "brands": {"id", "workspace_id", "status"},
+    "brands": {
+        "id", "workspace_id", "status", "name", "slug", "tone", "language",
+        "audience_description", "style_category", "custom_style_guide",
+        "hashtags", "topic_categories", "custom_topics", "posting_schedule",
+    },
     "automation_jobs": {
         "id", "workspace_id", "brand_id", "job_id", "idempotency_key",
         "status", "platform_post_id", "result", "social_account_id",
