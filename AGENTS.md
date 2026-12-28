@@ -827,3 +827,18 @@ mission admission.
 - This section is appended at the end of the file on purpose: docs-only status PR
   #946 (`auto/gap-0-20261226`) is still open and unmerged and inserts its note
   mid-file, so keeping this note at EOF lets both merge without a conflict.
+
+## Gap run status (2026-12-28)
+
+- 2026-12-28 (gap run): no gap open, no code change. Pre-flight gate found
+  exactly one open `auto/*` PR against `staging`: #933 (`auto/gap-3-20261225`,
+  P1-7), still OPEN `CONFLICTING`/`DIRTY` (1 commit, head `3d226c3`), so P1-7
+  stays DELIVERED-AWAITING-REVIEW and was not duplicated. P1-5
+  (`orchestration/dispatch_slo.py`) and P1-6 (advisory-calibration tie-break in
+  `cognition/engine.py::_rank_sort_key`) are merged and re-verified on `staging`
+  @ `61f2238`: 31 passed across `test_director_dispatch_slo.py`,
+  `test_director_dispatch_slo_api.py`, `test_director_advisory_calibration.py`.
+  `stall_alarm.py` and `KDO_DIRECTOR_STALL_ALARM_ENABLED` remain absent from
+  `staging`. P1-3 stays BLOCKED (needs a staging PostgreSQL instance plus live
+  dispatch/requeue changes). Only actionable item remains #933's rebase, which
+  its author must do.
