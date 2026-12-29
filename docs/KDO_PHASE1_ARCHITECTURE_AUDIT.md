@@ -112,7 +112,17 @@ Confidence: **VERIFIED** = no static importer *and* no string reference outside 
 **STRONG** = no static importer but referenced by a test or CI job that must move with it;
 **WEAK** = reachable through a path this analysis cannot see; needs runtime confirmation.
 
-### 5.1 Card Renderer cluster — STRONG (user reports it unused; code agrees, one caveat)
+### 5.1 Card Renderer cluster — STRONG (user reports it unused; code agrees, one caveat) — CORRECTED: KEEP
+
+> **Correction (2026-12-29).** The table below came from a top-level `import` scan
+> and missed the function-local imports that reach this cluster.
+> `domain/publishing/canonical_pipeline.py`, `core/render_queue.py` and
+> `services/content_engine.py` all import the renderer inside a function body, and
+> `scripts/audit_import_reachability.py` resolves them: the cluster is reachable
+> from `lifecycle`, and the renderer is the deterministic image fallback on the
+> live publish path. It is **not** a retirement candidate. See
+> `docs/KDO_PHASE3_RETIREMENT_LEDGER.md`. The rest of this section is kept as
+> originally written, for the record.
 
 | Module | Static importers | String references | Notes |
 | --- | --- | --- | --- |
