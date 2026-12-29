@@ -1,17 +1,20 @@
-"""Contract tests for the dedicated automation process.
+"""Contract tests for the automation process (one service, two processes).
 
-Three things must stay true, because each of them was false before:
+The approved topology is: the existing KDO service runs ``web`` plus exactly one
+slim ``automation`` process under the same honcho supervisor and memory limit.
 
-1. A dedicated process runs the governed Action Outbox drainer, and the topology
-   registry records where it is hosted. ``services/action_outbox_worker`` documents
-   that the web process must never import it, so without that process nothing
-   drains ``action_outbox`` in production. The honcho manifest itself stays
-   web-only (512 MiB budget), so the drainer is hosted externally and that host
-   is declared, not assumed.
-2. That process is slim: it must not boot infrastructure, or the publish outbox
-   drainer, SLO monitor, sector reconcilers and event consumers would each run
+What these tests defend:
+
+1. The manifest launches exactly those two processes, and the automation process
+   is the governed drainer module, never an HTTP server.
+2. The process is slim: it never boots infrastructure, so the publish outbox
+   drainer, SLO monitor, sector reconcilers and event consumers are not started
    twice.
-3. It fails closed: no durable database means no execution.
+3. A failing loop or an unconfigured database degrades the process and is
+   reported through health evidence. It never exits, because honcho terminates
+   every child when one exits and that would take the web app down.
+4. The worker consumes governed work only: it admits no missions, holds no
+   Director role and has no publishing authority of its own.
 """
 import asyncio
 import pathlib
@@ -37,34 +40,45 @@ def _procfile_commands() -> dict:
     return commands
 
 
-# ── deployment manifest ────────────────────────────────────────────────────────
+# ── deployment manifest ───────────────────────────────────────────────────────
 
 
-def test_manifest_stays_web_only():
-    """RAM policy from #971: honcho launches the web process and nothing else."""
+def test_manifest_launches_web_and_one_automation_process():
     commands = _procfile_commands()
-    assert list(commands) == ["web"], commands
+    assert list(commands) == ["web", "automation"], commands
+    assert "workers.automation_worker" in commands["automation"]
     assert "automation_worker" not in commands["web"]
 
 
-def test_automation_host_is_declared_in_the_topology_registry():
-    from services import scheduler_registry as registry
-
-    hosted = {name: reason for name, reason in registry.EXTERNAL_HOSTS.items()}
-    for loop in ("action_outbox", "business_automation"):
-        assert "workers.automation_worker" in hosted[loop], hosted[loop]
-
-
 def test_automation_launcher_does_not_serve_http():
+    command = _procfile_commands()["automation"]
+    assert "gunicorn" not in command
+    assert "kdo_process_launcher" not in command
     source = AUTOMATION_SOURCE.read_text()
     assert "gunicorn" not in source
     assert "kdo_process_launcher" not in source
+
+
+def test_automation_loops_are_manifest_owned_not_external():
+    from services import scheduler_registry as registry
+
+    assert registry.PROCFILE_OWNER_MAP.get("automation") == registry.OWNER_AUTOMATION
+    assert "action_outbox" not in registry.EXTERNAL_HOSTS
+    assert "business_automation" not in registry.EXTERNAL_HOSTS
+    owners = registry.declared_owners(PROCFILE.read_text())
+    assert {registry.OWNER_WEB, registry.OWNER_AUTOMATION} <= owners
 
 
 # ── slim startup contract (static) ────────────────────────────────────────────
 
 FORBIDDEN_IMPORTS = ("lifecycle", "workers.runtime", "services.kdo_process_launcher")
 FORBIDDEN_USAGE = ("boot_infrastructure", "run_service")
+FORBIDDEN_AUTHORITY = (
+    "services.director",
+    "publish_handoff",
+    "admit_mission",
+    "admission",
+)
 
 
 def _imported_modules(path: pathlib.Path) -> set[str]:
@@ -105,6 +119,14 @@ def test_slim_modules_never_boot_infrastructure(source):
     assert used == set(), f"{source.name} calls infrastructure boot: {sorted(used)}"
 
 
+def test_automation_process_holds_no_authority_of_its_own():
+    text = AUTOMATION_SOURCE.read_text()
+    offenders = [token for token in FORBIDDEN_AUTHORITY if token in text]
+    assert offenders == [], f"automation worker references authority surfaces: {offenders}"
+    imported = _imported_modules(AUTOMATION_SOURCE)
+    assert not {m for m in imported if m.startswith("services.director")}, sorted(imported)
+
+
 def test_web_boot_modules_never_import_the_drainer():
     for name in ("main.py", "lifecycle.py"):
         text = (ROOT / name).read_text()
@@ -130,15 +152,93 @@ def test_importing_the_automation_process_pulls_in_no_web_stack():
     assert result.stdout.strip() == "", f"unexpected heavy imports: {result.stdout.strip()}"
 
 
-# ── fail-closed ───────────────────────────────────────────────────────────────
+def test_heavy_dependencies_stay_lazy():
+    """Action Kernel and the recovery modules must not load before they are needed."""
+    code = (
+        "import sys, workers.automation_worker\n"
+        "heavy = [m for m in ("
+        "'services.action_kernel', 'services.v67_recovery_lifecycle',"
+        "'services.autonomous_exception_recovery', 'services.business_automation',"
+        "'core.publish_outbox') if m in sys.modules]\n"
+        "print(','.join(heavy))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120,
+        env={"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin:/usr/local/bin"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "", f"eagerly imported: {result.stdout.strip()}"
 
 
-def test_run_refuses_to_start_without_a_durable_database(monkeypatch):
+# ── supervision: never exit, always report ────────────────────────────────────
+
+
+def test_missing_database_degrades_instead_of_exiting(monkeypatch, tmp_path):
     import workers.automation_worker as aw
 
+    monkeypatch.setattr(aw, "DB_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(aw, "HEALTH_FILE", tmp_path / "health.json")
     monkeypatch.setattr("workers.action_outbox.resolve_db", lambda: None)
-    with pytest.raises(RuntimeError, match="durable action outbox database is required"):
-        asyncio.run(aw.run(db=None, install_signal_handlers=False))
+
+    async def _scenario():
+        stop = asyncio.Event()
+        state = aw._State()
+        task = asyncio.create_task(aw._outbox_loop(None, stop, state))
+        await asyncio.sleep(0.2)
+        assert not task.done(), "the loop must keep running instead of exiting"
+        assert state.status == "degraded"
+        assert state.error == "database_unconfigured"
+        stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(_scenario())
+
+
+def test_a_dead_loop_is_restarted_and_the_process_survives(monkeypatch):
+    import workers.automation_worker as aw
+
+    monkeypatch.setattr(aw, "RESTART_BACKOFF_SECONDS", 0.01)
+    monkeypatch.setattr(aw, "MAX_RESTART_BACKOFF_SECONDS", 0.02)
+    calls = {"n": 0}
+
+    async def _crash():
+        calls["n"] += 1
+        raise RuntimeError("lease ownership lost")
+
+    async def _scenario():
+        stop = asyncio.Event()
+        state = aw._State()
+        task = asyncio.create_task(aw._supervise("action-outbox-drainer", _crash, stop, state))
+        await asyncio.sleep(0.2)
+        assert not task.done(), "supervisor must not exit; honcho would stop the web process"
+        assert calls["n"] >= 2, calls
+        assert state.status == "degraded"
+        assert (state.error or "").startswith("action-outbox-drainer_crashed")
+        stop.set()
+        await asyncio.wait_for(task, timeout=2)
+        assert task.done()
+
+    asyncio.run(_scenario())
+
+
+def test_supervisor_returns_promptly_once_stopping_is_set():
+    import workers.automation_worker as aw
+
+    async def _scenario():
+        stop = asyncio.Event()
+        state = aw._State()
+        started = asyncio.Event()
+
+        async def _long():
+            started.set()
+            await stop.wait()
+
+        task = asyncio.create_task(aw._supervise("action-outbox-drainer", _long, stop, state))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(_scenario())
 
 
 # ── composition ───────────────────────────────────────────────────────────────
@@ -158,7 +258,7 @@ class _RecordingBusinessRunner:
         self.started = False
         self.interval = None
 
-    async def __call__(self, stop_event, interval_seconds=5.0):
+    async def __call__(self, stop_event, interval_seconds=30.0):
         self.started = True
         self.interval = interval_seconds
         await stop_event.wait()
@@ -174,7 +274,7 @@ async def _compose(monkeypatch, *, enabled: bool, interval: str | None = None):
     worker = _RecordingWorker()
     business = _RecordingBusinessRunner()
     tasks = await aw.build_tasks(stop, db=object(), outbox_worker=worker, business_runner=business)
-    await asyncio.sleep(0)
+    await asyncio.sleep(0.05)
     return aw, stop, worker, business, tasks
 
 
@@ -216,58 +316,79 @@ async def test_business_loop_joins_the_same_process_and_shares_the_stop_event(mo
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-# ── shutdown behaviour ────────────────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_a_dead_loop_takes_the_process_down(monkeypatch):
-    """A drainer that dies must not leave business automations running alone."""
-    import workers.automation_worker as aw
-
-    monkeypatch.setenv("KDO_AUTOMATION_BUSINESS_LOOP_ENABLED", "1")
-
-    class _DyingWorker:
-        async def run(self, stop_event):
-            raise RuntimeError("lease ownership lost")
-
-    class _LongRunner:
-        async def __call__(self, stop_event, interval_seconds=5.0):
-            await stop_event.wait()
-            await asyncio.sleep(3600)
-
-    monkeypatch.setattr(aw, "build_tasks", lambda stop, db=None, **kw: _real_build(aw, stop, db))
-    monkeypatch.setattr(aw, "_env_float", lambda name, default: 0.5)
-
-    async def _real_build(module, stop, db):
-        tasks = [
-            asyncio.create_task(module._heartbeat_loop(stop), name="automation-heartbeat"),
-            asyncio.create_task(_DyingWorker().run(stop), name="action-outbox-drainer"),
-            asyncio.create_task(_LongRunner()(stop), name="business-automation"),
-        ]
-        return tasks
-
-    # The process must return promptly instead of waiting for SIGTERM.
-    await asyncio.wait_for(aw.run(db=object(), install_signal_handlers=False), timeout=5)
-
-
 @pytest.mark.asyncio
 async def test_drain_cancels_loops_that_outlive_the_budget():
     import workers.automation_worker as aw
 
     async def _stubborn():
-        try:
-            await asyncio.sleep(3600)
-        except asyncio.CancelledError:
-            raise
+        await asyncio.sleep(30)
 
     task = asyncio.create_task(_stubborn(), name="stubborn")
-    await asyncio.sleep(0)
+    await asyncio.sleep(0.01)
     await aw._drain([task], 0.05)
     assert task.cancelled()
 
 
-def test_heartbeat_file_is_separate_from_the_single_loop_launcher():
+# ── health evidence ───────────────────────────────────────────────────────────
+
+
+def test_heartbeat_path_is_the_one_readiness_reads_with_a_distinct_mode(monkeypatch):
+    monkeypatch.delenv("KDO_ACTION_OUTBOX_HEARTBEAT_FILE", raising=False)
+    monkeypatch.delenv("KDO_AUTOMATION_HEALTH_EVIDENCE_FILE", raising=False)
+    import importlib
+
     import workers.action_outbox as single
     import workers.automation_worker as multi
 
-    assert multi.HEARTBEAT_FILE != single.HEARTBEAT_FILE
+    multi = importlib.reload(multi)
+    from services.operational_readiness import default_worker_specs
+
+    assert multi.HEARTBEAT_FILE == single.HEARTBEAT_FILE
+    assert multi.MODE == "automation"
+    spec = [s for s in default_worker_specs({}) if s.worker_id == "action-outbox"][0]
+    assert spec.heartbeat_path == str(multi.HEARTBEAT_FILE)
+    assert spec.health_evidence_path == str(multi.HEALTH_FILE)
+    assert set(spec.expected_modes) == {"action-outbox", "automation"}
+
+
+def test_health_evidence_reports_degraded_with_a_reason(monkeypatch, tmp_path):
+    import workers.automation_worker as aw
+    from services.worker_health_evidence import read_health_evidence
+
+    target = tmp_path / "health.json"
+    monkeypatch.setattr(aw, "HEALTH_FILE", target)
+    state = aw._State()
+    state.set("degraded", "action-outbox-drainer_crashed:RuntimeError")
+    aw._write_health(state)
+
+    evidence = read_health_evidence(target, expected_worker_id="action-outbox")
+    assert evidence.status.value == "ok", evidence.reason
+    assert evidence.reported_status == "degraded"
+    assert evidence.worker_id == "action-outbox"
+    assert evidence.mode == "automation"
+
+def test_state_changes_reach_health_evidence_without_waiting_for_the_heartbeat(monkeypatch, tmp_path):
+    """A degraded worker must not look `starting` for a whole heartbeat interval."""
+    import workers.automation_worker as aw
+    from services.worker_health_evidence import read_health_evidence
+
+    target = tmp_path / "health.json"
+    monkeypatch.setattr(aw, "HEALTH_FILE", target)
+    monkeypatch.setattr(aw, "HEARTBEAT_FILE", tmp_path / "hb.json")
+
+    async def _scenario():
+        stop = asyncio.Event()
+        state = aw._State()
+        task = asyncio.create_task(aw._evidence_loop(stop, state))
+        await asyncio.sleep(0.2)
+        state.set("degraded", "database_unconfigured")
+        for _ in range(40):
+            evidence = read_health_evidence(target, expected_worker_id="action-outbox")
+            if evidence.reported_status == "degraded":
+                break
+            await asyncio.sleep(0.05)
+        stop.set()
+        await asyncio.wait_for(task, timeout=2)
+        assert evidence.reported_status == "degraded", evidence.reported_status
+
+    asyncio.run(_scenario())

@@ -19,17 +19,11 @@ from services import scheduler_registry as registry
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROCFILE = ROOT / "Procfile"
 
-# Deployment reality as of 2026-12-29: the honcho manifest launches only `web`
-# (512 MiB budget, asserted by tests/test_verification_in_process_integration.py).
+# Deployment reality as of 2026-12-29: the honcho manifest launches `web` plus one
+# slim `automation` process inside the same service (docs/AUTOMATION_PROCESS_TOPOLOGY.md).
 # Every other loop must be listed in scheduler_registry.EXTERNAL_HOSTS with the
 # host that really runs it, so nothing is silently assumed to be running.
-KNOWN_UNDECLARED = {
-    "workers_heartbeat",
-    "engineering_worker",
-    "action_outbox",
-    "business_automation",
-    "automation_heartbeat",
-}
+KNOWN_UNDECLARED = {"workers_heartbeat", "engineering_worker"}
 
 
 def test_every_loop_declares_a_real_start_symbol():
@@ -61,17 +55,17 @@ def test_every_loop_has_a_known_owner():
 
 def test_procfile_owner_mapping_matches_real_process_names():
     owners = registry.declared_owners(PROCFILE.read_text())
-    assert owners == frozenset({registry.OWNER_WEB})
+    assert owners == frozenset({registry.OWNER_WEB, registry.OWNER_AUTOMATION})
 
 
-def test_manifest_launches_exactly_one_process():
-    """The honcho manifest is web-only; see the RAM guard in the verifier suite."""
+def test_manifest_launches_web_and_automation_only():
+    """One service, two processes: the web app and the governed automation worker."""
     process_lines = [
         line for line in PROCFILE.read_text().splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
-    assert len(process_lines) == 1, process_lines
-    assert process_lines[0].startswith("web:")
+    names = [line.split(":", 1)[0].strip() for line in process_lines]
+    assert names == ["web", "automation"], process_lines
 
 
 def test_undeclared_loops_match_the_recorded_deployment_gap():

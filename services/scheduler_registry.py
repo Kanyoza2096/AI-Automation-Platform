@@ -80,8 +80,8 @@ _AUTOMATION_LOOPS = (
                   purpose="governed action outbox drain"),
     SchedulerLoop("business_automation", OWNER_AUTOMATION, "workers/automation_worker.py", "business-automation",
                   flag="KDO_AUTOMATION_BUSINESS_LOOP_ENABLED", purpose="due scheduled business automations"),
-    SchedulerLoop("automation_heartbeat", OWNER_AUTOMATION, "workers/automation_worker.py", "_heartbeat_loop",
-                  purpose="process liveness heartbeat"),
+    SchedulerLoop("automation_heartbeat", OWNER_AUTOMATION, "workers/automation_worker.py", "_evidence_loop",
+                  purpose="liveness heartbeat + worker health evidence"),
 )
 
 _WORKERS_LOOPS = (
@@ -99,19 +99,16 @@ SCHEDULER_LOOPS: tuple[SchedulerLoop, ...] = (
     _WEB_LOOPS + _AUTOMATION_LOOPS + _WORKERS_LOOPS + _ENGINEERING_LOOPS
 )
 
-# Procfile process name -> registry owner. The honcho manifest launches only the
-# web process (512 MiB service budget, asserted by
-# tests/test_verification_in_process_integration.py); every other loop must name
-# its real host in EXTERNAL_HOSTS rather than be silently assumed to run.
-PROCFILE_OWNER_MAP = {"web": OWNER_WEB}
+# Procfile process name -> registry owner. The honcho manifest launches the web
+# process plus one slim automation process inside the same service, and they
+# share its memory budget; every other loop must name its real host in
+# EXTERNAL_HOSTS rather than be silently assumed to run.
+PROCFILE_OWNER_MAP = {"web": OWNER_WEB, "automation": OWNER_AUTOMATION}
 
 # loop name -> where it actually runs when the manifest does not launch it.
 EXTERNAL_HOSTS = {
     "workers_heartbeat": "compose topology only (deploy/local docker-compose)",
     "engineering_worker": "external engineering worker; flag-gated, removed from honcho",
-    "action_outbox": "external automation process: python -m workers.automation_worker",
-    "business_automation": "external automation process: python -m workers.automation_worker",
-    "automation_heartbeat": "external automation process: python -m workers.automation_worker",
 }
 
 
