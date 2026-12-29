@@ -1320,6 +1320,7 @@ class AsyncSupabaseStore:
             result = await self._execute_with_retry(
                 "try_acquire_director_leadership",
                 lambda: self.supabase.rpc("try_acquire_director_leadership", {
+                    "p_lock_key": leader_key,
                     "p_holder_id": holder_id,
                     "p_ttl_seconds": max(1, int(ttl_seconds)),
                 }).execute(),
@@ -1341,22 +1342,70 @@ class AsyncSupabaseStore:
 
     async def release_leader_lock(
         self, *, leader_key: str, holder_id: str
-    ) -> None:
+    ) -> bool:
         """Release a Director leadership lock held by this instance.
 
         Best-effort: ignores errors, since leadership lapses on TTL anyway.
         """
         try:
-            await self._execute_with_retry(
+            result = await self._execute_with_retry(
                 "release_director_leadership",
                 lambda: self.supabase.rpc("release_director_leadership", {
+                    "p_lock_key": leader_key,
                     "p_holder_id": holder_id,
                 }).execute(),
             )
         except Exception:
-            pass
+            return False
+        if result is None or result.data is None:
+            return False
+        data = result.data
+        if isinstance(data, list):
+            if not data:
+                return False
+            data = data[0]
+        if isinstance(data, dict):
+            return bool(data.get("released") is True)
+        if isinstance(data, bool):
+            return data
+        return bool(data)
+
+    async def try_renew_leader_lock(
+        self, *, leader_key: str, holder_id: str, ttl_seconds: int
+    ) -> bool:
+        """Renew a Director leadership lock via Supabase RPC.
+
+        Returns True if this holder still holds the lock (or re-acquired it),
+        False otherwise. Fails closed on any error.
+        """
+        try:
+            result = await self._execute_with_retry(
+                "renew_director_leadership",
+                lambda: self.supabase.rpc("renew_director_leadership", {
+                    "p_lock_key": leader_key,
+                    "p_holder_id": holder_id,
+                    "p_ttl_seconds": max(1, int(ttl_seconds)),
+                }).execute(),
+            )
+        except Exception:
+            return False
+        if result is None or result.data is None:
+            return False
+        data = result.data
+        if isinstance(data, list):
+            if not data:
+                return False
+            data = data[0]
+        if isinstance(data, bool):
+            return data
+        if isinstance(data, dict):
+            return bool(data.get("renewed") is True)
+        if isinstance(data, str):
+            return data.lower() == "true"
+        return bool(data)
+
 # IN-MEMORY STORE
-# ═══════════════════════════════════════════════════════════════════════════
+# ════════════════════════════════════════════════════════════════════════════
 
 class InMemoryStore:
     """Bounded in-memory store for when Supabase is unavailable.

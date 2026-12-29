@@ -1496,15 +1496,34 @@ class Director:
     async def _leadership_loop(self) -> None:
         """Continuously maintain leadership for this Director instance.
 
-        Attempts to acquire the leadership lock on every iteration. Non-leaders
-        skip wave dispatch in _main_loop.
+        When not the leader, attempts to acquire the lock on every iteration.
+        When the leader, renews before expiry. Non-leaders skip wave dispatch
+        in _main_loop. A failed renewal immediately revokes dispatch authority.
         """
         while self.running:
             try:
-                acquired = await self._try_acquire_leadership()
-                if not acquired:
-                    await asyncio.sleep(min(self.interval, 5))
-                    continue
+                if self._leader_holder_id:
+                    # Already leader: renew before expiry, then sleep until
+                    # the next renewal window (half TTL, capped by interval).
+                    renewed = await self.store.try_renew_leader_lock(
+                        leader_key=f"{self._workspace_id or 'default'}:director-leader",
+                        holder_id=self._leader_holder_id,
+                        ttl_seconds=self._leader_ttl_seconds,
+                    )
+                    if not renewed:
+                        # Lost the lease: stop dispatching immediately.
+                        log.warning(
+                            "Director: leadership renewal failed; relinquishing dispatch (holder=%s)",
+                            self._leader_holder_id,
+                        )
+                        self._leader_holder_id = None
+                        self._leader_last_acquired_monotonic = None
+                    await asyncio.sleep(min(self.interval, self._leader_hold_duration_seconds))
+                else:
+                    acquired = await self._try_acquire_leadership()
+                    if not acquired:
+                        await asyncio.sleep(min(self.interval, 5))
+                        continue
             except asyncio.CancelledError:
                 break
             except Exception as exc:
@@ -1514,8 +1533,6 @@ class Director:
                 )
                 await asyncio.sleep(min(self.interval, 5))
                 continue
-
-            await asyncio.sleep(min(self.interval, self._leader_hold_duration_seconds))
 
         try:
             await self._release_leadership()
