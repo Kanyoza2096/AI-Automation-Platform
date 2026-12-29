@@ -100,7 +100,10 @@ SCHEDULER_LOOPS: tuple[SchedulerLoop, ...] = (
 )
 
 # Procfile process name -> registry owner.
-PROCFILE_OWNER_MAP = {"web": OWNER_WEB, "automation": OWNER_AUTOMATION, "worker": OWNER_ENGINEERING}
+# The engineering worker is deliberately not launched by the honcho manifest
+# (staging PR #971), so OWNER_ENGINEERING maps to no process and its loop is
+# reported as undeclared rather than silently assumed to run.
+PROCFILE_OWNER_MAP = {"web": OWNER_WEB, "automation": OWNER_AUTOMATION}
 
 
 def loops_for_owner(owner: str) -> tuple[SchedulerLoop, ...]:

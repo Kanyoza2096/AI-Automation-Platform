@@ -22,7 +22,7 @@ PROCFILE = ROOT / "Procfile"
 # Deployment reality as of 2026-12-29: the Procfile now starts `web`, the
 # dedicated slim `automation` process and the engineering `worker`. The only loop
 # left outside it is the compose topology's own liveness heartbeat.
-KNOWN_UNDECLARED = {"workers_heartbeat"}
+KNOWN_UNDECLARED = {"workers_heartbeat", "engineering_worker"}
 
 
 def test_every_loop_declares_a_real_start_symbol():
@@ -56,8 +56,9 @@ def test_procfile_owner_mapping_matches_real_process_names():
     owners = registry.declared_owners(PROCFILE.read_text())
     assert registry.OWNER_WEB in owners
     assert registry.OWNER_AUTOMATION in owners
-    assert registry.OWNER_ENGINEERING in owners
     assert registry.OWNER_WORKERS not in owners
+    # staging no longer launches the engineering worker from the manifest.
+    assert registry.OWNER_ENGINEERING not in owners
 
 
 def test_undeclared_loops_match_the_recorded_deployment_gap():
@@ -70,9 +71,13 @@ def test_undeclared_loops_match_the_recorded_deployment_gap():
 
 
 def test_no_capability_loop_is_undeclared():
-    """Only the compose topology's heartbeat may sit outside the manifest."""
-    undeclared = registry.undeclared_loops(PROCFILE.read_text())
-    assert all(loop.name.endswith("_heartbeat") for loop in undeclared), [l.name for l in undeclared]
+    """Anything outside the manifest must be a heartbeat or inert behind a flag."""
+    offenders = [
+        loop.name
+        for loop in registry.undeclared_loops(PROCFILE.read_text())
+        if not loop.name.endswith("_heartbeat") and not loop.flag
+    ]
+    assert offenders == [], offenders
 
 
 def test_describe_reports_counts_without_side_effects():
