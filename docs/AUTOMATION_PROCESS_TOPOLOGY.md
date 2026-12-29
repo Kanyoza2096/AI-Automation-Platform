@@ -1,7 +1,15 @@
 # Automation process topology (governed Action Outbox + due business automations)
 
-Status: implemented in code, **not deployed**. Adding the process to the manifest
-is a deployment change and needs owner approval to ship.
+Status: implemented and tested in code, **not hosted by the honcho manifest**.
+
+The manifest is intentionally web-only. `tests/test_verification_in_process_integration.py::test_procfile_launches_only_the_main_web_process`
+asserts `len(process_lines) == 1` with the comment "Honcho must launch only the main
+KDO backend; optional engineering work is delegated externally rather than consuming
+this service's RAM" (512 MiB budget). Adding an `automation:` line was tried and
+reverted: it breaks that guard, and overriding an owner RAM policy is not this
+mission's call. The process is therefore an **external host** and
+`services/scheduler_registry.EXTERNAL_HOSTS` records it as such, so the loop is
+never assumed to be running when it is not.
 
 ## The defect this closes
 
@@ -18,7 +26,8 @@ only caller is the compose-only `workers` topology, which is not deployed.
 
 ## What runs
 
-`workers/automation_worker.py`, started by the `automation` Procfile entry:
+`workers/automation_worker.py`, started by whatever host the operator provides
+(`python -m workers.automation_worker`):
 
 | Loop | Purpose | Stop behaviour |
 | --- | --- | --- |
@@ -102,7 +111,18 @@ instance under real load.
 
 ## Rollout gate (operational, not code)
 
-Do not enable until all of the following are observed on the deployed service:
+The drainer runs nowhere until a host is provided. Options, in order of preference:
+
+1. a second Render instance (same image, same database) running
+   `python -m workers.automation_worker` — no RAM contention with the web process;
+2. a scheduled job that runs the single-cycle entrypoint
+   (`python -m workers.action_outbox`) frequently enough for the intent volume;
+3. an `automation:` line in the manifest, **only** after the owner accepts the
+   RAM trade-off and the guard test above is updated deliberately;
+4. leaving it unhosed, which is the honest current state: governed
+   `action_outbox` rows accumulate and nothing drains them.
+
+Before any host is enabled, every one of the following must be observed:
 
 1. the process starts and stays up (heartbeat file appears, no restart loop);
 2. logs show `action outbox drainer started worker=…` and `automation process started loops=[…]`;
@@ -123,6 +143,6 @@ preference:
 
 ## Rollback
 
-Delete the `automation:` line and redeploy. The drainer is inert without a host,
-`action_outbox` rows stay durable, and nothing is lost: governed rows were never
-drained before this change anyway.
+Stop the external host. The drainer is inert without one, `action_outbox` rows stay
+durable and claimable, and nothing is lost: governed rows were never drained before
+this change either.

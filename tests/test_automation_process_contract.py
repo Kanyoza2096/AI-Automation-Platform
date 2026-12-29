@@ -2,10 +2,12 @@
 
 Three things must stay true, because each of them was false before:
 
-1. The deployment manifest starts a process that runs the governed Action Outbox
-   drainer. ``services/action_outbox_worker`` documents that the web process must
-   never import it, so without a dedicated process nothing drains
-   ``action_outbox`` in production.
+1. A dedicated process runs the governed Action Outbox drainer, and the topology
+   registry records where it is hosted. ``services/action_outbox_worker`` documents
+   that the web process must never import it, so without that process nothing
+   drains ``action_outbox`` in production. The honcho manifest itself stays
+   web-only (512 MiB budget), so the drainer is hosted externally and that host
+   is declared, not assumed.
 2. That process is slim: it must not boot infrastructure, or the publish outbox
    drainer, SLO monitor, sector reconcilers and event consumers would each run
    twice.
@@ -38,23 +40,25 @@ def _procfile_commands() -> dict:
 # ── deployment manifest ────────────────────────────────────────────────────────
 
 
-def test_procfile_starts_a_dedicated_automation_process():
+def test_manifest_stays_web_only():
+    """RAM policy from #971: honcho launches the web process and nothing else."""
     commands = _procfile_commands()
-    assert "automation" in commands, "the governed action outbox needs its own process"
-    assert "workers.automation_worker" in commands["automation"]
+    assert list(commands) == ["web"], commands
+    assert "automation_worker" not in commands["web"]
 
 
-def test_automation_process_does_not_serve_http():
-    command = _procfile_commands()["automation"]
-    assert "gunicorn" not in command
-    assert "kdo_process_launcher web" not in command
+def test_automation_host_is_declared_in_the_topology_registry():
+    from services import scheduler_registry as registry
+
+    hosted = {name: reason for name, reason in registry.EXTERNAL_HOSTS.items()}
+    for loop in ("action_outbox", "business_automation"):
+        assert "workers.automation_worker" in hosted[loop], hosted[loop]
 
 
-def test_web_process_still_owns_http_and_there_is_no_duplicate_drainer_process():
-    commands = _procfile_commands()
-    assert "gunicorn" not in commands["automation"]
-    owners = [name for name, command in commands.items() if "automation_worker" in command]
-    assert owners == ["automation"], owners
+def test_automation_launcher_does_not_serve_http():
+    source = AUTOMATION_SOURCE.read_text()
+    assert "gunicorn" not in source
+    assert "kdo_process_launcher" not in source
 
 
 # ── slim startup contract (static) ────────────────────────────────────────────

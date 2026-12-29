@@ -19,10 +19,17 @@ from services import scheduler_registry as registry
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROCFILE = ROOT / "Procfile"
 
-# Deployment reality as of 2026-12-29: the Procfile now starts `web`, the
-# dedicated slim `automation` process and the engineering `worker`. The only loop
-# left outside it is the compose topology's own liveness heartbeat.
-KNOWN_UNDECLARED = {"workers_heartbeat", "engineering_worker"}
+# Deployment reality as of 2026-12-29: the honcho manifest launches only `web`
+# (512 MiB budget, asserted by tests/test_verification_in_process_integration.py).
+# Every other loop must be listed in scheduler_registry.EXTERNAL_HOSTS with the
+# host that really runs it, so nothing is silently assumed to be running.
+KNOWN_UNDECLARED = {
+    "workers_heartbeat",
+    "engineering_worker",
+    "action_outbox",
+    "business_automation",
+    "automation_heartbeat",
+}
 
 
 def test_every_loop_declares_a_real_start_symbol():
@@ -54,11 +61,17 @@ def test_every_loop_has_a_known_owner():
 
 def test_procfile_owner_mapping_matches_real_process_names():
     owners = registry.declared_owners(PROCFILE.read_text())
-    assert registry.OWNER_WEB in owners
-    assert registry.OWNER_AUTOMATION in owners
-    assert registry.OWNER_WORKERS not in owners
-    # staging no longer launches the engineering worker from the manifest.
-    assert registry.OWNER_ENGINEERING not in owners
+    assert owners == frozenset({registry.OWNER_WEB})
+
+
+def test_manifest_launches_exactly_one_process():
+    """The honcho manifest is web-only; see the RAM guard in the verifier suite."""
+    process_lines = [
+        line for line in PROCFILE.read_text().splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert len(process_lines) == 1, process_lines
+    assert process_lines[0].startswith("web:")
 
 
 def test_undeclared_loops_match_the_recorded_deployment_gap():
@@ -70,14 +83,16 @@ def test_undeclared_loops_match_the_recorded_deployment_gap():
     )
 
 
-def test_no_capability_loop_is_undeclared():
-    """Anything outside the manifest must be a heartbeat or inert behind a flag."""
-    offenders = [
-        loop.name
-        for loop in registry.undeclared_loops(PROCFILE.read_text())
-        if not loop.name.endswith("_heartbeat") and not loop.flag
-    ]
-    assert offenders == [], offenders
+def test_every_loop_outside_the_manifest_names_a_real_host():
+    """No loop may be assumed to run just because it exists in code."""
+    unhosted = [loop.name for loop in registry.unhosted_loops(PROCFILE.read_text())]
+    assert unhosted == [], unhosted
+
+
+def test_external_hosts_only_describe_existing_loops():
+    names = {loop.name for loop in registry.SCHEDULER_LOOPS}
+    assert set(registry.EXTERNAL_HOSTS) <= names
+    assert all(reason.strip() for reason in registry.EXTERNAL_HOSTS.values())
 
 
 def test_describe_reports_counts_without_side_effects():

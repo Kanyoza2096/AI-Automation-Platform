@@ -99,11 +99,20 @@ SCHEDULER_LOOPS: tuple[SchedulerLoop, ...] = (
     _WEB_LOOPS + _AUTOMATION_LOOPS + _WORKERS_LOOPS + _ENGINEERING_LOOPS
 )
 
-# Procfile process name -> registry owner.
-# The engineering worker is deliberately not launched by the honcho manifest
-# (staging PR #971), so OWNER_ENGINEERING maps to no process and its loop is
-# reported as undeclared rather than silently assumed to run.
-PROCFILE_OWNER_MAP = {"web": OWNER_WEB, "automation": OWNER_AUTOMATION}
+# Procfile process name -> registry owner. The honcho manifest launches only the
+# web process (512 MiB service budget, asserted by
+# tests/test_verification_in_process_integration.py); every other loop must name
+# its real host in EXTERNAL_HOSTS rather than be silently assumed to run.
+PROCFILE_OWNER_MAP = {"web": OWNER_WEB}
+
+# loop name -> where it actually runs when the manifest does not launch it.
+EXTERNAL_HOSTS = {
+    "workers_heartbeat": "compose topology only (deploy/local docker-compose)",
+    "engineering_worker": "external engineering worker; flag-gated, removed from honcho",
+    "action_outbox": "external automation process: python -m workers.automation_worker",
+    "business_automation": "external automation process: python -m workers.automation_worker",
+    "automation_heartbeat": "external automation process: python -m workers.automation_worker",
+}
 
 
 def loops_for_owner(owner: str) -> tuple[SchedulerLoop, ...]:
@@ -130,6 +139,14 @@ def undeclared_loops(procfile_text: str) -> tuple[SchedulerLoop, ...]:
     return tuple(loop for loop in SCHEDULER_LOOPS if loop.owner not in owners)
 
 
+def unhosted_loops(procfile_text: str) -> tuple[SchedulerLoop, ...]:
+    """Loops with neither a manifest process nor a documented external host."""
+    return tuple(
+        loop for loop in undeclared_loops(procfile_text)
+        if loop.name not in EXTERNAL_HOSTS
+    )
+
+
 def describe(procfile_text: str = "") -> dict:
     """Machine-readable topology report; never starts or stops anything."""
     owners = declared_owners(procfile_text) if procfile_text else frozenset()
@@ -139,4 +156,6 @@ def describe(procfile_text: str = "") -> dict:
         "declared_owners": sorted(owners),
         "by_owner": {owner: len(loops_for_owner(owner)) for owner in sorted({l.owner for l in SCHEDULER_LOOPS})},
         "undeclared": [loop.name for loop in undeclared_loops(procfile_text)] if procfile_text else [],
+        "unhosted": [loop.name for loop in unhosted_loops(procfile_text)] if procfile_text else [],
+        "external_hosts": dict(EXTERNAL_HOSTS),
     }
