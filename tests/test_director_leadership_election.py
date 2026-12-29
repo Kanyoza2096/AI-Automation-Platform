@@ -88,9 +88,10 @@ async def test_in_memory_leader_lock_release_by_correct_holder():
         leader_key="ws-a:director-leader", holder_id="holder-1", ttl_seconds=120
     )
     assert acquired is True
-    await store.release_leader_lock(
+    released = await store.release_leader_lock(
         leader_key="ws-a:director-leader", holder_id="holder-1"
     )
+    assert released is True
     acquired_again = await store.try_acquire_leader_lock(
         leader_key="ws-a:director-leader", holder_id="holder-2", ttl_seconds=120
     )
@@ -142,6 +143,7 @@ async def test_supabase_store_leader_lock_rpc_true():
     assert len(store.supabase.rpc_calls) == 1
     name, args = store.supabase.rpc_calls[0]
     assert name == "try_acquire_director_leadership"
+    assert args["p_lock_key"] == "ws-a:director-leader"
     assert args["p_holder_id"] == "holder-1"
     assert args["p_ttl_seconds"] == 120
 
@@ -330,3 +332,59 @@ async def test_director_leadership_guard_runs_dispatch_when_leader():
         await director._execute_due_async()
 
     assert execute_due_called is True
+
+
+@pytest.mark.asyncio
+async def test_in_memory_leader_lock_renewal_requires_current_holder():
+    store = InMemoryStore()
+    assert await store.try_acquire_leader_lock(
+        leader_key="ws-a:director-leader", holder_id="holder-1", ttl_seconds=120
+    ) is True
+
+    assert await store.try_renew_leader_lock(
+        leader_key="ws-a:director-leader", holder_id="holder-2", ttl_seconds=120
+    ) is False
+    assert await store.try_renew_leader_lock(
+        leader_key="ws-a:director-leader", holder_id="holder-1", ttl_seconds=120
+    ) is True
+
+
+@pytest.mark.asyncio
+async def test_in_memory_leader_lock_expired_holder_cannot_renew():
+    store = InMemoryStore()
+    assert await store.try_acquire_leader_lock(
+        leader_key="ws-a:director-leader", holder_id="holder-1", ttl_seconds=1
+    ) is True
+    await asyncio.sleep(1.1)
+    assert await store.try_renew_leader_lock(
+        leader_key="ws-a:director-leader", holder_id="holder-1", ttl_seconds=120
+    ) is False
+    assert await store.try_acquire_leader_lock(
+        leader_key="ws-a:director-leader", holder_id="holder-2", ttl_seconds=120
+    ) is True
+
+
+@pytest.mark.asyncio
+async def test_supabase_store_renewal_uses_declared_rpc_and_arguments():
+    store = _make_store_with_mocked_retry(rpc_return=True)
+    result = await store.try_renew_leader_lock(
+        leader_key="ws-a:director-leader", holder_id="holder-1", ttl_seconds=120
+    )
+    assert result is True
+    assert len(store.supabase.rpc_calls) == 1
+    name, args = store.supabase.rpc_calls[0]
+    assert name == "try_renew_director_leadership"
+    assert args == {
+        "p_lock_key": "ws-a:director-leader",
+        "p_holder_id": "holder-1",
+        "p_ttl_seconds": 120,
+    }
+
+
+@pytest.mark.asyncio
+async def test_supabase_store_renewal_rpc_error_fails_closed():
+    store = _make_store_with_mocked_retry(rpc_error=RuntimeError("connection down"))
+    result = await store.try_renew_leader_lock(
+        leader_key="ws-a:director-leader", holder_id="holder-1", ttl_seconds=120
+    )
+    assert result is False
