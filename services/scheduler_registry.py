@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 OWNER_WEB = "web"
+OWNER_AUTOMATION = "automation"
 OWNER_WORKERS = "workers"
 OWNER_ENGINEERING = "engineering-worker"
 
@@ -69,13 +70,23 @@ _WEB_LOOPS = (
     for sector, symbol in SECTOR_RECONCILERS
 )
 
-_WORKERS_LOOPS = (
-    SchedulerLoop("business_automation", OWNER_WORKERS, "workers/runtime.py", "business_automation_worker",
-                  purpose="business automation cycles"),
-    SchedulerLoop("action_outbox", OWNER_WORKERS, "workers/runtime.py", "action_outbox_worker",
-                  purpose="action outbox drain"),
-    SchedulerLoop("workers_heartbeat", OWNER_WORKERS, "workers/runtime.py", "_heartbeat_loop",
+# Governed action dispatch and scheduled business automations run in the dedicated
+# `automation` Procfile process (workers.automation_worker), which is slim: it does
+# not boot infrastructure. The compose-only `workers` topology keeps its own
+# heartbeat loop, which is a liveness artifact of that topology rather than a
+# capability, so it stays under OWNER_WORKERS.
+_AUTOMATION_LOOPS = (
+    SchedulerLoop("action_outbox", OWNER_AUTOMATION, "workers/automation_worker.py", "action-outbox-drainer",
+                  purpose="governed action outbox drain"),
+    SchedulerLoop("business_automation", OWNER_AUTOMATION, "workers/automation_worker.py", "business-automation",
+                  flag="KDO_AUTOMATION_BUSINESS_LOOP_ENABLED", purpose="due scheduled business automations"),
+    SchedulerLoop("automation_heartbeat", OWNER_AUTOMATION, "workers/automation_worker.py", "_heartbeat_loop",
                   purpose="process liveness heartbeat"),
+)
+
+_WORKERS_LOOPS = (
+    SchedulerLoop("workers_heartbeat", OWNER_WORKERS, "workers/runtime.py", "_heartbeat_loop",
+                  purpose="compose-topology liveness heartbeat"),
 )
 
 _ENGINEERING_LOOPS = (
@@ -84,10 +95,12 @@ _ENGINEERING_LOOPS = (
                   purpose="engineering vertical execution"),
 )
 
-SCHEDULER_LOOPS: tuple[SchedulerLoop, ...] = _WEB_LOOPS + _WORKERS_LOOPS + _ENGINEERING_LOOPS
+SCHEDULER_LOOPS: tuple[SchedulerLoop, ...] = (
+    _WEB_LOOPS + _AUTOMATION_LOOPS + _WORKERS_LOOPS + _ENGINEERING_LOOPS
+)
 
 # Procfile process name -> registry owner.
-PROCFILE_OWNER_MAP = {"web": OWNER_WEB, "worker": OWNER_ENGINEERING}
+PROCFILE_OWNER_MAP = {"web": OWNER_WEB, "automation": OWNER_AUTOMATION, "worker": OWNER_ENGINEERING}
 
 
 def loops_for_owner(owner: str) -> tuple[SchedulerLoop, ...]:

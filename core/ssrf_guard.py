@@ -27,7 +27,22 @@ _BLOCKED_HOSTS = frozenset({
 })
 
 
+class SSRFBlockedError(ValueError):
+    """Raised when an outbound URL targets a non-public destination."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"URL blocked by SSRF guard: {reason}")
+        self.reason = reason
+
+
 def _is_private_ip(ip: str) -> bool:
+    """True when ``ip`` is a non-public address literal.
+
+    A hostname is *not* an address literal: returning True for it made the guard
+    reject every DNS host, which is why this control could never be enabled.
+    Hostname-level resolution is handled by ``resolve_dns`` in
+    ``validate_public_http_url``.
+    """
     try:
         addr = ipaddress.ip_address(ip)
         return bool(
@@ -39,7 +54,7 @@ def _is_private_ip(ip: str) -> bool:
             or addr.is_unspecified
         )
     except ValueError:
-        return True  # unparseable → block
+        return False  # not an address literal
 
 
 def validate_public_http_url(url: str, *, resolve_dns: bool = True) -> Tuple[bool, str]:
@@ -88,3 +103,18 @@ def assert_public_http_url(url: str) -> None:
     ok, reason = validate_public_http_url(url)
     if not ok:
         raise ValueError(f"URL blocked by SSRF guard: {reason}")
+
+
+def guard_outbound_url(url: str, *, allow_private_hosts: bool = False, resolve_dns: bool = False) -> None:
+    """Raise unless ``url`` is a public http(s) destination.
+
+    ``resolve_dns`` defaults to False at request boundaries: a DNS lookup per
+    outbound call is too expensive, and literal addresses, loopback names and
+    metadata endpoints are the cases this catches. Callers handling untrusted
+    URLs may pass ``resolve_dns=True``.
+    """
+    if allow_private_hosts:
+        return
+    ok, reason = validate_public_http_url(url, resolve_dns=resolve_dns)
+    if not ok:
+        raise SSRFBlockedError(reason)

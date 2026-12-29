@@ -74,8 +74,8 @@ Dispositions follow the mission vocabulary: KEEP, CONSOLIDATE, REPLACE, DEPRECAT
 | Publishing outbox (`core/publish_outbox.py` + `services/action_outbox_worker.py`) | 2 modules | drainer started in `lifecycle.py`; lease-checked RPCs | KEEP; this is the only durable publish path |
 | Canonical publish pipeline (`domain/publishing/canonical_pipeline.py`) | 1 module, five importers | most-imported publishing module after the outbox | KEEP |
 | Action Kernel (`services/action_kernel.py`) | 1 module, imported across the service layer (40+ modules) | governed execution boundary | KEEP |
-| Legacy publish workers (`services/publish_worker.py`, `scheduler/post_scheduler.py`, `services/sector_brand_schedule_execution.py`) | 3 modules; importers: zero, three, one | `publish_worker` has zero external references | DEPRECATE, then REMOVE after Phase 3 proves no capability loss |
-| `workers/` package | 4 modules | declared `-m` entry points, absent from `Procfile` | CONSOLIDATE into the Procfile (fixes D1) or DEPRECATE the entry points |
+| Legacy publish workers (`services/publish_worker.py`, `scheduler/post_scheduler.py`, `services/sector_brand_schedule_execution.py`) | 3 modules; importers: zero, three, one | `publish_worker` has zero code importers but is compiled by `.github/workflows/publish-worker-authorization-regression.yml` | REMOVAL BLOCKED until the capability map (Phase 3) proves no capability loss; it is publish-path code |
+| `workers/` package | 4 modules | `automation` Procfile entry added in `workers/automation_worker.py`; the drainer and due-business-automation loops now have a deployed host | DONE for the two capability loops; the compose-only heartbeat loop remains (D2) — see `docs/AUTOMATION_PROCESS_TOPOLOGY.md` |
 | Sector reconciliation schedulers (`scheduler/*_reconciliation_scheduler.py`) | 8 modules | each imported exactly once, by `lifecycle.py` | CONSOLIDATE into one registry-driven reconciler |
 | `council/` | 49 modules across subpackages; 9 at top level | 5 of the 9 top-level modules have no importer; `engine.py`/`router.py`/`consensus.py`/`risk.py` only import each other | DEPRECATE (advisory only, no authority) |
 | `organism/` | ~10 modules | imported from `core/organism.py` and `organism/lifecycle.py`; `registry.py` orphaned | KEEP the state synthesis path; REMOVE `registry.py` |
@@ -83,7 +83,7 @@ Dispositions follow the mission vocabulary: KEEP, CONSOLIDATE, REPLACE, DEPRECAT
 | `services/knowledge_evaluation.py`, `knowledge_conflict_resolution.py` | 2 modules | no importer, no test | DEPRECATE (Notion/supplemental era) |
 | Health surfaces | `health_monitor_service`, `unified_health`, `core/platform_state_health`, `core/circulation_monitor` + `circulation_path_probes`, `services/worker_health_evidence`, `v69_*_facebook_health_*` (3) | multiple independent reporters, no single owner | CONSOLIDATE behind one health registry |
 | Stores/repositories | dozens of `*Store`/`*Repository` classes across `services/`, `core/`, `repositories/` | `services/director/stores.py` alone defines Supabase + Async + InMemory variants | CONSOLIDATE the Director's three variants behind one interface |
-| Versioned certification modules (`services/v*`, `c*`, `ipc*`, `phase9*`, `meta_agent*`, `enterprise_*`) | 79 with no importer | none referenced by runtime, scripts or tests | DEPRECATE wholesale; they are assertions about past milestones, not running code |
+| Versioned certification modules (`services/v*`, `c*`, `ipc*`, `phase9*`, `meta_agent*`, `enterprise_*`) | 144 modules: 75 imported by runtime code, 68 imported only by their certification tests, 1 with no static importer | CORRECTED 2026-12-29: an AST import-graph pass disproves the earlier '79 with no importer' claim. `services/phase9_reconciliation.py` is imported by `models/business_state_drift.py`; `services/v67_recovery_lifecycle.py` is imported by `services/action_outbox_worker.py`; the one apparent orphan is named by dotted string from a runtime registry whose installer `main.py` calls at boot | NO wholesale deletion. Classify per module after the capability map; see `docs/KDO_SIMPLIFICATION_DELETION_LEDGER.md` |
 
 ## 4. Orphaned code, with the checks that were actually performed
 
@@ -93,8 +93,8 @@ audit contract (`services/twitter.py`, `services/whatsApp.py` are whitelisted by
 `services/action_boundary_audit.py`), the genuinely unreferenced set is:
 
 ```
-core/api_auth.py                core/chaos_monkey.py        core/exceptions.py
-core/ssrf_guard.py              council/circuit_breaker.py  council/persistence.py
+core/chaos_monkey.py            core/exceptions.py
+council/circuit_breaker.py      council/persistence.py
 council/reability.py            council/routes.py           council/schemas.py
 guardian/evaluate.py            organism/registry.py        scheduler/scan_scheduler.py
 services/article_semantic_reviewer.py                       services/billing.py
@@ -102,6 +102,15 @@ services/email_cleanup_scheduler.py                         services/html_card_e
 services/kdo_engineering_worker_web.py                      services/legacy_devotional_source.py
 services/platform.py            services/prompt_cache.py    services/svg_renderer.py
 ```
+
+Resolved since this list was written (2026-12-29):
+
+- `core/api_auth.py` - **deleted**; it was a deprecated adapter with no importers
+  that delegated to `core.species_auth`. See `docs/KDO_SIMPLIFICATION_DELETION_LEDGER.md`.
+- `core/ssrf_guard.py` - **wired**, and it needed a defect fix first: it rejected
+  every DNS hostname because `_is_private_ip` treated non-IP input as private.
+  It now guards `utils/http_client` (`HttpClient` and `AsyncHttpClient`).
+
 
 Two of these deserve a warning rather than a deletion:
 

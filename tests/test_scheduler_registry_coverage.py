@@ -19,10 +19,10 @@ from services import scheduler_registry as registry
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROCFILE = ROOT / "Procfile"
 
-# Deployment reality as of 2026-12-29: the honcho Procfile starts `web` and the
-# engineering `worker` only. The automation loops below are reachable through
-# `python -m workers.*` (self-hosted compose), not through the deployed manifest.
-KNOWN_UNDECLARED = {"business_automation", "action_outbox", "workers_heartbeat"}
+# Deployment reality as of 2026-12-29: the Procfile now starts `web`, the
+# dedicated slim `automation` process and the engineering `worker`. The only loop
+# left outside it is the compose topology's own liveness heartbeat.
+KNOWN_UNDECLARED = {"workers_heartbeat"}
 
 
 def test_every_loop_declares_a_real_start_symbol():
@@ -44,12 +44,18 @@ def test_loop_names_are_unique():
 
 def test_every_loop_has_a_known_owner():
     owners = {loop.owner for loop in registry.SCHEDULER_LOOPS}
-    assert owners == {registry.OWNER_WEB, registry.OWNER_WORKERS, registry.OWNER_ENGINEERING}
+    assert owners == {
+        registry.OWNER_WEB,
+        registry.OWNER_AUTOMATION,
+        registry.OWNER_WORKERS,
+        registry.OWNER_ENGINEERING,
+    }
 
 
 def test_procfile_owner_mapping_matches_real_process_names():
     owners = registry.declared_owners(PROCFILE.read_text())
     assert registry.OWNER_WEB in owners
+    assert registry.OWNER_AUTOMATION in owners
     assert registry.OWNER_ENGINEERING in owners
     assert registry.OWNER_WORKERS not in owners
 
@@ -57,9 +63,16 @@ def test_procfile_owner_mapping_matches_real_process_names():
 def test_undeclared_loops_match_the_recorded_deployment_gap():
     undeclared = {loop.name for loop in registry.undeclared_loops(PROCFILE.read_text())}
     assert undeclared == KNOWN_UNDECLARED, (
-        "The Procfile/registry topology changed. If the automation loops are now "
-        "started, delete this expectation; if a loop moved, update the registry."
+        "The Procfile/registry topology changed. A new undeclared loop means a "
+        "capability lost its process; a vanished one means the expectation above "
+        "is stale."
     )
+
+
+def test_no_capability_loop_is_undeclared():
+    """Only the compose topology's heartbeat may sit outside the manifest."""
+    undeclared = registry.undeclared_loops(PROCFILE.read_text())
+    assert all(loop.name.endswith("_heartbeat") for loop in undeclared), [l.name for l in undeclared]
 
 
 def test_describe_reports_counts_without_side_effects():

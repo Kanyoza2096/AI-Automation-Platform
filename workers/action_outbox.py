@@ -56,7 +56,7 @@ async def _heartbeat_loop(stopping: asyncio.Event) -> None:
             pass
 
 
-def _resolve_db():
+def resolve_db():
     """Return the service-role client, or None when persistence is unconfigured."""
     from services.supabase import get_service_client_from_settings, supabase_service
 
@@ -66,7 +66,7 @@ def _resolve_db():
     return get_service_client_from_settings()
 
 
-def _worker_from_env(db) -> ActionOutboxWorker:
+def worker_from_env(db) -> ActionOutboxWorker:
     def _int(name: str, default: int) -> int:
         try:
             return int(os.getenv(name, str(default)))
@@ -89,14 +89,19 @@ def _worker_from_env(db) -> ActionOutboxWorker:
     )
 
 
+# Backwards-compatible private aliases for existing callers.
+_resolve_db = resolve_db
+_worker_from_env = worker_from_env
+
+
 async def run_action_outbox_drainer() -> None:
-    db = _resolve_db()
+    db = resolve_db()
     if db is None:
         # Fail closed: draining without durable persistence would execute
         # governed actions whose outcome cannot be recorded or reconciled.
         raise RuntimeError("durable action outbox database is required")
 
-    worker = _worker_from_env(db)
+    worker = worker_from_env(db)
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
