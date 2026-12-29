@@ -1136,3 +1136,147 @@ async def test_workspace_task_store_fails_closed_when_a_page_is_unavailable():
     store = AsyncSupabaseStore(Client())
     with pytest.raises(RuntimeError, match="workspace_task_read_unavailable"):
         await store.list_workspace_tasks(workspace_id="ws-a", limit=501)
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_tasks_reads_persisted_tasks_after_restart():
+    seed = Director(supabase_client=None)
+    prerequisite = _workspace_task("task-a")
+    prerequisite.status = Status.APPROVED
+    prerequisite.approved_by = "operator-1"
+    dependent = _workspace_task("task-b")
+    dependent.depends_on = ["task-a"]
+    await seed.store.save_task(prerequisite)
+    await seed.store.save_task(dependent)
+
+    restarted = Director(supabase_client=None)
+    restarted.store = seed.store
+
+    listing = await restarted.canonical_mission_tasks(
+        workspace_id="ws-a", mission_id="mission-a"
+    )
+
+    assert listing["storage_scope"] == "canonical_workspace_tasks"
+    assert listing["workspace_id"] == "ws-a"
+    assert listing["mission_id"] == "mission-a"
+    assert listing["task_count"] == 2
+    tasks = {task["task_id"]: task for task in listing["tasks"]}
+    assert set(tasks) == {"task-a", "task-b"}
+    assert tasks["task-a"]["status"] == Status.APPROVED.value
+    assert tasks["task-a"]["approved_by"] == "operator-1"
+    assert tasks["task-b"]["depends_on"] == ["task-a"]
+    # Projecting persisted task state must not make it dispatchable by the
+    # legacy in-memory scheduler.
+    assert restarted.tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_tasks_is_scoped_to_workspace_and_mission():
+    director = Director(supabase_client=None)
+    await director.store.save_task(_workspace_task("own-task", "ws-a", "mission-a"))
+    await director.store.save_task(_workspace_task("other-workspace", "ws-b", "mission-a"))
+    await director.store.save_task(_workspace_task("other-mission", "ws-a", "mission-b"))
+    await director.store.save_task(_task("platform-task"))
+
+    listing = await director.canonical_mission_tasks(
+        workspace_id="ws-a", mission_id="mission-a"
+    )
+
+    assert [task["task_id"] for task in listing["tasks"]] == ["own-task"]
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_tasks_uses_row_ownership_and_rejects_contradictions():
+    class MixedStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            assert workspace_id == "ws-a"
+            return [
+                {
+                    "id": "legacy-task",
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
+                    "status": Status.COMPLETED.value,
+                    # Legacy payload: no scope fields and no status.
+                    "payload": {
+                        "id": "legacy-task",
+                        "capability": "self_diagnostic",
+                        "mission_id": "mission-a",
+                    },
+                },
+                {
+                    "id": "foreign-task",
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
+                    "payload": {
+                        "id": "foreign-task",
+                        "scope_type": "workspace",
+                        "workspace_id": "ws-b",
+                        "mission_id": "mission-a",
+                    },
+                },
+            ]
+
+    director = Director(supabase_client=None)
+    director.store = MixedStore()
+
+    listing = await director.canonical_mission_tasks(
+        workspace_id="ws-a", mission_id="mission-a"
+    )
+
+    assert listing["task_count"] == 1
+    assert listing["tasks"][0]["task_id"] == "legacy-task"
+    assert listing["tasks"][0]["status"] == Status.COMPLETED.value
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_tasks_fails_closed_when_store_is_unavailable():
+    class UnavailableStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            raise ConnectionError("supabase unavailable")
+
+    director = Director(supabase_client=None)
+    director.store = UnavailableStore()
+
+    with pytest.raises(RuntimeError, match="mission_tasks_unavailable"):
+        await director.canonical_mission_tasks(
+            workspace_id="ws-a", mission_id="mission-a"
+        )
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_tasks_requires_workspace_and_mission_identity():
+    director = Director(supabase_client=None)
+    with pytest.raises(ValueError, match="workspace_id"):
+        await director.canonical_mission_tasks(workspace_id="  ", mission_id="mission-a")
+    with pytest.raises(ValueError, match="mission_id"):
+        await director.canonical_mission_tasks(workspace_id="ws-a", mission_id="  ")
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_tasks_marks_limit_truncation_explicitly():
+    class Store:
+        async def list_workspace_tasks(self, *, workspace_id, limit):
+            assert workspace_id == "ws-a"
+            assert limit == 2001
+            return [
+                {
+                    "payload": {
+                        "id": f"task-{index:04d}",
+                        "scope_type": "workspace",
+                        "workspace_id": "ws-a",
+                        "mission_id": "mission-a",
+                    }
+                }
+                for index in range(2001)
+            ]
+
+    director = Director(supabase_client=None)
+    director.store = Store()
+    listing = await director.canonical_mission_tasks(
+        workspace_id="ws-a", mission_id="mission-a"
+    )
+
+    assert listing["task_count"] == 2000
+    assert listing["truncated"] is True
+    assert listing["complete"] is False
+    assert listing["has_more"] is True
