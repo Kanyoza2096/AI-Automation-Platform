@@ -245,6 +245,43 @@ def test_adaptive_dispatch_composes_roster_from_live_mission(monkeypatch):
     }
 
 
+def test_adaptive_dispatch_does_not_reoffer_agent_reserved_in_prior_wave(monkeypatch):
+    store = _store()
+    runtime = _runtime(store)
+    reserved_rows = []
+
+    async def list_worker_waves(**kwargs):
+        assert kwargs["workspace_id"] == store.workspace_id
+        assert kwargs["mission_id"] == store.mission_id
+        assert kwargs["limit"] == 100
+        return list(reserved_rows)
+
+    runtime.store.list_worker_waves = list_worker_waves
+    client = TestClient(_build_app(monkeypatch, runtime))
+    body = _assess_body(store)
+
+    first = _post_assess(client, store, body)
+    assert first.status_code == 200, first.text
+    first_payload = first.json()
+    assert len(first_payload["spawned_agents"]) == 2
+
+    # Simulate a worker process stopping after durable reservation but before
+    # the mission snapshot advances from "spawned".
+    reserved_rows.append({
+        "selected_agent_ids": first_payload["spawned_agents"],
+        "status": "running",
+    })
+    replay = _post_assess(client, store, body)
+    assert replay.status_code == 200, replay.text
+    payload = replay.json()
+
+    assert payload["spawned_agents"] == []
+    assert payload["reserved_agent_ids"] == sorted(first_payload["spawned_agents"])
+    assert payload["agents"] == first_payload["agents"]
+    assert payload["execution_started"] is False
+    assert payload["external_action_authority_granted"] is False
+
+
 def test_adaptive_dispatch_replay_reuses_existing_agents(monkeypatch):
     store = _store()
     app = _build_app(monkeypatch, _runtime(store))

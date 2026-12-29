@@ -2487,6 +2487,44 @@ def test_director_workload_dispatch_recovers_persisted_spawned_agent_omitted_fro
 
 
 
+def test_director_workload_dispatch_never_reoffers_durably_reserved_spawned_agent():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_authorized_post(path, body):
+        calls.append((path, body))
+        if path.endswith("/swarm/assess"):
+            return {
+                "spawned_agents": ["agent-a"],
+                "reserved_agent_ids": ["agent-a"],
+                "agents": {
+                    "agent-a": {
+                        "task_id": "task-a",
+                        "status": "spawned",
+                    }
+                },
+            }
+        raise AssertionError(f"reserved agent must not be dispatched: {path}")
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-a"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-a": []},
+    )
+
+    assert not any(path.endswith("/worker-wave") for path, _ in calls)
+    assert result["status"] == "blocked_no_active_specialist"
+    assert result["stop_reason"] == "director_workload_assessment_spawned_no_specialists"
+
+
 def test_director_workload_dispatch_retries_only_still_spawned_dependent_agent():
     client = DirectorWorkloadClient(
         origin="https://kdo.example",

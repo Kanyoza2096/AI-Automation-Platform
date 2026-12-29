@@ -1064,22 +1064,28 @@ class DirectorWorkloadClient:
                 ]
                 break
 
+            reserved_agent_ids = {
+                str(item).strip()
+                for item in (assessment.get("reserved_agent_ids") or [])
+                if isinstance(item, str) and item.strip()
+            }
             reported_agents = [
                 str(item).strip()
                 for item in (assessment.get("spawned_agents") or [])
                 if isinstance(item, str) and item.strip()
+                and str(item).strip() not in reserved_agent_ids
             ]
-            # A follow-up assessment may omit an already-persisted agent from
-            # its "newly spawned" list even though that agent is still only
-            # spawned and has never entered a worker wave. Recover those
-            # durable, unclaimed agents from the mission snapshot so dependent
-            # tasks can run after their prerequisites complete.
+            # A follow-up assessment may omit an unclaimed agent from its
+            # "newly spawned" list. Recover only agents that have never been
+            # admitted to any durable worker wave; a stale "spawned" snapshot
+            # must not override the durable reservation journal.
             persisted_unstarted_agents = [
                 str(agent_id).strip()
                 for agent_id, record in agent_records.items()
                 if isinstance(record, Mapping)
                 and str(record.get("status") or "").strip().lower() == "spawned"
                 and str(record.get("task_id") or "").strip() in ordered_tasks
+                and str(agent_id).strip() not in reserved_agent_ids
             ]
             reported_agents = list(dict.fromkeys(
                 reported_agents + persisted_unstarted_agents

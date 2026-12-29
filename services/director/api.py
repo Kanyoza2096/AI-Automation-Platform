@@ -4326,6 +4326,30 @@ def create_app(director: Director, *, redis_client=None):
             current = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
+            # The mission snapshot can remain "spawned" after a process exits
+            # between durable wave admission and the agent lifecycle update.
+            # The worker-wave journal is authoritative for whether an agent ID
+            # has already been reserved; never offer such an ID for a new wave.
+            reserved_agent_ids: set[str] = set()
+            list_worker_waves = getattr(runtime.store, "list_worker_waves", None)
+            if callable(list_worker_waves):
+                prior_waves = await list_worker_waves(
+                    workspace_id=workspace_id, mission_id=mission_id, limit=100
+                )
+                if len(prior_waves) >= 100:
+                    raise HTTPException(
+                        503, "Worker-wave history is too large to safely assess agent reuse"
+                    )
+                for prior_wave in prior_waves:
+                    if not isinstance(prior_wave, Mapping):
+                        continue
+                    selected_ids = prior_wave.get("selected_agent_ids")
+                    if isinstance(selected_ids, (list, tuple)):
+                        reserved_agent_ids.update(
+                            str(agent_id).strip()
+                            for agent_id in selected_ids
+                            if str(agent_id or "").strip()
+                        )
 
             if body.adaptive_roster:
                 if body.candidate_assignments:
@@ -4399,6 +4423,7 @@ def create_app(director: Director, *, redis_client=None):
                     agent_id for agent_id in registered_agent_ids
                     if str((persisted_agents.get(agent_id) or {}).get("status") or "")
                     in {"spawned", "running"}
+                    and agent_id not in reserved_agent_ids
                 ]
                 deferred_agent_ids = [
                     agent_id for agent_id in candidate_agent_ids
@@ -4428,6 +4453,7 @@ def create_app(director: Director, *, redis_client=None):
                     "spawned_agents": active_agent_ids,
                     "registered_agents": registered_agent_ids,
                     "reused_existing_agents": reused_agent_ids,
+                    "reserved_agent_ids": sorted(reserved_agent_ids.intersection(candidate_agent_ids)),
                     "deferred_agents": deferred_agent_ids,
                     "estimated_tokens": estimated_tokens,
                     "selection_rationale": (
@@ -4541,6 +4567,7 @@ def create_app(director: Director, *, redis_client=None):
                     agent_id for agent_id in registered_agent_ids
                     if str((persisted_agents.get(agent_id) or {}).get("status") or "")
                     in {"spawned", "running"}
+                    and agent_id not in reserved_agent_ids
                 ]
                 deferred_agent_ids = [
                     agent_id for agent_id in candidate_agent_ids
@@ -4573,6 +4600,7 @@ def create_app(director: Director, *, redis_client=None):
                     "registered_agents": registered_agent_ids,
                     "retry_agents": retry_agent_ids,
                     "reused_existing_agents": reused_agent_ids,
+                    "reserved_agent_ids": sorted(reserved_agent_ids.intersection(candidate_agent_ids)),
                     "deferred_agents": deferred_agent_ids,
                     "estimated_tokens": estimated_tokens,
                     "selection_rationale": (
@@ -4595,12 +4623,20 @@ def create_app(director: Director, *, redis_client=None):
                 adapter_catalogue=runtime.adapters.describe(),
                 existing_agents=current.state_snapshot.get("agents", {}),
             )
-            if assessment.candidates:
+            eligible_candidates = [
+                item for item in assessment.candidates
+                if item.agent_id not in reserved_agent_ids
+            ]
+            reserved_candidate_ids = sorted(
+                item.agent_id for item in assessment.candidates
+                if item.agent_id in reserved_agent_ids
+            )
+            if eligible_candidates:
                 plan, snapshot = await runtime.spawn_swarm(
                     mission_id=mission_id,
                     workspace_id=workspace_id,
                     task_ids=body.task_ids,
-                    candidates=assessment.candidates,
+                    candidates=eligible_candidates,
                     complexity_score=assessment.complexity_score,
                     idempotency_prefix=body.idempotency_prefix,
                     correlation_id=body.correlation_id,
@@ -4615,8 +4651,9 @@ def create_app(director: Director, *, redis_client=None):
                 "mission_version": snapshot.version,
                 "complexity_score": assessment.complexity_score,
                 "rationale": assessment.rationale,
-                "spawn_recommended": assessment.spawn_recommended,
+                "spawn_recommended": bool(plan and plan.selected),
                 "candidate_count": len(assessment.candidates),
+                "reserved_agent_ids": reserved_candidate_ids,
                 "target_agent_count": plan.target_agent_count if plan else 0,
                 "spawned_agents": [item.agent_id for item in plan.selected] if plan else [],
                 "deferred_agents": [item.agent_id for item in plan.deferred] if plan else [],
