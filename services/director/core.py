@@ -1518,6 +1518,8 @@ class Director:
                         )
                         self._leader_holder_id = None
                         self._leader_last_acquired_monotonic = None
+                    else:
+                        self._leader_last_acquired_monotonic = time.monotonic()
                     await asyncio.sleep(min(self.interval, self._leader_hold_duration_seconds))
                 else:
                     acquired = await self._try_acquire_leadership()
@@ -1538,6 +1540,14 @@ class Director:
             await self._release_leadership()
         except Exception:
             pass
+
+    def _has_current_leadership(self) -> bool:
+        """Fail closed when the locally observed lease reaches its safety margin."""
+        if not self._leader_holder_id or self._leader_last_acquired_monotonic is None:
+            return False
+        safety_margin = min(10.0, max(1.0, self._leader_ttl_seconds * 0.1))
+        safe_window = max(0.0, float(self._leader_ttl_seconds) - safety_margin)
+        return (time.monotonic() - self._leader_last_acquired_monotonic) < safe_window
 
     async def _main_loop(self) -> None:
         last_minute = None
@@ -1565,10 +1575,10 @@ class Director:
                 self._consecutive_failures = 0
                 if self.last_plan is None or (now() - self.last_plan).total_seconds() >= 1800:
                     await self._build_plan_async()
-                if self._leader_holder_id:
+                if self._has_current_leadership():
                     await self._execute_due_async()
                 else:
-                    log.debug("Director: not leader, skipping wave dispatch")
+                    log.debug("Director: no current leadership lease, skipping wave dispatch")
                 if self._mission_approval_reconciliation_scan_pending or self._mission_approval_reconciliation_pending:
                     await self._reconcile_mission_approvals(
                         include_all=self._mission_approval_reconciliation_scan_pending
