@@ -1,0 +1,74 @@
+name: Director Leadership Tests
+
+on:
+  pull_request:
+    paths:
+      - "migrations/247_director_leadership_election.sql"
+      - "services/director/core.py"
+      - "services/director/stores.py"
+      - "tests/test_director_leadership_election.py"
+      - "tests/test_director_leadership_lease_postgres.py"
+      - "tests/test_director_persistent_supervision_lifecycle.py"
+      - "tests/test_director_workspace_supervision_lifecycle.py"
+      - ".github/workflows/director-leadership-tests.yml"
+  push:
+    branches:
+      - staging
+    paths:
+      - "migrations/247_director_leadership_election.sql"
+      - "services/director/core.py"
+      - "services/director/stores.py"
+      - "tests/test_director_leadership_election.py"
+      - "tests/test_director_leadership_lease_postgres.py"
+      - ".github/workflows/director-leadership-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  leadership-unit-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest pytest-asyncio pydantic fastapi httpx pyyaml cryptography
+      - name: Run leadership and supervision contract tests
+        run: |
+          python -m pytest -q \
+            tests/test_director_leadership_election.py \
+            tests/test_director_persistent_supervision_lifecycle.py \
+            tests/test_director_workspace_supervision_lifecycle.py
+
+  leadership-lease-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: leadership-test-password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: leader-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d leader-tests"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PostgreSQL test driver
+        run: python -m pip install --disable-pip-version-check "psycopg[binary]" pytest
+      - name: Run lease exclusion, renewal, expiry and release tests
+        env:
+          DIRECTOR_LEADERSHIP_TEST_DSN: postgresql://postgres:leadership-test-password@localhost:5432/leader-tests
+          DIRECTOR_LEADERSHIP_ALLOW_SCHEMA_RESET: "1"
+        run: python -m pytest -q tests/test_director_leadership_lease_postgres.py

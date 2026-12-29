@@ -1307,8 +1307,105 @@ class AsyncSupabaseStore:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+
+    async def try_acquire_leader_lock(
+        self, *, leader_key: str, holder_id: str, ttl_seconds: int
+    ) -> bool:
+        """Atomically acquire a Director leadership lock via Supabase RPC.
+
+        Returns True if this holder now holds the lock, False if another
+        holder already holds it. Fails closed on any error.
+        """
+        try:
+            result = await self._execute_with_retry(
+                "try_acquire_director_leadership",
+                lambda: self.supabase.rpc("try_acquire_director_leadership", {
+                    "p_lock_key": leader_key,
+                    "p_holder_id": holder_id,
+                    "p_ttl_seconds": max(1, min(86400, int(ttl_seconds))),
+                }).execute(),
+            )
+        except Exception:
+            return False
+        if result is None or result.data is None:
+            return False
+        data = result.data
+        if isinstance(data, list):
+            if not data:
+                return False
+            data = data[0]
+        if isinstance(data, dict):
+            return bool(data.get("acquired") is True)
+        if isinstance(data, str):
+            return data.lower() == "true"
+        return bool(data)
+
+    async def release_leader_lock(
+        self, *, leader_key: str, holder_id: str
+    ) -> bool:
+        """Release a Director leadership lock held by this instance.
+
+        Best-effort: ignores errors, since leadership lapses on TTL anyway.
+        """
+        try:
+            result = await self._execute_with_retry(
+                "release_director_leadership",
+                lambda: self.supabase.rpc("release_director_leadership", {
+                    "p_lock_key": leader_key,
+                    "p_holder_id": holder_id,
+                }).execute(),
+            )
+        except Exception:
+            return False
+        if result is None or result.data is None:
+            return False
+        data = result.data
+        if isinstance(data, list):
+            if not data:
+                return False
+            data = data[0]
+        if isinstance(data, dict):
+            return bool(data.get("released") is True)
+        if isinstance(data, bool):
+            return data
+        return bool(data)
+
+    async def try_renew_leader_lock(
+        self, *, leader_key: str, holder_id: str, ttl_seconds: int
+    ) -> bool:
+        """Renew a Director leadership lock via Supabase RPC.
+
+        Returns True if this holder still holds the lock (or re-acquired it),
+        False otherwise. Fails closed on any error.
+        """
+        try:
+            result = await self._execute_with_retry(
+                "try_renew_director_leadership",
+                lambda: self.supabase.rpc("try_renew_director_leadership", {
+                    "p_lock_key": leader_key,
+                    "p_holder_id": holder_id,
+                    "p_ttl_seconds": max(1, min(86400, int(ttl_seconds))),
+                }).execute(),
+            )
+        except Exception:
+            return False
+        if result is None or result.data is None:
+            return False
+        data = result.data
+        if isinstance(data, list):
+            if not data:
+                return False
+            data = data[0]
+        if isinstance(data, bool):
+            return data
+        if isinstance(data, dict):
+            return bool(data.get("renewed") is True)
+        if isinstance(data, str):
+            return data.lower() == "true"
+        return bool(data)
+
 # IN-MEMORY STORE
-# ═══════════════════════════════════════════════════════════════════════════
+# ════════════════════════════════════════════════════════════════════════════
 
 class InMemoryStore:
     """Bounded in-memory store for when Supabase is unavailable.
@@ -1338,6 +1435,7 @@ class InMemoryStore:
         self.memory_records: Dict[str, dict] = {}
         self.strategic_plans: Dict[str, dict] = {}
         self.runtime_state: Dict[str, dict] = {}
+        self._leader_locks: Dict[str, dict] = {}
         self.mission_admissions: Dict[str, dict] = {}
 
     async def save_task(self, task: Task) -> bool:
@@ -1673,6 +1771,61 @@ class InMemoryStore:
         return out[-limit:]
 
 
+
+    async def try_acquire_leader_lock(
+        self, *, leader_key: str, holder_id: str, ttl_seconds: int
+    ) -> bool:
+        """Atomically acquire a Director leadership lock in the in-memory store.
+
+        Returns True if this holder now holds the lock, False otherwise.
+        Fails closed on any error.
+        """
+        try:
+            holder_id = str(holder_id)
+            ttl = max(1, int(ttl_seconds))
+            now = __import__("time").time()
+            existing = self._leader_locks.get(leader_key)
+            if existing and existing.get("expires_at", 0) > now:
+                return False
+            self._leader_locks[leader_key] = {
+                "holder_id": holder_id,
+                "expires_at": now + ttl,
+            }
+            return True
+        except Exception:
+            return False
+
+    async def try_renew_leader_lock(
+        self, *, leader_key: str, holder_id: str, ttl_seconds: int
+    ) -> bool:
+        """Renew only a live in-memory lease owned by this holder."""
+        try:
+            import time as _time
+            existing = self._leader_locks.get(leader_key)
+            now = _time.time()
+            if (
+                not existing
+                or existing.get("holder_id") != str(holder_id)
+                or existing.get("expires_at", 0) <= now
+            ):
+                return False
+            existing["expires_at"] = now + max(1, min(86400, int(ttl_seconds)))
+            return True
+        except Exception:
+            return False
+
+    async def release_leader_lock(
+        self, *, leader_key: str, holder_id: str
+    ) -> bool:
+        """Release only the lease owned by this holder."""
+        try:
+            existing = self._leader_locks.get(leader_key)
+            if existing and existing.get("holder_id") == str(holder_id):
+                del self._leader_locks[leader_key]
+                return True
+            return False
+        except Exception:
+            return False
 __all__ = [
     "AsyncSupabaseStore",
     "InMemoryStore",

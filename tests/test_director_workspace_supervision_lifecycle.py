@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -189,6 +190,10 @@ async def test_workspace_supervision_hook_runs_in_existing_director_loop(monkeyp
     director.last_plan = now()
     director._last_detector_run = now()
     calls = []
+    # Dispatch is fenced on a live leadership lease; grant one so the hook
+    # ordering assertions below still exercise the dispatch call site.
+    director._leader_holder_id = "test-holder"
+    director._leader_last_acquired_monotonic = time.monotonic()
 
     async def observe():
         calls.append("observe")
