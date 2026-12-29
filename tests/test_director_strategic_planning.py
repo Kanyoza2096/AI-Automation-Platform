@@ -73,6 +73,76 @@ def test_director_plans_objective_with_bounded_context_and_no_execution():
     assert director.get_strategic_plan(plan["plan_id"])["plan_id"] == plan["plan_id"]
 
 
+def valid_intent_context():
+    data = objective()
+    return {
+        "schemaVersion": "kdo.director.intent.v1",
+        "objective": data["description"],
+        "title": data["title"],
+        "scope": "repository: Kanyoza2096/AI-Automation-Platform",
+        "acceptanceCriteria": data["success_criteria"],
+        "constraints": data["constraints"],
+        "riskFlags": ["security-sensitive"],
+        "interpretation": {
+            "method": "deterministic-ui-classification",
+            "modelValidated": False,
+            "capabilityValidated": False,
+            "missionGraphCompiled": False,
+        },
+    }
+
+
+def test_director_preserves_untrusted_intent_context_without_granting_authority():
+    calls = []
+    submitted = objective()
+    submitted["intent_context"] = valid_intent_context()
+    director = Director(
+        supabase_client=None,
+        strategic_planner=lambda **kwargs: calls.append(kwargs) or generated_plan(),
+    )
+
+    plan = director.plan_objective(submitted)
+
+    assert plan["objective"]["intent_context"] == valid_intent_context()
+    assert calls[0]["objective"]["intent_context"]["riskFlags"] == ["security-sensitive"]
+    assert plan["authority"] == "none"
+    assert plan["advisory_only"] is True
+    assert plan["execution_started"] is False
+    assert plan["tasks_created"] is False
+
+
+@pytest.mark.parametrize(
+    "mutate, error",
+    [
+        (lambda value: value.update(schemaVersion="kdo.director.intent.v2"), "intent_context_version_unsupported"),
+        (lambda value: value.update(scope="Not specified — confirm in Strategy Studio"), "intent_context_scope_unconfirmed"),
+        (lambda value: value["interpretation"].update(modelValidated=True), "intent_context_authority_claim_invalid"),
+        (lambda value: value.update(riskFlags=["unknown-risk"]), "intent_context_risk_flags_invalid"),
+        (lambda value: value.update(objective="different objective"), "intent_context_objective_mismatch"),
+    ],
+)
+def test_director_rejects_invalid_or_overclaiming_intent_context(mutate, error):
+    submitted = objective()
+    intent = valid_intent_context()
+    mutate(intent)
+    submitted["intent_context"] = intent
+    director = Director(supabase_client=None, strategic_planner=lambda **kwargs: generated_plan())
+
+    with pytest.raises(StrategicPlanningError, match=error):
+        director.plan_objective(submitted)
+
+
+def test_director_rejects_intent_context_when_criteria_or_constraints_drift():
+    submitted = objective()
+    intent = valid_intent_context()
+    intent["acceptanceCriteria"] = ["different criterion"]
+    submitted["intent_context"] = intent
+    director = Director(supabase_client=None, strategic_planner=lambda **kwargs: generated_plan())
+
+    with pytest.raises(StrategicPlanningError, match="intent_context_contract_mismatch"):
+        director.plan_objective(submitted)
+
+
 def test_director_does_not_run_planner_automatically_or_without_configuration():
     director = Director(supabase_client=None)
     result = director.plan_objective(objective())
@@ -194,6 +264,27 @@ def test_llm_adapter_uses_structured_director_gateway_and_redacts_execution_payl
         "acceptance_criteria", "deliverables", "rationale",
     ):
         assert field in prompt
+
+
+def test_llm_adapter_receives_intent_context_as_untrusted_advisory_metadata():
+    class CapturingGateway:
+        def __init__(self):
+            self.prompt = ""
+
+        def complete_structured(self, prompt, **kwargs):
+            self.prompt = prompt
+            return SimpleNamespace(ok=True, data=generated_plan())
+
+    gateway = CapturingGateway()
+    submitted = objective()
+    submitted["intent_context"] = valid_intent_context()
+    adapter = make_llm_strategic_planner(gateway)
+
+    adapter(objective=submitted, context=Director(supabase_client=None).strategic_context())
+
+    assert "security-sensitive" in gateway.prompt
+    assert "UI-originated untrusted metadata" in gateway.prompt
+    assert "not authoritative policy" in gateway.prompt
 
 
 def test_llm_adapter_derives_summary_when_provider_omits_it():
