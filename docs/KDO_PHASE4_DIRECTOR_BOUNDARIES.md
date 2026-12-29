@@ -1,0 +1,123 @@
+# Phase 4 — Director and core boundaries
+
+Status: **contract tests added, no runtime behaviour changed.** This phase was
+scoped to small, contract-preserving changes. Nothing here deletes a module,
+changes an authority decision or alters a request path.
+
+Reproduce every number in this document with:
+
+```bash
+python scripts/audit_import_reachability.py
+python scripts/audit_import_reachability.py --explain services.card_renderer
+python -X importtime -c "import main" 2>&1 | sort -t'|' -k2 -rn | head
+```
+
+## 1. The boundary the system depends on
+
+```
+Scheduler  ──admits/delegates──►  Director  ──plans, hands off──►  durable outbox row
+                                                                        │
+                                                    automation process ─┘
+                                                            │
+                                            Action Kernel ──► provider connector
+```
+
+Four statements are now enforced by `tests/test_layer_boundaries.py`, which reads
+the import graph rather than trusting a comment:
+
+| Statement | Test | What a violation would mean |
+| --- | --- | --- |
+| The automation worker imports no `services.director.*` module | `test_automation_worker_holds_no_director_authority` | The governed worker would gain mission-admission or planning authority |
+| The `scheduler` package imports no publish-execution module | `test_scheduler_admits_but_never_executes_publishing` | A schedule could publish without crossing the outbox |
+| No module inside `services.director` imports `execute_governed_publish` | `test_director_never_executes_through_the_kernel` | The Director would execute publishing instead of handing off |
+| Exactly five declared modules reach `execute_governed_publish` | `test_only_declared_modules_reach_the_governed_publish_executor` | A sixth publishing path appears without review |
+
+The five permitted callers are listed in the test with a reason each:
+`core.publish_outbox` (the drainer that executes claimed work),
+`workflows.post_workflow` and `workflows.article_workflow` (governed workflow
+steps), `api.e2e_routes` (test-only surface) and `services.director_bindings`
+(explicit-caller binding that refuses source-less autonomous invocations).
+Adding a name is a governance decision, and the test forces it to be reviewed as
+one.
+
+### The Director's handoff, verified
+
+`services/director/api.py` publishes by issuing an internal decision and calling
+`run_canonical_publish(..., durable=True)`, then requiring a durable queue
+receipt: the result must be `ok` and `queued`, and its `outbox_id` must equal the
+mission's expected outbox identity. The drainer in the automation process then
+executes the row through the Action Kernel. That is why the Director package does
+not import `execute_governed_publish`, and the boundary test keeps it that way.
+
+`services/director/core.py` does import `services.action_kernel`, but only to
+build an in-memory kernel (`db=None, allow_in_memory=True`) and read
+`registered_action_types()` and contract metadata for capability discovery. It
+cannot execute. `test_director_kernel_access_is_read_only_and_declared` pins the
+reader set to that single module so a future import has to justify itself.
+
+## 2. Alleged-unreachable Director modules — investigated, none removed
+
+`docs/KDO_PHASE2_TARGET_ARCHITECTURE.md` listed several Director modules as
+unreachable and marked them CONSOLIDATE. An import-graph pass confirms they have
+no entrypoint path, but "unreachable" is not the same as "safe to delete": most
+are named by tests, and two are contracts delivered by the Director intelligence
+work (`AGENTS.md`, increments 1 and 2). Deleting them would delete the tests that
+pin those contracts and would not simplify any live path, because no live path
+runs them.
+
+| Module | Runtime reach | Test references | Verdict |
+| --- | --- | --- | --- |
+| `orchestration.attribution` | none | yes | KEEP — claim-attribution contract (intelligence increment 1). Fails closed by design and is not wired yet |
+| `workforce.capability_gaps` | none | yes | KEEP — fleet-level gap aggregation contract (increment 1) |
+| `observability` | none | no | KEEP — its sensitive-key tuple is the reference for telemetry redaction; now protected by a drift test (section 3) |
+| `governance_policy` | none | yes | KEEP for now — policy contract; consolidating it needs a decision about which module owns governance policy |
+| `adaptive_learning`, `controlled_autonomy`, `multi_organisation`, `tenant_boundary`, `intervention`, `domain_onboarding`, `extension_contract` | none | some | DEFER — each needs a per-module decision; none is on a live path, so leaving them costs runtime nothing |
+| `cross_domain_certification`, `orchestration.system_testing_identity`, `scheduled_mission_lifecycle`, `supervision.reconciliation`, `orchestration.advisory_plan` | none | some | DEFER — batch this with the certification-module retirement (Phase 5 ordering, step 6), which the Phase 3 ledger schedules after Phase 4 |
+
+Why nothing was deleted in this phase:
+
+1. Removal would not reduce boot cost or memory. None of these modules is
+   imported by `main`, so deleting them changes no measurement (section 4).
+2. Several are the only tests of a contract the mission wants to keep
+   (attribution, capability gaps, sensitive-key redaction).
+3. The Phase 3 ledger already schedules the certification batch as a single
+   later commit with its tests moving in the same change. Splitting it here would
+   rewrite the same tests twice.
+
+## 3. Redaction lists — a real drift risk, now contracted
+
+`services/telemetry/sanitize.py` keeps its own sensitive-key tuple instead of
+importing `services/director/observability.py`, so telemetry keeps redacting even
+if the Director module cannot be imported. The file states it is a superset of
+the Director list; that claim was untested.
+
+`tests/test_observability_redaction_alignment.py` now fails if the Director list
+gains a marker the telemetry list lacks, which is the case that leaks a value
+into a span attribute. It also pins that both lists are lowercase substring
+markers, because both are matched with `part in lowered_key`.
+
+## 4. Runtime cost — measured, no change justified
+
+Measured in this sandbox (`python -X importtime`, `resource.getrusage`):
+
+| Measurement | Result |
+| --- | --- |
+| `import main` | about 2 seconds, ~126 MB peak RSS |
+| Optional heavy subsystems at import time | already lazy: `playwright`, `cairo`, `services.rendering.engine`, `services.card_renderer`, `core.render_queue`, `domain.publishing.canonical_pipeline`, `services.verification.runtime`, `anthropic`, `openai`, `torch`, `pandas`, `numpy` |
+| Eager Director modules | `services.content_engine`, `services.director.core` |
+| Largest single deferrable block | `core.socket_server` → `socketio` → `engineio`/`aiohttp`/`redis.asyncio` |
+
+Conclusion for Phase 3: the cheap, safe deferrals have already been made. The one
+remaining large block is the socket.io transport, and deferring it changes a live
+transport (websocket delivery), so it is not a speculative change to make. No
+import was deferred in this phase. The numbers above are sandbox numbers and
+rank contributors; they are not Render measurements.
+
+## 5. What this phase deliberately did not do
+
+- No Director module was deleted, moved or renamed.
+- No authority decision was changed: admission is still not publish authority,
+  and the worker still holds none.
+- No route was unmounted and no flag was added.
+- `council`, `organism` and `species` were not touched; the Phase 2 plan defers
+  them until a runtime role is proven.
