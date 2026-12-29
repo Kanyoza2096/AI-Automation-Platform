@@ -388,3 +388,36 @@ async def test_supabase_store_renewal_rpc_error_fails_closed():
         leader_key="ws-a:director-leader", holder_id="holder-1", ttl_seconds=120
     )
     assert result is False
+
+
+@pytest.mark.asyncio
+async def test_director_dispatch_lease_guard_accepts_fresh_lease():
+    from services.director.core import Director
+
+    director = Director.__new__(Director)
+    director._leader_holder_id = "inst-1:12345"
+    director._leader_ttl_seconds = 120
+    director._leader_last_acquired_monotonic = time.monotonic()
+    assert director._has_current_leadership() is True
+
+
+@pytest.mark.asyncio
+async def test_director_dispatch_lease_guard_rejects_stale_lease():
+    from services.director.core import Director
+
+    director = Director.__new__(Director)
+    director._leader_holder_id = "inst-1:12345"
+    director._leader_ttl_seconds = 120
+    director._leader_last_acquired_monotonic = time.monotonic() - 115
+    assert director._has_current_leadership() is False
+
+
+@pytest.mark.asyncio
+async def test_director_dispatch_lease_guard_rejects_missing_lease_timestamp():
+    from services.director.core import Director
+
+    director = Director.__new__(Director)
+    director._leader_holder_id = "inst-1:12345"
+    director._leader_ttl_seconds = 120
+    director._leader_last_acquired_monotonic = None
+    assert director._has_current_leadership() is False
