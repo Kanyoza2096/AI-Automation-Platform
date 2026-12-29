@@ -9,6 +9,9 @@ on:
       - "lifecycle.py"
       - "main.py"
       - "workers/runtime.py"
+      - "workers/automation_worker.py"
+      - "workers/action_outbox.py"
+      - "tests/test_automation_process_contract.py"
       - ".github/workflows/kdo-topology-invariants.yml"
   push:
     branches:
@@ -17,6 +20,7 @@ on:
       - "services/scheduler_registry.py"
       - "tests/test_scheduler_registry_coverage.py"
       - "Procfile"
+      - "workers/automation_worker.py"
       - ".github/workflows/kdo-topology-invariants.yml"
 
 permissions:
@@ -35,3 +39,5 @@ jobs:
         run: python -m pip install --disable-pip-version-check pytest pytest-asyncio
       - name: Verify the scheduler registry matches the code and the manifest
         run: python -m pytest -q tests/test_scheduler_registry_coverage.py
+      - name: Verify the automation process contract
+        run: python -m pytest -q tests/test_automation_process_contract.py
