@@ -1,0 +1,37 @@
+name: KDO Topology Invariants
+
+on:
+  pull_request:
+    paths:
+      - "services/scheduler_registry.py"
+      - "tests/test_scheduler_registry_coverage.py"
+      - "Procfile"
+      - "lifecycle.py"
+      - "main.py"
+      - "workers/runtime.py"
+      - ".github/workflows/kdo-topology-invariants.yml"
+  push:
+    branches:
+      - staging
+    paths:
+      - "services/scheduler_registry.py"
+      - "tests/test_scheduler_registry_coverage.py"
+      - "Procfile"
+      - ".github/workflows/kdo-topology-invariants.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  topology-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest pytest-asyncio
+      - name: Verify the scheduler registry matches the code and the manifest
+        run: python -m pytest -q tests/test_scheduler_registry_coverage.py
