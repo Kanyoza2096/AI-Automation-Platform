@@ -1,4 +1,5 @@
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -178,6 +179,10 @@ async def test_director_main_loop_calls_supervision_hook_in_existing_iteration(m
     director.last_plan = now()
     director._last_detector_run = now()
     calls = []
+    # Dispatch is fenced on a live leadership lease; grant one so the hook
+    # ordering assertions below still exercise the dispatch call site.
+    director._leader_holder_id = "test-holder"
+    director._leader_last_acquired_monotonic = time.monotonic()
 
     async def observe():
         calls.append("observe")
@@ -207,3 +212,38 @@ async def test_director_main_loop_calls_supervision_hook_in_existing_iteration(m
     assert calls.count("supervise") == 1
     assert director._loop_task is None
     assert director._event_task is None
+
+
+@pytest.mark.asyncio
+async def test_director_main_loop_skips_dispatch_without_leadership_lease(monkeypatch):
+    """A Director without a live lease must not dispatch, but must still supervise."""
+    from services.director.utils import now
+
+    director = Director()
+    director.running = True
+    director.last_plan = now()
+    director._last_detector_run = now()
+    calls = []
+
+    async def observe():
+        calls.append("observe")
+
+    async def supervise():
+        calls.append("supervise")
+        director.running = False
+
+    async def execute_due():
+        calls.append("execute_due")
+
+    async def stop_after_iteration(_interval):
+        director.running = False
+
+    monkeypatch.setattr(director, "_observe_async", observe)
+    monkeypatch.setattr(director, "_run_persistent_supervision_if_enabled", supervise)
+    monkeypatch.setattr(director, "_execute_due_async", execute_due)
+    monkeypatch.setattr("services.director.core.asyncio.sleep", stop_after_iteration)
+
+    await director._main_loop()
+
+    assert "execute_due" not in calls
+    assert "supervise" in calls
