@@ -210,3 +210,64 @@ one vocabulary, `core/policies/autonomy_policy.py` keeps `COUNCIL_APPROVAL` with
 a `GOVERNANCE_APPROVAL` alias, and `council_decisions` stays a read-only data
 source in `services/intelligence_brain_read_model.py`. Those are stored values
 and table names, not live capabilities.
+
+## 8. The third leg: Director → Swarm, stated precisely
+
+The diagram in section 1 stops at the durable outbox row, which is the
+publishing leg. The engineering leg is the worker wave, and it is worth naming
+because it is where "the Director spawns agents" happens and where it is easiest
+to assume authority that does not exist.
+
+```
+Director  ──POST /missions/{id}/orchestration/worker-wave──►  run_coordinated_wave
+                                                                  │  colony claims
+                                                                  ▼
+                                                          run_spawned_wave
+                                                                  │
+                                              dispatch_gate (advisory vs executing)
+                                                                  ▼
+                                                     execute_agent → AdapterRegistry
+```
+
+What each layer is allowed to decide:
+
+- **The route** accepts a bounded, workspace-scoped wave for one mission. It
+  requires a dispatch context, refuses a reused idempotency key with a different
+  agent set, and returns the persisted receipt on replay.
+- **`run_coordinated_wave`** allocates work: dependency blockers, capability and
+  engine matching, duplicate suppression, a concurrency cap, and expiring claims.
+  It plans before it claims, so a capability gap returns `skill_gap_hold` with
+  `accepted: false` and no adapter is called.
+- **`run_spawned_wave`** executes the plan's dependency groups inside one budget
+  and records `skill_step_id` / `skill_id` / `skill_version` per result. A step
+  whose declared floor no longer fits is skipped as `wave_deadline_exhausted`,
+  never truncated.
+- **`dispatch_gate`** separates advisory from executing agents: an agent without
+  a backing capability may analyse, review and recommend, but it may not execute
+  and may not issue a blocking veto.
+
+What none of these layers may do:
+
+- No layer in this chain calls `execute_governed_publish`. The layer boundary
+  test asserts exactly five modules reach it and none of them is in the Director.
+  A publish the swarm proposes is still a hand-off that the Action Kernel owns.
+- No agent is a verifier. WP-04 is unchanged: model output, peer review and
+  council-style agreement are quality signals, never a PASS.
+- The skill wave integration is behind `KDO_DIRECTOR_SKILL_WAVE_INTEGRATION_ENABLED`,
+  default off, so the legacy no-plan path (120 s budget) still runs when the flag
+  is unset. The skill-bound ceiling is 300 s and the effective budget is derived
+  from the plan's critical path plus a 5 s margin.
+
+Reproduce the pieces: `services/director/orchestration/worker_loop.py`
+(`run_spawned_wave`), `orchestration/colony.py` (`run_coordinated_wave`),
+`orchestration/dispatch_gate.py`, `orchestration/deadlines.py`, and
+`tests/test_layer_boundaries.py` for the authority claims.
+
+### Runtime cost, re-measured
+
+`python -X importtime -c "import main"` in this sandbox on this head totals about
+1.7 s, with the same rank order the section 4 table recorded: `api.v1`,
+`core.socket_server` (socket.io, engine.io, aiohttp, redis.asyncio), `fastapi`
+and `services.director.api` are the top contributors and none of them dominates.
+Nothing new is deferrable without changing a live transport, so Phase 3 stays
+closed on the same evidence rather than a new guess.
