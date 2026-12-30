@@ -1,4 +1,5 @@
 import importlib
+import importlib.util
 import warnings
 
 
@@ -19,12 +20,12 @@ def test_organism_does_not_shrink_canonical_council_to_workspace_persona_subset(
     assert len(council._personas) == 12
 
 
-def test_plugin_council_is_only_a_compatibility_facade():
-    legacy = importlib.import_module("plugins.council.personas")
-    canonical = importlib.import_module("council.integration").get_council()
-    assert legacy.get_council() is canonical
-    assert len(canonical.members) == 12
-    assert legacy.CommunityCouncil() is canonical
+def test_legacy_plugin_council_facade_is_removed():
+    from pathlib import Path
+    assert not Path("plugins/council").exists()
+    assert not Path("organism/council").exists()
+
+
 
 
 def test_business_automation_engine_is_registered_in_canonical_container():
