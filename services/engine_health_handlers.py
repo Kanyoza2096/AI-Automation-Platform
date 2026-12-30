@@ -66,12 +66,6 @@ def content_engine_health(engine: Any) -> Dict[str, Any]:
         return {"status": "degraded", "message": str(exc)}
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CARD RENDERER
-# ═══════════════════════════════════════════════════════════════════════════
-
-
-
 def image_engine_health(engine: Any) -> Dict[str, Any]:
     """Health check for ImageEngine."""
     try:
@@ -141,12 +135,6 @@ def plugin_registry_health(engine: Any) -> Dict[str, Any]:
         return {"status": "offline", "message": "PluginRegistry not available"}
     except Exception as exc:
         return {"status": "degraded", "message": str(exc)}
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# RENDER QUEUE (NEW — was missing)
-# ═══════════════════════════════════════════════════════════════════════════
-
 
 
 def task_queue_health(engine: Any) -> Dict[str, Any]:

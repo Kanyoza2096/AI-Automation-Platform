@@ -45,12 +45,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install focused test dependencies
-        run: python -m pip install --disable-pip-version-check pytest pytest-asyncio
+        run: python -m pip install --disable-pip-version-check pytest pytest-asyncio fastapi httpx
       - name: Run synapse boot regression
         run: python -m pytest -q tests/test_synapse_boot_announcement.py tests/test_business_automation_event_bridge_polling.py
       - name: Run inline Action Kernel authorization regression
         run: python -m pytest -q tests/test_action_kernel_inline_decision_gate.py
-      - name: Install response-compression test dependencies
-        run: python -m pip install --disable-pip-version-check fastapi httpx
       - name: Run response compression regression
         run: python -m pytest -q tests/test_response_compression.py

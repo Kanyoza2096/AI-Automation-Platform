@@ -706,13 +706,7 @@ class SemanticReviewStep(Step):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 8. CARD RENDERER STEP (Async — preserved)
-# ═══════════════════════════════════════════════════════════════════════════
-
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# 9. PUBLISHER STEP (Async — circuit breaker)
+# 8. PUBLISHER STEP (Async — circuit breaker)
 # ═══════════════════════════════════════════════════════════════════════════
 
 class PublisherStep(Step):
@@ -813,7 +807,7 @@ class PublisherStep(Step):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 10. ANALYTICS STEP (Async — FIXED EventBus)
+# 9. ANALYTICS STEP (Async — FIXED EventBus)
 # ═══════════════════════════════════════════════════════════════════════════
 
 class AnalyticsStep(Step):

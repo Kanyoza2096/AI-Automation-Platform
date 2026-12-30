@@ -1,8 +1,54 @@
 from __future__ import annotations
 
+import sys
+import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+
+def _approved_publish_context(**overrides):
+    """Context the fail-closed publish gate requires before it will publish."""
+    context = {
+        "caption": "hello",
+        "topic": "topic",
+        "platform": "facebook",
+        "source": "scheduled",
+        "risk_level": "low",
+        "content_review_status": "approved",
+        "validation_result": MagicMock(is_approved=True),
+        "evidence_validation": {"status": "disabled"},
+        "semantic_review": {"approved": True, "status": "approved"},
+    }
+    context.update(overrides)
+    return context
+
+
+def _supabase_module_stub():
+    """The ledger resolves `supabase.Client`; the sandbox may not have it installed."""
+    module = types.ModuleType("supabase")
+    module.Client = type("Client", (), {})
+    return patch.dict(sys.modules, {"supabase": module})
+
+
+class _FakeLedger:
+    """Durable-ledger stand-in: records the claim and the provider object id."""
+
+    def __init__(self, db=None):
+        self.record = MagicMock(
+            status="started", execution_id="exe-test", locked_by=None, provider_object_id=None
+        )
+
+    def begin(self, **kwargs):
+        return self.record
+
+    def claim(self, record):
+        return record
+
+    def complete(self, record, **kwargs):
+        record.status = kwargs["status"]
+        record.provider_object_id = kwargs.get("provider_object_id")
+        return record
 
 
 @pytest.mark.asyncio
@@ -20,13 +66,7 @@ async def test_publish_step_creates_bounded_decision_for_scheduled_trigger():
         issue.return_value = MagicMock(decision_id="dec-auto-1")
         publish.return_value = {"status": "succeeded", "output": {"ok": True, "queued": True, "outbox_id": "obx-1"}}
 
-        result = await step.async_run({
-            "caption": "hello",
-            "topic": "topic",
-            "platform": "facebook",
-            "source": "scheduled",
-            "risk_level": "low",
-        })
+        result = await step.async_run(_approved_publish_context())
 
     issue.assert_called_once()
     assert issue.call_args.kwargs["workspace_id"] == "ws-1"
@@ -35,6 +75,30 @@ async def test_publish_step_creates_bounded_decision_for_scheduled_trigger():
     assert publish.call_args.kwargs["decision_id"] == "dec-auto-1"
     assert publish.call_args.kwargs["brand_id"] == "brand-1"
     assert result["queued"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing",
+    ["content_review_status", "validation_result", "evidence_validation", "semantic_review"],
+)
+async def test_publish_step_refuses_to_publish_without_every_gate_state(missing):
+    """The review gate is fail-closed: one absent state blocks publication."""
+    from workflows.base import StepFailure
+    from workflows.post_workflow import PublishStep
+
+    brand = MagicMock(id="brand-1", workspace_id="ws-1", name="Demo")
+    step = PublishStep(registry=MagicMock(), brand=brand)
+    context = _approved_publish_context()
+    context.pop(missing)
+
+    with patch(
+        "services.publish_orchestration.execute_governed_publish", new_callable=AsyncMock
+    ) as publish:
+        with pytest.raises(StepFailure):
+            await step.async_run(context)
+
+    publish.assert_not_awaited()
 
 
 def test_internal_publish_decision_is_bounded_to_low_risk_and_trusted_triggers():
@@ -103,7 +167,10 @@ async def test_connector_receives_brand_for_tenant_specific_facebook_credentials
     container.industry_plugins = {}
     brand = MagicMock(id="brand-7", workspace_id="ws-7", name="Tenant Page")
 
-    with patch("repositories.social_account_repository.SocialAccountRepository.find_by_brand_and_platform", return_value=None):
+    with _supabase_module_stub(), patch(
+        "repositories.social_account_repository.SocialAccountRepository.find_by_brand_and_platform",
+        return_value=None,
+    ), patch("services.execution_ledger.ExecutionLedger", _FakeLedger):
         result = await _connector_execute(
             container=container,
         workspace_id="ws-7",
@@ -116,8 +183,7 @@ async def test_connector_receives_brand_for_tenant_specific_facebook_credentials
         idempotency_key=None,
             allow_simulate=False,
         )
-
-    assert result["status"] == "ok"
+    assert result["status"] == "succeeded"
     assert result["platform_post_id"] == "fb-123"
     assert plugin.publish.call_args.kwargs["brand"] is brand
 
@@ -151,7 +217,10 @@ async def test_canonical_pipeline_executes_facebook_plugin_end_to_end_after_gove
          patch("domain.publishing.canonical_pipeline._guardian_evaluate", AsyncMock(return_value={"status": "allow"})), \
          patch("domain.publishing.canonical_pipeline._metabolism_check", AsyncMock(return_value={"status": "ok"})), \
          patch("domain.publishing.canonical_pipeline._director_deliberate", AsyncMock(return_value={"status": "skipped"})): 
-        with patch("repositories.social_account_repository.SocialAccountRepository.find_by_brand_and_platform", return_value=None):
+        with _supabase_module_stub(), patch(
+            "repositories.social_account_repository.SocialAccountRepository.find_by_brand_and_platform",
+            return_value=None,
+        ):
             result = await run_canonical_publish(
                 container=container, workspace_id="ws-e2e", brand_id="brand-e2e",
                 brand=brand, platform="facebook", topic="hello", caption="hello world",
@@ -162,58 +231,32 @@ async def test_canonical_pipeline_executes_facebook_plugin_end_to_end_after_gove
     assert result["platform_post_id"] == "fb-e2e-1"
     assert plugin.publish.call_args.kwargs["brand"] is brand
 
-@pytest.mark.asyncio
-async def test_director_automated_content_crosses_action_kernel_before_publish():
-    from services.director_bindings import _build_handlers_for
-
-    director = MagicMock()
-    container = MagicMock()
-    handlers = _build_handlers_for(director, container)
-    publish = handlers["publish_scheduled_content"]
-
-    governed = {"status": "approval_required", "intent_id": "act-auto-1", "accepted": False}
-    with patch(
-        "services.publish_orchestration.execute_governed_publish",
-        new_callable=AsyncMock,
-        return_value=governed,
-    ) as execute, patch(
-        "services.facebook.facebook.post_to_page"
-    ) as raw_facebook:
-        result = await publish({
-            "workspace_id": "ws-auto",
-            "brand_id": "brand-auto",
-            "source": "trend_intelligence",
-            "job_id": "trend-job-1",
-            "topic": "AI",
-            "content": "A governed automated post",
-            "decision_id": "dec-auto-1",
-        })
-
-    assert result["ok"] is True
-    assert result["service"] == "action_kernel"
-    assert result["governed"] is True
-    execute.assert_awaited_once()
-    assert execute.call_args.kwargs["workspace_id"] == "ws-auto"
-    assert execute.call_args.kwargs["brand_id"] == "brand-auto"
-    assert execute.call_args.kwargs["decision_id"] == "dec-auto-1"
-    assert execute.call_args.kwargs["idempotency_key"] == "trend-job-1"
-    raw_facebook.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_director_automated_content_fails_closed_without_workspace():
-    from services.director_bindings import _build_handlers_for
+def test_director_has_no_publish_capability_bound():
+    """The scheduler is the sole publisher; the Director publish handler is fenced."""
+    from services.director_bindings import (
+        INTENTIONALLY_UNBOUND_CAPABILITIES,
+        _build_handlers_for,
+    )
 
     handlers = _build_handlers_for(MagicMock(), MagicMock())
-    publish = handlers["publish_scheduled_content"]
-    result = await publish({
-        "brand_id": "brand-auto",
-        "source": "trend_intelligence",
-        "job_id": "trend-job-2",
-        "content": "must not publish",
-    })
-    assert result["ok"] is False
-    assert "workspace_id" in result.get("reason", "")
+
+    assert "publish_scheduled_content" not in handlers
+    assert "publish_scheduled_content" in INTENTIONALLY_UNBOUND_CAPABILITIES
+
+
+def test_fenced_publish_capability_is_not_reported_as_a_broken_binding():
+    from services.director_bindings import (
+        INTENTIONALLY_UNBOUND_CAPABILITIES,
+        assert_no_unbound_capabilities,
+    )
+
+    director = MagicMock()
+    director.capabilities = {
+        name: MagicMock(handler=lambda params: None)
+        for name in INTENTIONALLY_UNBOUND_CAPABILITIES
+    }
+
+    assert assert_no_unbound_capabilities(director) == []
 
 
 @pytest.mark.asyncio

@@ -17,14 +17,12 @@ Canonical nodes: **30**.
 | `job_service` | `supabase`, `event_bus` | service definition: _resolve_job_service (critical) | not directly listed | JobService — full/api/core/workers/director/meta/condition |
 | `job_stats_service` | `supabase` | service definition: _resolve_job_stats_service (optional) | services.job_stats_service.get_job_stats_service [infra] | JobStatsService — full/api/core/workers/director/meta/condition |
 | `plugin_registry` | `event_bus` | service definition: _resolve_plugin_registry (optional) | plugins.base.PluginRegistry [infra] | PluginRegistry — full/api/core/workers/director/meta/condition |
-| `render_queue` | `redis` | service definition: _resolve_render_queue (optional) | core.render_queue.get_render_queue [content] | RenderQueue — full/api/core/workers/director/meta/condition |
 | `event_recorder` | `event_bus`, `supabase` | service definition: _resolve_event_recorder (optional) | not directly listed | not mapped to a named boot step — verify selected mode/owner |
 | `ai_orchestrator` | `supabase`, `gemini` | service definition: _resolve_ai_orchestrator (optional) | ai.orchestrator.AIOrchestrator [health] | AIOrchestrator — full/core |
 | `topic_selector` | `supabase` | service definition: _resolve_topic_selector (optional) | domain.content.topic_selector.TopicSelector [content] | not mapped to a named boot step — verify selected mode/owner |
 | `prompt_builder` | — | service definition: _resolve_prompt_builder (critical) | services.prompt_builder.prompt_builder [content] | not mapped to a named boot step — verify selected mode/owner |
 | `content_engine` | `ai_orchestrator`, `event_bus`, `supabase`, `topic_selector`, `prompt_builder` | service definition: _resolve_content_engine (critical) | services.content_engine.content_engine [content] | ContentEngine — full/core |
-| `card_renderer` | `render_queue`, `content_engine` | service definition: _resolve_card_renderer (optional) | services.card_renderer.card_renderer [content] | not mapped to a named boot step — verify selected mode/owner |
-| `image_engine` | `render_queue`, `content_engine` | service definition: _resolve_image_engine (optional) | services.image_engine.generate_best_image [content] | not mapped to a named boot step — verify selected mode/owner |
+| `image_engine` | `content_engine` | service definition: _resolve_image_engine (optional) | services.image_engine.generate_best_image [content] | not mapped to a named boot step — verify selected mode/owner |
 | `condition_engine` | `event_bus`, `supabase`, `content_engine`, `engagement_tracker` | service definition: _resolve_condition_engine (critical) | services.condition_engine.autonomous_engine [learning] | ConditionEngine — full/core/condition |
 | `director` | `event_bus`, `supabase` | service definition: _resolve_director (critical) | services.director.director [self_improvement] | Director — full/core/director |
 | `meta_engine` | `event_bus`, `supabase` | service definition: _resolve_meta_engine (critical) | services.meta_engine.meta_engine [health] | MetaEngine — full/core/meta |

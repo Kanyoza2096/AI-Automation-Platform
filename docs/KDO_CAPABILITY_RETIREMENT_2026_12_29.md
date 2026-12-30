@@ -38,6 +38,18 @@ engine topology and dependency graph, meta-engine and director getters,
 director analysis, engine health handlers, circulation monitor, and the
 `CardRendererStep` pipeline stage.
 
+A later pass re-audited the runtime declarations and found the removal
+incomplete in three places that carried no behaviour: the empty
+`# 8. CARD RENDERER STEP` banner in `services/pipeline/pipeline.py` (the
+remaining pipeline sections were renumbered), the empty `CARD RENDERER`
+banner plus a misnamed `RENDER QUEUE` banner in
+`services/engine_health_handlers.py`, and the `card_renderer` / `render_queue`
+rows in `docs/KANYOZA_ENGINE_RUNTIME_MAP.md`. Verified by grep, not assumption:
+`core/service_definitions.py` has no `_resolve_card_renderer` or
+`_resolve_render_queue`, `core/engine_topology.py` and
+`services/director/analysis.py` declare no renderer node, and no runtime module
+references `CardRenderer`.
+
 LLM image generation is preserved and remains the only image source:
 `services/image_engine.py` is untouched. When it returns nothing, the render
 stage records `skipped` and the post publishes text-only — the behaviour that
@@ -46,6 +58,14 @@ selects the retired `card` visual strategy is normalised to AI image rather
 than silently producing no media.
 
 ## Not retired, with evidence
+
+### Council — retired on this branch (supersedes the note below)
+
+The Council package was later retired here and its governance consolidated
+into the Director governance plane: lenses replace personas and
+`governance.decided` replaces `council.decided`. `core/policies/` now holds the
+action, autonomy and safety policies that lived under `council/policies/`. The
+paragraph below records the state before that decision and is kept for context.
 
 ### Council — retained (governance wiring, not decoration)
 

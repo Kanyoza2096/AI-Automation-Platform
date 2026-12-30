@@ -117,7 +117,7 @@ Severity is about production impact, not effort.
 | R3 | The Director starts executing publishing directly instead of handing off | Director already imports `run_canonical_publish`; one refactor away from calling the executor | High | Boundary test. **Mitigated** |
 | R4 | The automation worker gains admission or planning authority | The worker is a natural place to "just" call the Director | High | Boundary test. **Mitigated** |
 | R5 | Telemetry stops redacting a key the Director treats as secret | Two independent sensitive-key lists | High | Superset test. **Mitigated** |
-| R6 | Four permanently-red pipeline tests hide a real publishing regression | `tests/pipeline/test_publish_end_to_end_contract.py`, identical at `HEAD~3` | Medium | Documented baseline; needs one follow-up PR owned by the change that introduced each behaviour. **Open** |
+| R6 | Four permanently-red pipeline tests hide a real publishing regression | `tests/pipeline/test_publish_end_to_end_contract.py` | Medium | Repaired: the tests now supply the fail-closed gate state, a durable-ledger stand-in and the current connector status vocabulary, and assert the Director publish fence instead of the retired handler binding. **Mitigated** |
 | R7 | Gmail cleanup or the Reliability Engine is removed by accident while the decision is open | Both unreachable, so "dead code" tooling will flag them | Medium | Presence test. **Mitigated until decided** |
 | R8 | The endpoint surface grows during the freeze | 472 routes today (477 minus the five retired `/council/*` routes) | Medium | Frozen-count test. **Mitigated** |
 | R9 | The unreachable Director modules rot: no tests exercise them, dependencies drift | 16 unreachable modules, several with test-only coverage | Medium | Inventory with per-module verdicts in `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md`. **Deferred by decision** |
@@ -192,9 +192,16 @@ appear only on the new head and neither is a regression:
 
 1. Operator decision on Gmail cleanup and the Reliability Engine (blocks any
    further retirement in those areas).
-2. One follow-up PR for the four stale pipeline tests, split by the behaviour
+2. ~~One follow-up PR for the four stale pipeline tests.~~ Done: all five
+   assertions were stale, not broken behaviour. Each now encodes the current
+   contract (review gate state, durable ledger, `succeeded` status, the
+   `publish_scheduled_content` fence).
    each one predates.
 3. The certification-module batch from the Phase 3 ledger, which the inventory in
    `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md` now covers with evidence.
-4. Consolidate `services/card_renderer.py` into `services/rendering/engine.py`
-   only together with the `services/director/analysis.py` string reference.
+4. ~~Consolidate `services/card_renderer.py` into `services/rendering/engine.py`.~~
+   Closed differently: the whole renderer cluster is retired. Two leftover
+   comment banners (`services/pipeline/pipeline.py`,
+   `services/engine_health_handlers.py`) and two stale rows in
+   `docs/KANYOZA_ENGINE_RUNTIME_MAP.md` were the last references and are now
+   removed. LLM image generation (`services/image_engine.py`) is untouched.
