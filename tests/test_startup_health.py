@@ -13,10 +13,17 @@ from __future__ import annotations
 
 import pytest
 
-# The frozen route count from the Phase 1 audit. The simplification freeze says no
-# new endpoints land until the retirement phases exit, so a change here is a
-# deliberate decision that must update the freeze record as well.
-FROZEN_ROUTE_COUNT = 472
+# The frozen route count. The simplification freeze says no new endpoints land
+# until the retirement phases exit, so a change here is a deliberate decision that
+# must update the freeze record as well.
+#
+# Measured with the full runtime dependency set installed (requirements.txt, minus
+# pycairo which needs system cairo): 477 routes at the pre-mission head, 478 here.
+# The delta is -5 retired `/council/*` routes, +2 Director governance-plane routes
+# (`/api/v1/director/governance/{lenses,status}`) and +4 `/webhook*` routes that
+# only mount now that the retired news scraper no longer imports `bs4`, which
+# requirements.txt never declared. See docs/KDO_ARCHITECTURE_FREEZE.md invariant 7.
+FROZEN_ROUTE_COUNT = 478
 
 
 @pytest.fixture(scope="module")

@@ -50,7 +50,9 @@ the "process up, boot not finished" state:
 
 ## 3. Combined-process measurements (measured)
 
-Method: boot both processes in this sandbox, then read
+Method: boot both processes in this sandbox, wait for `/health/live` to answer
+`200`, call `/health/live`, `/health/ready`, `/health/detailed`, `/openapi.json`
+and `/webhook` so the route code is actually paged in, then read
 `/proc/<pid>/smaps_rollup` (`Pss`) and `/proc/<pid>/status` (`VmHWM`).
 
 ```bash
@@ -59,62 +61,101 @@ ENVIRONMENT=development ALLOWED_ORIGINS=http://localhost:12000 \
   python -m uvicorn main:app --host 127.0.0.1 --port 12000 &
 ```
 
-| Process | PSS | Peak RSS (`VmHWM`) |
-| --- | --- | --- |
-| Web (`uvicorn main:app`) | 161 MiB | 171 MiB |
-| Automation worker (`workers.automation_worker`) | 36 MiB | 45 MiB |
-| **Combined** | **197 MiB** | — |
+Measured twice on this branch head (`feat/kdo-simplification-phase2`) and once on
+`staging` with the identical procedure:
 
-Against the 512 MiB single-service budget that leaves **315 MiB** of headroom.
+| Process | Branch run A | Branch run B | `staging` |
+| --- | --- | --- | --- |
+| Web (`uvicorn main:app`) PSS | 151.4 MiB | 152.0 MiB | 165.7 MiB |
+| Web peak RSS (`VmHWM`) | 162.8 MiB | 163.6 MiB | 173.8 MiB |
+| Automation worker PSS (idle, database unconfigured) | 31.1 MiB | 31.2 MiB | **no such process** |
+| Automation worker peak RSS | 41.1 MiB | 41.0 MiB | — |
+| **Combined PSS while both run** | **182.5 MiB** | **183.2 MiB** | 165.7 MiB (web only) |
+| Boot to `/health/live` = 200 | 3.0 s | 3.0 s | 3.0 s |
 
-Honest caveats:
+What the numbers support, and what they do not:
 
-- The automation worker here idled degraded because `SUPABASE_URL` and
-  `SUPABASE_SERVICE_ROLE_KEY` are unset, so 36 MiB is a **floor**, not a worst
-  case. The worst case measured previously in this repository is 67.6 MiB
+- **The two-process topology costs about 31 MiB of second interpreter, not a
+  second service.** Combined PSS on this branch (182–183 MiB) is within ~17 MiB of
+  the single `staging` process (166 MiB), which is roughly the worker's own
+  footprint.
+- **The web process itself is lighter than `staging`**: 151–152 MiB against
+  166 MiB. That is consistent with the retirements (Council, Trend, News, the
+  card renderer cluster), but the run-to-run spread on this head is only 0.6 MiB,
+  so a single-pair difference of this size is indicative, not proof of causation.
+  Reproducing it requires the same comparison on a head that differs only by the
+  retirements.
+- **`staging` has no `workers.automation_worker` module at all** (`python -m
+  workers.automation_worker` answers `No module named workers.automation_worker`).
+  The automation process is new in this mission, so there is no two-process
+  baseline to regress against; the honest baseline is the single `staging`
+  process.
+- The worker idles **degraded** because `SUPABASE_URL` and
+  `SUPABASE_SERVICE_ROLE_KEY` are unset — it logs
+  `automation process idle: durable action outbox database is unconfigured` and
+  retries. 31 MiB is a floor, not a worst case. The worst case measured for a
+  loaded import set in this repository is 67.6 MiB
   (`docs/AUTOMATION_PROCESS_TOPOLOGY.md`).
-- These are sandbox numbers. They rank contributors and prove the two-process
-  topology fits the budget; they are not a Render measurement.
-- Boot to `/health/live` = 200 took 7 seconds wall clock in this sandbox, with
-  `import main` alone about 2 seconds.
+- These are sandbox numbers with a single `uvicorn` process, not the Gunicorn
+  master-plus-worker shape Render runs. The Gunicorn shape is measured separately
+  in `docs/AUTOMATION_PROCESS_TOPOLOGY.md` (combined PSS ~210 MiB, about 47% of
+  the 512 MiB plan limit). Both shapes fit the budget; neither is a Render
+  measurement.
 - Startup logged `failed_job_sweep_service_role_client_unavailable` and still
-  completed: a missing database degrades a subsystem, it does not prevent the
-  process from serving liveness. That is the behaviour
+  served liveness: a missing database degrades a subsystem, it does not stop the
+  process serving. That is the behaviour
   `tests/test_automation_process_contract.py::test_missing_database_degrades_instead_of_exiting`
-  and the new startup test pin.
+  and `tests/test_startup_health.py` pin.
 - `/health/ready` returned 503 with `reason: "Boot in progress"` when called
   without the lifespan, which is the honest answer, not a fault.
 
-## 4. Known pre-existing baseline failures (not regressions)
+Reproduce with the same order of steps; the figures move by about 1 MiB between
+runs, so only a difference larger than that should be read as a change.
 
-`tests/pipeline/test_publish_end_to_end_contract.py` has four failing tests.
-They fail identically at `HEAD~3` (the commit before this session's work), which
-was verified by checking that commit out in a separate worktree and running the
-same file there: **4 failed, 5 passed**, the same four.
+## 4. Baseline comparison, re-measured (not regressions)
+
+The comparable set was run on both heads with the full runtime dependency set
+installed (`requirements.txt` minus `pycairo`):
+
+```bash
+ENVIRONMENT=development ALLOWED_ORIGINS=http://localhost:12000 \
+  python -m pytest -q tests/test_event_provenance_startup_architecture.py \
+    tests/test_brand_scheduler_queued_jobs.py tests/test_async_manual_publish_enqueue.py \
+    tests/test_cross_platform_publishing_contract.py \
+    tests/pipeline/test_publish_end_to_end_contract.py tests/pipeline/test_canonical_pipeline.py \
+    tests/test_v82_tenant_workspace_isolation.py tests/test_director_tenant_scope_api.py \
+    tests/test_c9_tenant_security_certification.py tests/test_distributed_lock_recovery.py \
+    tests/test_autonomous_exception_recovery.py tests/test_event_consumer_job_recovery_contract.py
+```
+
+| Head | Result |
+| --- | --- |
+| `staging` | 4 failed, 69 passed |
+| `feat/kdo-simplification-phase2` | 1 failed, 77 passed |
+
+The four `staging` failures were all in
+`tests/pipeline/test_publish_end_to_end_contract.py`. They are repaired on this
+branch and pass: the tests now supply the fail-closed gate state, a durable-ledger
+stand-in and the current connector status vocabulary, and assert the Director
+publish fence instead of the retired handler binding. None of the assertions was
+deleted; each one still asserts a fail-closed or fence property.
+
+The one remaining failure is pre-existing and identical on both heads:
 
 | Test | Failure | Cause |
 | --- | --- | --- |
-| `test_publish_step_creates_bounded_decision_for_scheduled_trigger` | `StepFailure: Publishing blocked because content review did not approve` | The publish step gained a content-review gate after this test was written; the test does not supply an approved review |
-| `test_director_automated_content_crosses_action_kernel_before_publish` | `KeyError: 'publish_scheduled_content'` | v71.6.4 deliberately unbound that handler from the Director ("NOT bound to the Director", `services/director_bindings.py`), so the key is gone by design |
-| `test_director_automated_content_fails_closed_without_workspace` | same `KeyError` | same |
-| `test_connector_receives_brand_for_tenant_specific_facebook_credentials` | `assert 'uncertain' == 'ok'` | `_connector_execute` now reports `uncertain` for this path instead of `ok` |
+| `tests/test_cross_platform_publishing_contract.py::test_canonical_path_prefers_brand_bound_social_account_when_available` | `assert 'ledger_db_unavailable' == 'execution_ledger_unavailable'` | The test was written for the branch where `ledger.begin()` raises in strict mode. In a sandbox with no Supabase client the pipeline exits earlier, at the `db is None` guard in `domain/publishing/canonical_pipeline.py`, which reports `ledger_db_unavailable`. Both codes are fail-closed refusals to publish without a durable ledger; the test just names one of the two. |
 
-Why they were not "fixed" in this phase:
+It is deliberately **not** "fixed" here. Both codes mean the same thing, but
+choosing which code the pipeline should report in a client-less environment is a
+decision for the owner of that contract, and loosening the assertion inside a
+simplification branch would be exactly the kind of test-weakening the mission
+forbids. The correct change is either to accept both codes with a comment or to
+make the guard report one canonical code; that is one small follow-up, not a
+guess.
 
-1. Rewriting them means deciding what the current behaviour *should* be. Two are
-   stale relative to deliberate governance changes (a content-review gate, a
-   Director fence), and the third is a change in outcome classification that
-   touches the "never relabel uncertainty as success" invariant. Guessing at any
-   of those inside a simplification branch would weaken a governance test to
-   make CI green, which is the opposite of the mission.
-2. They are not in the CI job set, so they do not block the branch.
-3. The correct fix is owned by the change that introduced each behaviour. The
-   recommendation is one follow-up PR that converts the two `KeyError` tests into
-   explicit assertions that the Director cannot reach that handler, and traces
-   the `uncertain` classification before changing that assertion.
-
-Also pre-existing and unrelated: `tests/test_staging_e2e_publish.py::test_trend_bridge_fails_closed_without_workspace`
-fails because `services.trend_publish_bridge` no longer exists.
+Also verified while re-measuring: `tests/test_staging_e2e_publish.py` passes
+(2 tests) and no longer references the retired `services.trend_publish_bridge`.
 
 ## 5. What is still not verified
 

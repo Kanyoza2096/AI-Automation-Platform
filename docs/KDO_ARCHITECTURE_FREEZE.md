@@ -24,10 +24,20 @@ These do not change without an explicit operator decision:
 5. **Uncertainty is never relabelled.** `outcome_unknown` stays unknown, and an
    unverified contribution never becomes a PASS.
 6. **No verifier key is generated, minted or accepted as private in the Director.**
-7. **The endpoint surface is frozen** at 472 routes until the retirement phases
-   exit. The count moved from 477 when the five `/council/*` routes were retired
-   with the Council package; it was not re-measured in the build sandbox because
-   that sandbox's boot omits modules that fail to import there.
+7. **The endpoint surface is frozen** at 478 routes until the retirement phases
+   exit. The number is measured, not derived: `create_app()` in a boot with the
+   full runtime dependency set (`requirements.txt`, minus `pycairo`, which needs
+   system cairo) yields 477 routes at the pre-mission head and 478 here. The net
+   `+1` is three deliberate moves:
+   - `-5`: the `/api/v1/council/*` routes retired with the Council package;
+   - `+2`: `/api/v1/director/governance/{lenses,status}`, the Director governance
+     plane that replaced Council;
+   - `+4`: `/webhook`, `/webhook/whatsapp` (GET and POST), which previously failed
+     to mount because `routes/owner.py` → `scheduler/post_scheduler.py` →
+     `services/news_scraper.py` imported `bs4`, a module `requirements.txt` never
+     declared. Retiring the news scraper removed that undeclared import, so these
+     always-declared routes now mount. This is a silent-mount-failure bug being
+     fixed by a retirement, not new surface.
 
 ## 2. What the freeze is enforced by
 
@@ -40,9 +50,10 @@ Every item below is a test, not a convention. A failure means a boundary moved.
 | Worker holds no Director authority | `tests/test_layer_boundaries.py::test_automation_worker_holds_no_director_authority` | invariant 3 |
 | Scheduler never executes publishing | `tests/test_layer_boundaries.py::test_scheduler_admits_but_never_executes_publishing` | invariant 4 |
 | Director never executes through the kernel | `tests/test_layer_boundaries.py::test_director_never_executes_through_the_kernel` | invariant 4 |
-| Exactly five modules reach the executor | `tests/test_layer_boundaries.py::test_only_declared_modules_reach_the_governed_publish_executor` | invariant 1 |
+| Only the declared modules reach the executor | `tests/test_layer_boundaries.py::test_only_declared_modules_reach_the_governed_publish_executor` (`GOVERNED_PUBLISH_CALLERS`) | invariant 4 |
 | No decision, no publish | `tests/test_governed_publish_decision_required.py` | invariant 1 |
-| Renderer cluster stays reachable | `tests/test_import_reachability_audit.py::test_card_renderer_cluster_is_reachable` | publishing keeps its image fallback |
+| Renderer cluster stays retired | `tests/test_import_reachability_audit.py::test_card_renderer_cluster_is_retired` | no card-renderer module, declaration or import returns; image generation stays in `services/image_engine.py` |
+| Legacy publisher stays retired | `tests/test_import_reachability_audit.py::test_retired_legacy_publisher_is_gone` | `services/publish_worker.py` cannot come back as a second publish path |
 | Unresolved capabilities stay present | `tests/test_import_reachability_audit.py::test_unresolved_decisions_are_still_present` | section 4 |
 | Redaction lists do not drift | `tests/test_observability_redaction_alignment.py` | telemetry keeps redacting |
 
@@ -119,7 +130,7 @@ Severity is about production impact, not effort.
 | R5 | Telemetry stops redacting a key the Director treats as secret | Two independent sensitive-key lists | High | Superset test. **Mitigated** |
 | R6 | Four permanently-red pipeline tests hide a real publishing regression | `tests/pipeline/test_publish_end_to_end_contract.py` | Medium | Repaired: the tests now supply the fail-closed gate state, a durable-ledger stand-in and the current connector status vocabulary, and assert the Director publish fence instead of the retired handler binding. **Mitigated** |
 | R7 | Gmail cleanup or the Reliability Engine is removed by accident while the decision is open | Both unreachable, so "dead code" tooling will flag them | Medium | Presence test. **Mitigated until decided** |
-| R8 | The endpoint surface grows during the freeze | 472 routes today (477 minus the five retired `/council/*` routes) | Medium | Frozen-count test. **Mitigated** |
+| R8 | The endpoint surface grows during the freeze | 478 routes measured with the full dependency set (477 pre-mission, minus 5 retired `/council/*`, plus 2 Director governance-plane routes, plus 4 `/webhook*` routes that only mount now the retired news scraper stopped importing undeclared `bs4`) | Medium | Frozen-count test, now measured rather than derived. **Mitigated** |
 | R9 | The unreachable Director modules rot: no tests exercise them, dependencies drift | 16 unreachable modules, several with test-only coverage | Medium | Inventory with per-module verdicts in `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md`. **Deferred by decision** |
 | R10 | The memory figure is optimistic because the worker idles degraded without a database | 36 MiB measured while idle | Medium | Worst case 67.6 MiB recorded from the earlier measurement; budget still fits with 315 MiB headroom. **Documented** |
 | R11 | Removing `services/publish_worker.py` breaks an out-of-repo caller | No in-repo importer, no string reference | Low | The module was never a documented entry point. **Accepted** |
@@ -169,7 +180,7 @@ Measured effect on the guards:
 | Guard | Before | After |
 | --- | --- | --- |
 | `test_governance_runtime_authority_convergence.py` | Council convergence suite asserted `council` was the canonical integration | asserts no runtime module imports `council`, and the governance plane is the only authority |
-| Frozen route count | 477 | 472 (five `/council/*` routes retired) |
+| Frozen route count | 477 | 478 (minus five `/council/*`, plus two governance-plane routes, plus four `/webhook*` routes that were silently failing to mount) |
 | Full suite (`python -m pytest tests -q`, this sandbox, both heads) | 119 failed, 9291 passed | 148 failed, 9291 passed |
 
 Every failure was diffed test-by-test against a clean worktree of the previous
@@ -180,13 +191,14 @@ appear only on the new head and neither is a regression:
 - `test_trusted_host_derives_governance_authorizer_and_receipt_verifier` is the
   renamed `..._council_authorizer_...` test and fails identically under its old
   name.
-- `test_app_constructs_with_the_frozen_route_count` was previously an error
-  (`ModuleNotFoundError: socketio`). Once that optional dependency is installed
-  the check runs and reports 619 routes at **both** heads, because ~150 route
-  modules fail to import in this sandbox. The 472 constant therefore cannot be
-  validated here; it is the frozen 477 minus the five retired `/council/*`
-  routes, and must be re-measured in the reference environment before the
-  freeze is treated as enforced again.
+- `test_app_constructs_with_the_frozen_route_count` is now a measured check, not a
+  derived one. With the full runtime dependency set installed (`requirements.txt`
+  minus `pycairo`, which needs system cairo and cannot be built rootless here)
+  `create_app()` yields 477 routes at the pre-mission head (`staging`) and 478 on
+  this branch, so the constant is 478. Before those dependencies were installed
+  the same check reported roughly 600 routes at both heads because about 15 route
+  modules failed to import, which is why an earlier revision of this document
+  could not validate the constant.
 
 ### Open work, in dependency order
 
