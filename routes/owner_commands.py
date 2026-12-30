@@ -15,7 +15,6 @@ COMMANDS = {
     "/status": "Bot status and configuration summary",
     "/analytics": "Post and message statistics",
     "/post": "Force publish a content post now",
-    "/news": "Force publish a news post now",
     "/reload": "Hot-reload environment settings",
     "/mood": "Show current persona mood",
     "/ping": "Liveness check",
@@ -61,7 +60,6 @@ class OwnerCommands:
             "/status": self._cmd_status,
             "/analytics": self._cmd_analytics,
             "/post": self._cmd_post,
-            "/news": self._cmd_news,
             "/reload": self._cmd_reload,
             "/mood": self._cmd_mood,
             "/ping": self._cmd_ping,
@@ -169,22 +167,7 @@ class OwnerCommands:
         except Exception as exc:
             self._reply(sender_id, f"❌ Post failed: {exc}")
 
-    def _cmd_news(self, sender_id: str, _args: str) -> None:
-        if not self._post_scheduler:
-            self._reply(sender_id, "Scheduler not configured.")
-            return
-        self._reply(sender_id, "📰 Checking governed news intake...")
-        submit_task(self._run_news_now, sender_id)
 
-    def _run_news_now(self, sender_id: str) -> None:
-        try:
-            result = self._post_scheduler.post_news_now()
-            if isinstance(result, str) and result.startswith("held:"):
-                self._reply(sender_id, f"⏸️ News request {result}")
-            else:
-                self._reply(sender_id, f"⚠️ News request result: {result}")
-        except Exception as exc:
-            self._reply(sender_id, f"❌ News post failed: {exc}")
 
     def _cmd_reload(self, sender_id: str, _args: str) -> None:
         """Hot-reload mutable config fields from environment variables.

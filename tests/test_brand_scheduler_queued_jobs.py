@@ -113,7 +113,7 @@ def test_future_queued_job_is_not_started_early():
 def test_wrong_workspace_or_non_scheduled_jobs_are_not_consumed():
     wrong_workspace = make_job(job_id="wrong_workspace", workspace_id="workspace-b")
     manual = make_job(job_id="manual", source="manual")
-    wrong_type = make_job(job_id="news", workflow_type=WorkflowType.NEWS_PUBLISH)
+    wrong_type = make_job(job_id="news", workflow_type=WorkflowType.CONTENT_PUBLISH)
     scheduler, _ = make_scheduler([wrong_workspace, manual, wrong_type])
 
     assert scheduler._process_queued_automation_jobs() == 0

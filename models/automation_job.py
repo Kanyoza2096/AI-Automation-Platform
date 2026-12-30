@@ -226,7 +226,6 @@ VALID_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
 
 class WorkflowType(str, enum.Enum):
     CONTENT_PUBLISH = "content_publish"
-    NEWS_PUBLISH = "news_publish"
     MANUAL_PUBLISH = "manual_publish"
 
 

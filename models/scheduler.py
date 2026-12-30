@@ -25,7 +25,6 @@ class JobStatus(str, Enum):
 
 class JobType(str, Enum):
     CONTENT_POST = "content_post"
-    NEWS_POST = "news_post"
     GUARDIAN_SCAN = "guardian_scan"
     MEMORY_PRUNE = "memory_prune"
     CLEANUP = "cleanup"

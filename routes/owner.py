@@ -29,10 +29,6 @@ class OwnerCommands:
             "!health":    self.cmd_health,
             "!help":      self.cmd_help,
             "!post":      self.cmd_post,
-            "!news":      self.cmd_news,
-            "!technews":  self.cmd_technews,
-            "!malawinews": self.cmd_malawinews,
-            "!trending":  self.cmd_trending,
             "!engage":    self.cmd_engage,
             "!pause":     self.cmd_pause,
             "!resume":    self.cmd_resume,
@@ -99,10 +95,10 @@ class OwnerCommands:
         facebook.send_message(sender_id,
             "🤖 COMMANDS\n\n"
             "📊 Info: !test !status !users !health !version\n"
-            "📝 Content: !post !news !technews !malawinews !trending\n"
+            "📝 Content: !post\n"
             "💬 Engage: !engage !pause !resume\n"
             "🧠 Memory: !memory !topics\n\n"
-            "Slash: /help /status /analytics /post /news /mood /ping /scan"
+            "Slash: /help /status /analytics /post /mood /ping /scan"
         )
 
     # ==========================================
@@ -136,38 +132,11 @@ class OwnerCommands:
             logger.error(traceback.format_exc())
             facebook.send_message(sender_id, f"❌ Error: {str(e)[:100]}")
 
-    def cmd_news(self, sender_id: str):
-        facebook.send_message(sender_id, "📰 Checking governed news intake...")
-        submit_task(self._do_force_news, sender_id, None)
 
-    def cmd_technews(self, sender_id: str):
-        facebook.send_message(sender_id, "💻 Checking governed news intake...")
-        submit_task(self._do_force_news, sender_id, "technology")
 
-    def cmd_malawinews(self, sender_id: str):
-        facebook.send_message(sender_id, "🇲🇼 Checking governed news intake...")
-        submit_task(self._do_force_news, sender_id, "malawi")
 
-    def cmd_trending(self, sender_id: str):
-        facebook.send_message(sender_id, "🔥 Checking governed trending intake...")
-        submit_task(self._do_force_trending, sender_id)
 
-    def _do_force_news(self, sender_id: str, category: str = None):
-        try:
-            result = scheduler.hold_legacy_news("owner_command_news")
-            facebook.send_message(
-                sender_id,
-                f"⏸️ {category or 'News'} request held: {result['error']}",
-            )
-        except Exception as e:
-            logger.error("Force news safe-hold error: %s", e)
 
-    def _do_force_trending(self, sender_id: str):
-        try:
-            result = scheduler.hold_legacy_news("owner_command_trending")
-            facebook.send_message(sender_id, f"⏸️ Trending request held: {result['error']}")
-        except Exception as e:
-            logger.error("Force trending safe-hold error: %s", e)
 
     def cmd_engage(self, sender_id: str):
         facebook.send_message(sender_id, "💬 Checking comments...")

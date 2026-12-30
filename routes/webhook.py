@@ -6,7 +6,7 @@ Kanyoza Systems AI Platform v11 — Facebook Messenger Webhook Handler (FastAPI)
 - Analytics tracking
 - Domain event emission via EventBus
 - Slash commands (/help, /status, /post, /ratelimit …) for the bot owner
-- Bang commands (!post, !news, !pause …) for the bot owner
+- Bang commands (!post, !pause …) for the bot owner
 """
 
 import json

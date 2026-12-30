@@ -1213,12 +1213,10 @@ class BrandScheduler:
 
         schedule = self.brand.posting_schedule or {}
         self.content_hours = schedule.get("content_hours", [])
-        self.news_hours = schedule.get("news_hours", [])
         self.max_posts_per_day = schedule.get(
             "max_posts_per_day", len(self.content_hours)
         )
         self.post_interval_hours = schedule.get("post_interval_hours")
-        self.news_interval_hours = schedule.get("news_interval_hours")
 
         self._pipeline_status: dict = {
             "status": "idle", "current_step": "", "progress": 0,
@@ -1343,8 +1341,8 @@ class BrandScheduler:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
         logger.info(
-            "BrandScheduler v4.0: started for '%s' — %d content slots, %d news slots (tz=%s)",
-            self.brand.name, len(self.content_hours), len(self.news_hours),
+            "BrandScheduler v4.0: started for '%s' — %d content slots (tz=%s)",
+            self.brand.name, len(self.content_hours),
             self.timezone_name,
         )
 
@@ -1823,10 +1821,6 @@ class BrandScheduler:
             if posts_today < self.max_posts_per_day:
                 self._trigger_workflow("scheduled", today, hour)
 
-        if hour in self.news_hours and (today, hour, "news") not in self._fired_slots:
-            logger.info("[%s] Scheduled news slot — hour %d", self.brand.name, hour)
-            self._fired_slots.add((today, hour, "news"))
-            self._trigger_news()
 
     def _check_scheduled_posts(self) -> None:
         """Claim due source rows and hand them to the shared Director inbox."""
@@ -3113,23 +3107,6 @@ class BrandScheduler:
             # terminal-boundary release because the helper is idempotent.
             _release_publish_resources()
 
-    def _trigger_news(self) -> None:
-        record_content_route_decision(hold_decision(
-            reason_code="scheduled_news_safe_hold",
-            detail=(
-                "Scheduled news requires a governed news capability and workspace-scoped "
-                "Director mission; legacy direct news publication remains fenced."
-            ),
-            entry_point="scheduler.scheduled_news",
-            phase="scheduler",
-            workspace_id=getattr(self.brand, "workspace_id", ""),
-            brand_id=getattr(self.brand, "id", ""),
-            brand_status=_brand_status_value(self.brand),
-        ))
-        logger.warning(
-            "BrandScheduler news publication fenced: canonical V70/V71 path required"
-        )
-        return
 
     def trigger_manual(self, idempotency_key: Optional[str] = None) -> dict:
         """Hold manual publishing; a legacy job is never created.
@@ -3183,7 +3160,6 @@ class BrandScheduler:
             "posts_today": posts_today,
             "max_posts_per_day": self.max_posts_per_day,
             "content_hours": self.content_hours,
-            "news_hours": self.news_hours,
             "publish_busy": self._publish_lock.locked(),
             "job_stats": job_stats,
             "posts_published": self._posts_published,

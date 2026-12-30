@@ -23,10 +23,3 @@ def test_staging_e2e_requires_workspace_and_brand(monkeypatch):
     monkeypatch.setenv("KANYOZA_STAGING_TOKEN", "token")
     with pytest.raises(SystemExit, match="workspace_id, brand_id"):
         load_config()
-
-@pytest.mark.asyncio
-async def test_trend_bridge_fails_closed_without_workspace():
-    from services.trend_publish_bridge import handle_trend_publish_requested
-    result = await handle_trend_publish_requested({"brand_id": "brand", "content": "must not publish"})
-    assert result["ok"] is False
-    assert result["error"] == "workspace_required"

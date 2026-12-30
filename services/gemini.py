@@ -500,15 +500,6 @@ Generate the COMPLETE post now:
                 return None
         return None
 
-    def generate_news_post(self, prompt: str) -> Optional[str]:
-        if not self.api_key:
-            return None
-        try:
-            post = self._call(prompt + "\n\nMinimum 150 words. Use paragraph breaks.", temperature=0.75, max_tokens=1200)
-            post = self._strip_bad_phrases(post)
-            return self._ensure_paragraph_breaks(post)
-        except Exception:
-            return None
 
     def generate_comment_reply(self, comment: str, username: str) -> Optional[str]:
         if not self.api_key:

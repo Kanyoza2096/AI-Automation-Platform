@@ -204,7 +204,6 @@ class Settings(BaseSettings):
     # POSTING SCHEDULE
     # ═══════════════════════════════════════════════════════════════════
     content_posting_hours_utc: List[int] = Field(default=[1, 3, 5, 7, 9, 11, 13, 15, 17, 19])
-    news_posting_hours_utc: List[int] = Field(default=[6, 14, 20])
 
     # ═══════════════════════════════════════════════════════════════════
     # GITHUB / CODE GUARDIAN
@@ -339,7 +338,7 @@ class Settings(BaseSettings):
     # VALIDATORS
     # ═══════════════════════════════════════════════════════════════════
 
-    @field_validator("content_posting_hours_utc", "news_posting_hours_utc", mode="before")
+    @field_validator("content_posting_hours_utc", mode="before")
     @classmethod
     def parse_hour_list(cls, v):
         if isinstance(v, list):
@@ -651,7 +650,6 @@ class Settings(BaseSettings):
             "chaos_enabled": self.chaos_enabled,
             "rate_limit_per_user": self.rate_limit_per_user,
             "content_posting_hours_utc": self.content_posting_hours_utc,
-            "news_posting_hours_utc": self.news_posting_hours_utc,
             "allow_text_only_fallback": self.allow_text_only_fallback,
             "job_max_attempts": self.job_max_attempts,
             "job_stale_threshold_minutes": self.job_stale_threshold_minutes,

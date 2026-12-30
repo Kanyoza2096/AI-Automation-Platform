@@ -214,9 +214,8 @@ class ScheduleUpdateRequest(BaseModel):
     news_interval_hours: Optional[int] = Field(default=None, ge=1, le=168)
     enabled: Optional[bool] = None
     content_hours_utc: Optional[list[int]] = None
-    news_hours_utc: Optional[list[int]] = None
 
-    @field_validator("content_hours_utc", "news_hours_utc")
+    @field_validator("content_hours_utc")
     @classmethod
     def validate_hours(cls, v: list[int] | None) -> list[int] | None:
         if v is None:
