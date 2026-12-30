@@ -84,3 +84,49 @@ remove the code that keeps the duplicate alive.
 - Each later phase has a scope statement, a dependency position and a rollback path.
 - Nothing is deleted on the basis of the audit alone: each retirement requires its
   own dependency check at the time of removal.
+
+## 6. Council retirement (executed)
+
+The `council` package was retired rather than deferred. Its responsibilities were
+already duplicated by `services/director/deliberation/`, and the duplication was
+the reason the governance path had two authorities.
+
+What replaced what:
+
+| Retired | Replacement |
+| --- | --- |
+| `council.engine`, `council.consensus`, `council.orchestration` | `services/director/deliberation/authority.py::DirectorGovernance.decide` |
+| `council.personas` (12 personas) | `services/director/deliberation/lenses.py` lens registry |
+| `council.policies.governance_safety` | `DirectorGovernance._apply_safety_boundary` (`safety_boundary_human_review`) |
+| `council.integration.condition_engine_integration` | `services/director/deliberation/condition_engine.py::bind_condition_engine_with_director_governance` |
+| `council.memory.OutcomeMemory` | `core/outcome_feedback.py` + business outcome verification |
+| `council.decided` event | `governance.decided` (consumed by `core/synapses.py`) |
+| `council` chat engine | `governance` chat engine (legacy name aliased) |
+
+Deliberate compatibility choices, not leftovers:
+
+- `DecisionSource.COUNCIL = "council"` and `DecisionSource.GOVERNANCE` alias share
+  the same persisted value, so stored DecisionGate rows keep resolving.
+- `intelligence_brain_read_model.DECISION_SOURCES` still lists
+  `council_decisions`: that is the persisted table name.
+- `ApprovalLevel.GOVERNANCE = "council"` in `services/v69_integration_policy.py`
+  keeps previously persisted approvals resolvable.
+- `bypass_council` stays beside `bypass_governance` in the certification deny
+  lists so a legacy payload cannot slip through a renamed check.
+
+Safety behaviour preserved and tightened:
+
+- High and critical proposals can never be autonomously approved
+  (`NON_AUTONOMOUS_RISK` + `safety_boundary_human_review`).
+- A caller-declared risk tier may raise the tier but never lower it below the
+  action-derived floor, so declaring `trivial` for `delete_workspace` no longer
+  buys approval. This closed a gap the old Council router covered by forcing
+  destructive actions to critical.
+- Governance remains advisory evidence in `core/synapses.py`: it never mints or
+  approves execution authority.
+
+Test coverage moved with the code: `test_director_governance_quality.py`,
+`test_v68_6_governance_safety_boundary.py`,
+`test_condition_engine_governance_approval_fence.py`,
+`test_governance_runtime_authority_convergence.py` (asserts no runtime module
+imports `council`), and the migrated hardening/cognitive decision suites.

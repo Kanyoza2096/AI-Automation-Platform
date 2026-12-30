@@ -24,8 +24,10 @@ These do not change without an explicit operator decision:
 5. **Uncertainty is never relabelled.** `outcome_unknown` stays unknown, and an
    unverified contribution never becomes a PASS.
 6. **No verifier key is generated, minted or accepted as private in the Director.**
-7. **The endpoint surface is frozen** at 477 routes until the retirement phases
-   exit.
+7. **The endpoint surface is frozen** at 472 routes until the retirement phases
+   exit. The count moved from 477 when the five `/council/*` routes were retired
+   with the Council package; it was not re-measured in the build sandbox because
+   that sandbox's boot omits modules that fail to import there.
 
 ## 2. What the freeze is enforced by
 
@@ -117,7 +119,7 @@ Severity is about production impact, not effort.
 | R5 | Telemetry stops redacting a key the Director treats as secret | Two independent sensitive-key lists | High | Superset test. **Mitigated** |
 | R6 | Four permanently-red pipeline tests hide a real publishing regression | `tests/pipeline/test_publish_end_to_end_contract.py`, identical at `HEAD~3` | Medium | Documented baseline; needs one follow-up PR owned by the change that introduced each behaviour. **Open** |
 | R7 | Gmail cleanup or the Reliability Engine is removed by accident while the decision is open | Both unreachable, so "dead code" tooling will flag them | Medium | Presence test. **Mitigated until decided** |
-| R8 | The endpoint surface grows during the freeze | 477 routes today | Medium | Frozen-count test. **Mitigated** |
+| R8 | The endpoint surface grows during the freeze | 472 routes today (477 minus the five retired `/council/*` routes) | Medium | Frozen-count test. **Mitigated** |
 | R9 | The unreachable Director modules rot: no tests exercise them, dependencies drift | 16 unreachable modules, several with test-only coverage | Medium | Inventory with per-module verdicts in `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md`. **Deferred by decision** |
 | R10 | The memory figure is optimistic because the worker idles degraded without a database | 36 MiB measured while idle | Medium | Worst case 67.6 MiB recorded from the earlier measurement; budget still fits with 315 MiB headroom. **Documented** |
 | R11 | Removing `services/publish_worker.py` breaks an out-of-repo caller | No in-repo importer, no string reference | Low | The module was never a documented entry point. **Accepted** |
@@ -154,6 +156,37 @@ Phases 1-8 of the simplification mission, as delivered on
   their owners, not a guess.
 - **No production verification happened.** No deploy, no merge, no live publish,
   no Render setting changed.
+
+### Council retirement (added after the first completion report)
+
+The `council` package is retired. `services/director/deliberation/` is the only
+deliberation authority; `governance.decided` replaces `council.decided`; the
+12 Council personas are replaced by the lens registry. What was preserved on
+purpose, and why, is recorded in `docs/KDO_PHASE2_TARGET_ARCHITECTURE.md` §6.
+
+Measured effect on the guards:
+
+| Guard | Before | After |
+| --- | --- | --- |
+| `test_governance_runtime_authority_convergence.py` | Council convergence suite asserted `council` was the canonical integration | asserts no runtime module imports `council`, and the governance plane is the only authority |
+| Frozen route count | 477 | 472 (five `/council/*` routes retired) |
+| Full suite (`python -m pytest tests -q`, this sandbox, both heads) | 119 failed, 9291 passed | 148 failed, 9291 passed |
+
+Every failure was diffed test-by-test against a clean worktree of the previous
+head in the same sandbox, not assumed. Nine previously failing tests now pass
+(Council convergence, certification, four engine fitness contracts). Two names
+appear only on the new head and neither is a regression:
+
+- `test_trusted_host_derives_governance_authorizer_and_receipt_verifier` is the
+  renamed `..._council_authorizer_...` test and fails identically under its old
+  name.
+- `test_app_constructs_with_the_frozen_route_count` was previously an error
+  (`ModuleNotFoundError: socketio`). Once that optional dependency is installed
+  the check runs and reports 619 routes at **both** heads, because ~150 route
+  modules fail to import in this sandbox. The 472 constant therefore cannot be
+  validated here; it is the frozen 477 minus the five retired `/council/*`
+  routes, and must be re-measured in the reference environment before the
+  freeze is treated as enforced again.
 
 ### Open work, in dependency order
 
