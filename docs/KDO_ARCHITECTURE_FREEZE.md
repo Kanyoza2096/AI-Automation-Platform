@@ -293,10 +293,15 @@ trusting the report, and closed the gaps that verification exposed.
 
 Verified, not assumed:
 
-- **Phase 4 inventory still holds.** `scripts/audit_import_reachability.py`
-  reports the same 168 unreachable modules today, and every module in the
-  `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md` inventory is still in that set. No
-  module was removed, because removal would still change no measurement.
+- **Phase 4 inventory still holds, its total does not.** On this head
+  `scripts/audit_import_reachability.py` reports 308 unreachable non-package
+  modules (215 under `services`, 44 under `scripts`, 49 in small groups
+  elsewhere) and 750 reachable. The 168 recorded earlier is not reproducible from
+  this head, so the total is a moving number that must be recomputed rather than
+  quoted. What is stable is the part that matters: every module in the
+  `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md` inventory is still unreachable
+  (checked module by module with `--json`), and none was removed, because removal
+  would still change no measurement.
 - **Phase 6 retirement still holds.** `services/publish_worker.py` is absent, the
   only remaining references are the guard tests and the docstring that explains
   the move, and `tests/test_governed_publish_decision_required.py` still pins the
@@ -345,7 +350,7 @@ Still open, unchanged:
   database answer (is any cleanup policy in use?) and a product answer (does any
   alerting path want a playbook diagnosis?), neither of which a repository can
   answer.
-- The 168 unreachable modules stay, by decision. Consolidating them is a
+- The unreachable modules stay, by decision (308 today, see above). Consolidating them is a
   multi-commit effort with no runtime effect.
 - **The last stale publish assertion is fixed.** `_connector_execute` has two
   fail-closed guards with different codes: `ledger_db_unavailable` when no
@@ -357,3 +362,98 @@ Still open, unchanged:
   `plugin.publish` never called, without a durable ledger row.
 - No production verification happened: no deploy, no merge, no restart, no
   setting changed.
+
+### Phase 6 closed by evidence: there is no second publisher left to retire (2026-12-29)
+
+The Phase 6 instruction was to move the legacy publish path onto the governed
+Action Outbox / Action Kernel and retire the legacy publisher and workflow only
+when tests prove equivalence. The retirement happened earlier in this mission
+(`services/publish_worker.py` is gone and
+`tests/test_governed_publish_decision_required.py` carries its guarantees at the
+live boundary). What remained was the equivalence question, and it is answered
+by where the enforcement actually lives, not by counting files:
+
+- **One enforcement point.** `domain/publishing/canonical_pipeline.py:466-520`
+  decides authorization for every publish attempt. A caller that is not the
+  Action Kernel must present a `decision_id` and `assert_publish_allowed` consumes
+  it; without one the call returns `decision_required` before any provider work.
+- **The one exception is kernel-owned.** `execution_managed=True` is entered only
+  by `domain/publishing/action_handler.py`, after the Action Kernel strictly
+  validated and atomically consumed that exact intent. It fails closed on a
+  missing `decision_id` and never re-consumes. The kernel is the sole authority
+  there.
+- **So the callers are callers, not publishers.** `services/publish_orchestration.py`,
+  `services/director/api.py`, `services/pipeline/pipeline.py` and
+  `core/circulation_path_probes.py` all call `run_canonical_publish` and all pass
+  through the same check. `workflows/post_workflow.py` publishes through
+  `execute_governed_publish` and `issue_internal_publish_decision`, not around
+  it.
+- **Scheduled and manual are proven equivalent where it matters.**
+  `tests/test_governed_publish_decision_required.py` parametrizes
+  `scheduled`, `manual`, `director` and `unknown` and asserts each is refused
+  with a `DecisionGateError` before an Action Kernel is even constructed, so
+  `source` is metadata and never a decision.
+  `tests/test_phase47_publish_path.py` pins that the content-publish surface has
+  no direct provider bypass and that the public post and workflow entry points
+  enter the governed boundary.
+
+Conclusion: retiring `workflows/post_workflow.py` would remove the content
+generation pipeline, not a legacy publisher, so it is a product decision and is
+not taken here. Phase 6 has nothing left that is safe to delete.
+
+### Continuation pass (2026-12-29): verification of the report, and three gaps closed
+
+A third session re-verified the preceding report against the repository rather
+than trusting it, and closed what verification exposed. Nothing was merged,
+deployed or reconfigured; the two unresolved capabilities were not touched.
+
+Verified independently, and still true:
+
+- `scripts/audit_import_reachability.py` still puts every Phase 4 inventory
+  module in the unreachable set. Its total is not stable across heads (308 today
+  against the 168 recorded earlier), so it was recomputed, not quoted. No module
+  was deleted, because deletion would still change no measurement (section 3,
+  runbook rule).
+- The Phase 5 renderer retirement holds: the modules are absent, the
+  declaration-level guard passes, and `services/image_engine.py` is still the
+  declared image path.
+- The publish boundary is single. See the Phase 6 section above for the evidence
+  chain from `run_canonical_publish` to the Action Kernel.
+- The two-process topology is unchanged, and a fresh measurement reproduces its
+  direction (run D in `docs/KDO_PHASE7_VERIFICATION.md` section 3), against a
+  same-session `staging` control.
+
+Gaps closed in this pass:
+
+- **Two consumers still listened to the retired `council.decided`.** They were
+  silently receiving nothing: the autonomous loop's decision routing and the
+  organism mind projection. Both now read `governance.decided`, keep the
+  historical names for old rows, and derive no authority from the event.
+  `tests/test_director_governance_event_migration.py` pins it; see
+  `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md` section 7.
+- **A CI workflow compiled a file that does not exist.**
+  `.github/workflows/v7-agent-registry-tests.yml` listed
+  `services/director/workload_issuer_service.py` in its compile set and path
+  filters. The issuer is an external service; only the client-side identity code
+  is in this repository. The stale lines are gone.
+- **The footprint table had no same-session control.** Run D adds one, and
+  records that absolute PSS moves by tens of MiB with the installed dependency
+  set, so only a same-session pair is evidence.
+- **The publish-path contract suite was mostly red on both heads.**
+  `tests/test_phase47_publish_path.py` failed 7 of 8 tests on a clean `staging`
+  worktree and 4 of 8 here, all on stale source-text assertions rather than
+  behaviour. The four survivors asserted a `run_publish` call in `api/v1.py`
+  (the route moved to `api/routers/posts.py`), a `scheduled_post_id=` argument
+  that was since bound to a local, an operator comment whose wording changed, and
+  the absence of `validate_caption_evidence` (now a deliberate later gate). Each
+  was rewritten to the current contract, and the suite is 8/8 green.
+
+Still open, unchanged by this pass:
+
+- Gmail cleanup and the Reliability Engine remain **unresolved decisions**
+  (section 4). They were audited, not altered.
+- The unreachable modules stay in the tree deliberately (308 today, section 3).
+- `tests/reliability/test_architect_remediation_governance.py::test_onboarding_persists_canonical_agent_identity_fingerprint`
+  and one adversarial concurrency test fail identically on a clean `staging`
+  tree in this sandbox; they need a registry store and a stub database shape the
+  sandbox does not provide, so they are environment failures, not regressions.
