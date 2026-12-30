@@ -87,6 +87,17 @@ def test_every_source_module_is_parsed(repo_graph):
     assert on_disk - set(modules) == set()
 
 
+RENDERER_DECLARATION_FILES = (
+    "core/service_definitions.py",
+    "core/engine_topology.py",
+    "services/engine_health_handlers.py",
+    "services/director/analysis.py",
+    "services/director/cognition/world_model.py",
+    "services/pipeline/pipeline.py",
+    "domain/publishing/canonical_pipeline.py",
+)
+
+
 def test_card_renderer_cluster_is_retired(repo_graph):
     """The deterministic card renderer is retired; only LLM image generation remains."""
     for rel in (
@@ -99,6 +110,27 @@ def test_card_renderer_cluster_is_retired(repo_graph):
     for name in ("services.card_renderer", "services.rendering.engine", "core.render_queue"):
         assert name not in modules, f"{name} still resolves"
     assert "services.image_engine" in reachable
+
+
+def test_card_renderer_is_absent_from_runtime_declarations():
+    """Deleting the modules is not enough: the declarations must be gone too.
+
+    A service definition, an engine topology entry or a pipeline stage that still
+    names the renderer would either fail at boot or silently re-register a dead
+    capability. This reads the files rather than the import graph, because a
+    string in a registry is not an import.
+    """
+    offenders = []
+    for rel in RENDERER_DECLARATION_FILES:
+        path = REPO_ROOT / rel
+        if not path.exists():
+            offenders.append(f"{rel} (missing)")
+            continue
+        text = path.read_text().lower()
+        for needle in ("card_renderer", "svg_renderer", "render_queue", "services.rendering"):
+            if needle in text:
+                offenders.append(f"{rel}: {needle}")
+    assert offenders == [], offenders
 
 
 def test_retired_legacy_publisher_is_gone(repo_graph):
