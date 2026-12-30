@@ -1224,7 +1224,7 @@ class AutonomousLoop:
             "job.failed": self._handle_task_failed,
             "condition.changed": self._handle_brand_health,
             "action.proposed": self._handle_publish_request,
-            "council.decided": self._handle_intelligent_decision,
+            "governance.decided": self._handle_intelligent_decision,
             "reflex.fired": self._handle_alert,
             "dream.insight": self._handle_learning_opportunity,
             "workforce.execution.result": self._handle_workforce_execution_result,

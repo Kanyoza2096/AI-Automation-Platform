@@ -180,3 +180,33 @@ is still the right accessor.
 Verified with the job's own dependency set in a throwaway venv: 15 tests pass and
 no module needs PyYAML.
 
+
+## 7. The second regression the Council retirement caused: dead event consumers
+
+Retiring the Council renamed the decision event. The Director governance plane
+publishes `governance.decided` (`core/synapses.py`, five emit sites, every
+payload carrying `decision_id`, `action`, `approved`, `workspace_id`,
+`correlation_id`). Two consumers were still keyed on the retired `council.decided`
+and therefore received nothing:
+
+| Consumer | Was | Now |
+| --- | --- | --- |
+| `core/autonomous_loop.py` routing table | `"council.decided": _handle_intelligent_decision` | `"governance.decided": _handle_intelligent_decision` |
+| `api/organism_body_routes.py` mind projection | `MIND_EVENTS` and the decisions filter keyed on `council.decided` / `intelligent_decision` | both also accept `governance.decided`; the historical names stay for old rows |
+
+Both consumers only observe: the loop counts and logs a decision, the projection
+lists events. No approval, authority or publish state is derived from them, so
+the migration cannot widen authority. The loop's payload contract is preserved -
+`_handle_intelligent_decision` still quarantines a payload with no `action`, and
+every `governance.decided` payload carries one.
+
+`tests/test_director_governance_event_migration.py` pins the routing, the count,
+the malformed-payload quarantine, the projection, and that no runtime module
+outside the historical read surface mentions `council.decided` again.
+
+Compatibility that is deliberately *not* migrated: `DecisionSource.GOVERNANCE`
+still serialises as `"council"` (`core/decision_gate.py`) so persisted rows keep
+one vocabulary, `core/policies/autonomy_policy.py` keeps `COUNCIL_APPROVAL` with
+a `GOVERNANCE_APPROVAL` alias, and `council_decisions` stays a read-only data
+source in `services/intelligence_brain_read_model.py`. Those are stored values
+and table names, not live capabilities.
