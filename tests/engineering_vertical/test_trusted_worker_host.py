@@ -76,11 +76,11 @@ def compose(tmp_path, *, kernel=None, worker_config=None, remote_test_provider=N
     return host, kernel
 
 
-def test_trusted_host_derives_council_authorizer_and_receipt_verifier(tmp_path):
+def test_trusted_host_derives_governance_authorizer_and_receipt_verifier(tmp_path):
     host, kernel = compose(tmp_path)
 
     assert callable(host["run"])
-    assert host["worker_authorizer"].__class__.__name__ == "CouncilActionKernelWorkerAuthorizer"
+    assert host["worker_authorizer"].__class__.__name__ == "ActionKernelWorkerAuthorizer"
     assert host["executor"].worker_authorizer is host["worker_authorizer"]
     assert host["admission_receipt_verifier"].__class__.__name__ == "DurableActionReceiptVerifier"
     assert "kdo_engineering_worker_action_authorize" in kernel.contracts

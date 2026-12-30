@@ -10,7 +10,7 @@ async def test_live_publish_generates_idempotency_key(monkeypatch):
         return {"status": "allow"}
     async def fake_metabolism(*args, **kwargs):
         return {"status": "ok"}
-    async def fake_council(*args, **kwargs):
+    async def fake_governance(*args, **kwargs):
         return {"status": "skipped"}
     def fake_allowed(*args, **kwargs):
         class D: decision_id = "d1"
@@ -20,7 +20,7 @@ async def test_live_publish_generates_idempotency_key(monkeypatch):
         return {"status":"ok", "platform_post_id":"p1"}
     monkeypatch.setattr("domain.publishing.canonical_pipeline._guardian_evaluate", fake_guardian)
     monkeypatch.setattr("domain.publishing.canonical_pipeline._metabolism_check", fake_metabolism)
-    monkeypatch.setattr("domain.publishing.canonical_pipeline._council_deliberate", fake_council)
+    monkeypatch.setattr("domain.publishing.canonical_pipeline._director_deliberate", fake_governance)
     monkeypatch.setattr("core.publish_authorization.assert_publish_allowed", fake_allowed)
     monkeypatch.setattr("domain.publishing.canonical_pipeline._connector_execute", fake_connector)
     result = await run_canonical_publish(workspace_id="w1", topic="hello", durable=False)

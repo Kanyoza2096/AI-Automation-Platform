@@ -66,7 +66,7 @@ def wire_fakes(monkeypatch, captured):
             "status": "succeeded",
             "ok": True,
             "receipt_verified": True,
-            "decision_id": "council-decision-test",
+            "decision_id": "governance-decision-test",
             "receipt": {
                 "intent_id": "intent-test",
                 "execution_id": "execution-test",
@@ -113,7 +113,7 @@ def test_console_admission_binds_actor_and_workspace_and_only_returns_queued_job
         "task_id": "task-123",
         "workspace_id": "workspace-abc",
         "job_id": "kdojob-test",
-        "decision_id": "council-decision-test",
+        "decision_id": "governance-decision-test",
         "receipt": {
             "intent_id": "intent-test",
             "execution_id": "execution-test",
@@ -146,7 +146,7 @@ def test_console_admission_rejects_non_durable_action_kernel(
         )
 
 
-def test_console_admission_rejects_placeholder_actor_before_workflow_or_council(
+def test_console_admission_rejects_placeholder_actor_before_workflow_or_governance(
     monkeypatch,
 ):
     captured = {}

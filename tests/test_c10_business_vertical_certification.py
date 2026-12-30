@@ -16,7 +16,7 @@ def test_c10_repository_vertical_convergence():
     assert names["sales_to_action_kernel"].status == C10Status.PASS
     assert names["autonomous_publish_workforce_route"].status == C10Status.PASS
     assert names["scheduled_post_outbox_identity"].status == C10Status.PASS
-    assert names["destructive_council_floor"].status == C10Status.PASS
+    assert names["destructive_governance_floor"].status == C10Status.PASS
 
 class FakeKernel:
     def __init__(self): self.calls=[]

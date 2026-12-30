@@ -74,7 +74,7 @@ def enqueue(queue, tenant_id, workspace_id, task_id):
         idempotency_key="idem-" + task_id,
     )
     queue.record_admission_receipt(tenant_id=tenant_id, workspace_id=workspace_id,
-        task_id=task_id, decision_id="test-council-decision",
+        task_id=task_id, decision_id="test-governance-decision",
         intent_id="test-intent-" + task_id, execution_id="test-execution-" + task_id)
     return job
 

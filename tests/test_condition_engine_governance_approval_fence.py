@@ -1,9 +1,9 @@
-"""Council approval must be explicit before Condition Engine side effects."""
+"""Director governance approval must be explicit before Condition Engine side effects."""
 from types import SimpleNamespace
 
 import pytest
 
-from council.integration import condition_engine_integration as integration
+from services.director.deliberation import condition_engine as integration
 
 
 class FakeDecision:
@@ -11,7 +11,7 @@ class FakeDecision:
         self.is_approved = approved
         self.is_blocked = blocked
         self.needs_escalation = escalation
-        self.reason = f"Council {state}"
+        self.reason = f"Governance {state}"
         self.state = state
 
     def to_dict(self):
@@ -29,7 +29,7 @@ class FakePlan:
 
 
 @pytest.mark.asyncio
-async def test_unknown_council_decision_fails_closed_before_executor(monkeypatch):
+async def test_unknown_governance_decision_fails_closed_before_executor(monkeypatch):
     called = {"side_effect": False}
 
     async def unknown_decision(**kwargs):
@@ -40,21 +40,21 @@ async def test_unknown_council_decision_fails_closed_before_executor(monkeypatch
             called["side_effect"] = True
 
     monkeypatch.setattr(integration, "deliberate_action", unknown_decision)
-    monkeypatch.setattr(integration, "ExternalActionExecutor", NeverExecutor)
-    monkeypatch.setattr(integration, "ExecutionLedger", NeverExecutor)
+    monkeypatch.setattr("services.external_action_executor.ExternalActionExecutor", NeverExecutor)
+    monkeypatch.setattr("services.execution_ledger.ExecutionLedger", NeverExecutor)
 
     engine = SimpleNamespace(supabase=None, set_action_executor=lambda fn: setattr(engine, "action_executor", fn))
-    integration.bind_condition_engine_with_council(engine)
+    integration.bind_condition_engine_with_director_governance(engine)
     result = await engine.action_executor(FakePlan())
 
     assert result["ok"] is False
     assert result["governance_unverified"] is True
-    assert result["error"] == "council_approval_not_confirmed"
+    assert result["error"] == "director_approval_not_confirmed"
     assert called["side_effect"] is False
 
 
 @pytest.mark.asyncio
-async def test_explicit_council_approval_reaches_governed_execution_boundary(monkeypatch):
+async def test_explicit_governance_approval_reaches_governed_execution_boundary(monkeypatch):
     called = {"execute": 0}
 
     async def approved_decision(**kwargs):
@@ -87,16 +87,16 @@ async def test_explicit_council_approval_reaches_governed_execution_boundary(mon
     import services.content_engine as content_module
     monkeypatch.setattr(content_module, "content_engine", FakeContentEngine(), raising=False)
     monkeypatch.setattr(integration, "deliberate_action", approved_decision)
-    monkeypatch.setattr(integration, "ExecutionLedger", FakeLedger)
-    monkeypatch.setattr(integration, "ExternalActionExecutor", FakeExecutor)
+    monkeypatch.setattr("services.execution_ledger.ExecutionLedger", FakeLedger)
+    monkeypatch.setattr("services.external_action_executor.ExternalActionExecutor", FakeExecutor)
 
     engine = SimpleNamespace(supabase=None, set_action_executor=lambda fn: setattr(engine, "action_executor", fn))
     engine = SimpleNamespace(supabase=object(), set_action_executor=lambda fn: setattr(engine, "action_executor", fn))
-    integration.bind_condition_engine_with_council(engine)
+    integration.bind_condition_engine_with_director_governance(engine)
     result = await engine.action_executor(FakePlan())
 
     assert result["ok"] is True
-    assert result["council"]["decision"] == "approved"
+    assert result["governance"]["decision"] == "approved"
     assert called["execute"] == 1
 
 
@@ -110,10 +110,10 @@ async def test_approved_action_fails_closed_without_durable_ledger(monkeypatch):
             raise AssertionError("executor must not be constructed without durable ledger")
 
     monkeypatch.setattr(integration, "deliberate_action", approved_decision)
-    monkeypatch.setattr(integration, "ExternalActionExecutor", NeverExecutor)
+    monkeypatch.setattr("services.external_action_executor.ExternalActionExecutor", NeverExecutor)
 
     engine = SimpleNamespace(supabase=None, set_action_executor=lambda fn: setattr(engine, "action_executor", fn))
-    integration.bind_condition_engine_with_council(engine)
+    integration.bind_condition_engine_with_director_governance(engine)
     result = await engine.action_executor(FakePlan())
 
     assert result["ok"] is False
@@ -146,11 +146,11 @@ async def test_executor_success_without_provider_object_id_is_not_success(monkey
     import services.content_engine as content_module
     monkeypatch.setattr(content_module, "content_engine", FakeContentEngine(), raising=False)
     monkeypatch.setattr(integration, "deliberate_action", approved_decision)
-    monkeypatch.setattr(integration, "ExecutionLedger", FakeLedger)
-    monkeypatch.setattr(integration, "ExternalActionExecutor", FakeExecutor)
+    monkeypatch.setattr("services.execution_ledger.ExecutionLedger", FakeLedger)
+    monkeypatch.setattr("services.external_action_executor.ExternalActionExecutor", FakeExecutor)
 
     engine = SimpleNamespace(supabase=object(), set_action_executor=lambda fn: setattr(engine, "action_executor", fn))
-    integration.bind_condition_engine_with_council(engine)
+    integration.bind_condition_engine_with_director_governance(engine)
     result = await engine.action_executor(FakePlan())
 
     assert result["ok"] is False

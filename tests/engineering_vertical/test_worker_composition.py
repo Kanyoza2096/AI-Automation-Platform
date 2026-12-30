@@ -90,7 +90,7 @@ def test_composition_rejects_unscoped_pipeline_authorizer(tmp_path):
     source.mkdir()
     managed.mkdir()
 
-    with pytest.raises(EngineeringWorkerCompositionError, match="scoped_council_action_kernel_authorizer_required"):
+    with pytest.raises(EngineeringWorkerCompositionError, match="scoped_action_kernel_authorizer_required"):
         build_worker_dependencies(
             config=config(),
             connection_factory=lambda: None,
@@ -243,7 +243,7 @@ def test_gateway_composition_rejects_unscoped_pipeline_authorizer(tmp_path):
         def complete_structured(self, *_args, **_kwargs):
             raise AssertionError("gateway must not be called during composition")
 
-    with pytest.raises(EngineeringWorkerCompositionError, match="scoped_council_action_kernel_authorizer_required"):
+    with pytest.raises(EngineeringWorkerCompositionError, match="scoped_action_kernel_authorizer_required"):
         build_gateway_worker_dependencies(
             config=config(),
             connection_factory=lambda: None,

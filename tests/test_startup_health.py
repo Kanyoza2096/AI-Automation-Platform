@@ -16,7 +16,7 @@ import pytest
 # The frozen route count from the Phase 1 audit. The simplification freeze says no
 # new endpoints land until the retirement phases exit, so a change here is a
 # deliberate decision that must update the freeze record as well.
-FROZEN_ROUTE_COUNT = 477
+FROZEN_ROUTE_COUNT = 472
 
 
 @pytest.fixture(scope="module")

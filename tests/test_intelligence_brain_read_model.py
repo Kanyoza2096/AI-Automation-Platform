@@ -260,7 +260,7 @@ def _observation(observation_id="observation-1", workspace_id=WS_A):
 def _model(
     tmp_path,
     *,
-    council=None,
+    decision=None,
     director_decisions=None,
     workforce=None,
     observations=None,
@@ -271,14 +271,14 @@ def _model(
     repos = repos or _repos(tmp_path)
     database = db or _FakeDB(
         {
-            "council_decisions": council if council is not None else [],
+            "council_decisions": decision if decision is not None else [],
             "director_decisions": director_decisions if director_decisions is not None else [],
             "agent_workforce_events": workforce if workforce is not None else [],
             "director_observations": observations if observations is not None else [],
             "director_collaboration_attempt_receipts": attempts if attempts is not None else [],
         }
     )
-    council_source = SupabaseTableSource(
+    decision_source = SupabaseTableSource(
         database,
         "council_decisions",
         "id,topic,decision,approved,created_at,action_name,decision_ref",
@@ -307,7 +307,7 @@ def _model(
     )
     return IntelligenceBrainReadModel(
         WS_A,
-        council_source=council_source,
+        decision_source=decision_source,
         director_decision_source=director_decision_source,
         workforce_source=workforce_source,
         observation_source=observation_source,
@@ -337,7 +337,7 @@ def test_repository_reads_are_workspace_scoped(tmp_path):
 def test_overview_does_not_mix_workspace_records(tmp_path):
     model = _model(
         tmp_path,
-        council=[
+        decision=[
             _decision_row(workspace_id=WS_A),
             _decision_row("decision-b", workspace_id=WS_B),
         ],
@@ -385,7 +385,7 @@ def test_overview_reports_observed_counts_and_freshness(tmp_path):
 
     model = _model(
         tmp_path,
-        council=[_decision_row()],
+        decision=[_decision_row()],
         director_decisions=[_director_decision_row()],
         workforce=[_workforce_event()],
         observations=[_observation()],
@@ -450,7 +450,7 @@ def test_absent_sources_report_unavailable_and_unknown_counts():
     assert all(value is None for value in overview["counts"]["evidence_nodes"].values())
     assert overview["freshness"]["state"] == "UNKNOWN"
     for unknown in (
-        "council_decisions_unavailable",
+        "governance_decisions_unavailable",
         "director_decisions_unavailable",
         "agent_workforce_events_unavailable",
         "director_observations_unavailable",
@@ -468,7 +468,7 @@ def test_stale_freshness_is_explicit(tmp_path, monkeypatch):
     old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
     model = _model(
         tmp_path,
-        council=[_decision_row()],
+        decision=[_decision_row()],
         attempts=[_attempt_row(started_at=old)],
     )
     overview = model.overview()
@@ -636,7 +636,7 @@ def test_decisions_pagination_and_filters(tmp_path):
         _decision_row("d2", action_name="publish_post"),
         _decision_row("d3", action_name="archive"),
     ]
-    model = _model(tmp_path, council=decisions)
+    model = _model(tmp_path, decision=decisions)
 
     page = model.decisions(limit=2, offset=0)
     assert page["page"] == {"limit": 2, "offset": 0, "returned": 2, "total": 3, "has_more": True}
@@ -706,7 +706,7 @@ def test_source_failure_is_unavailable_not_fabricated(tmp_path):
     ):
         assert overview["sources"][name]["state"] == STATE_UNAVAILABLE, name
     assert overview["counts"]["council_decisions"] is None
-    assert "council_decisions_unavailable" in overview["unknowns"]
+    assert "governance_decisions_unavailable" in overview["unknowns"]
 
     receipts = model.receipts(limit=10)
     assert receipts["items"] == []
@@ -714,7 +714,7 @@ def test_source_failure_is_unavailable_not_fabricated(tmp_path):
 
 
 def test_empty_source_is_empty_not_unavailable(tmp_path):
-    model = _model(tmp_path, council=[], attempts=[])
+    model = _model(tmp_path, decision=[], attempts=[])
     overview = model.overview()
     assert overview["sources"]["council_decisions"]["state"] == STATE_EMPTY
     assert overview["sources"]["provider_attempt_receipts"]["state"] == STATE_EMPTY
@@ -750,7 +750,7 @@ def test_mind_projection_exposes_real_rows_and_keeps_advisory_boundary(tmp_path)
     _seed_evidence(repos)
     model = _model(
         tmp_path,
-        council=[_decision_row()],
+        decision=[_decision_row()],
         director_decisions=[_director_decision_row()],
         workforce=[_workforce_event()],
         observations=[_observation()],
@@ -802,7 +802,7 @@ def test_cognition_projects_workforce_and_observations(tmp_path):
 def test_director_decision_source_is_separate_from_council(tmp_path):
     model = _model(
         tmp_path,
-        council=[_decision_row("council-1")],
+        decision=[_decision_row("council-1")],
         director_decisions=[_director_decision_row("director-1")],
     )
     council = model.decisions(source="council_decisions", limit=10)
@@ -861,7 +861,7 @@ def test_brain_routes_are_read_only(tmp_path, monkeypatch):
         raise AssertionError("governance must not be evaluated by the Brain read path")
 
     monkeypatch.setattr(IntelligencePolicyGovernor, "evaluate", _forbidden)
-    model = _model(tmp_path, council=[_decision_row()], attempts=[_attempt_row(payload={"ok": True})])
+    model = _model(tmp_path, decision=[_decision_row()], attempts=[_attempt_row(payload={"ok": True})])
     assert model.overview()["execution_authority"] == "none"
     assert model.receipts(limit=5)["advisory_only"] is True
     assert model.decisions(limit=5)["execution_authority"] == "none"

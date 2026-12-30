@@ -122,7 +122,7 @@ def test_organism_mind_merges_durable_rows_and_keeps_existing_contract(monkeypat
         "conditions": [],
         "events": [],
         "sources": {"council_decisions": "UNAVAILABLE", "evidence_graph": "OBSERVED"},
-        "unknowns": ["council_decisions_unavailable"],
+        "unknowns": ["governance_decisions_unavailable"],
         "provenance": {"advisory_only": True, "execution_authority": "none"},
     }
     monkeypatch.setattr(routes, "_get_bus", lambda: None)

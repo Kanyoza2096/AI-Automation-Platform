@@ -132,10 +132,10 @@ async def test_director_orchestrates_strategy_execution(mock_event_bus, sample_d
 
 
 @pytest.mark.asyncio
-async def test_council_vote_integration(mock_event_bus):
+async def test_governance_vote_integration(mock_event_bus):
     """
-    Test: ConditionEngine asks council before deciding
-    This verifies council voting is integrated.
+    Test: ConditionEngine asks Director governance before deciding
+    This verifies governance deliberation is integrated.
     """
     # Arrange
     decision_event = {
@@ -145,10 +145,10 @@ async def test_council_vote_integration(mock_event_bus):
     }
     
     vote_handler = AsyncMock(return_value={"approved": True})
-    mock_event_bus.subscribe("council_vote_required", vote_handler)
+    mock_event_bus.subscribe("governance_vote_required", vote_handler)
     
     # Act
-    await mock_event_bus.publish("council_vote_required", decision_event)
+    await mock_event_bus.publish("governance_vote_required", decision_event)
     
     # Assert
     mock_event_bus.subscribe.assert_called_once()

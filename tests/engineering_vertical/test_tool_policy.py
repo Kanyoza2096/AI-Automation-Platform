@@ -23,6 +23,6 @@ def test_policy_requires_authoritative_decision_reference():
 
 def test_policy_returns_scoped_grant_only_after_all_gates():
     policy = EngineeringToolPolicy(lambda action, task: True)
-    grant = policy.require(action="run_tests", task=TASK, agent_id="test-agent", tool_name="pytest", decision_id="council-decision-42")
+    grant = policy.require(action="run_tests", task=TASK, agent_id="test-agent", tool_name="pytest", decision_id="governance-decision-42")
     assert (grant.tenant_id, grant.workspace_id, grant.task_id) == ("tenant-a", "workspace-a", "task-a")
-    assert grant.decision_id == "council-decision-42"
+    assert grant.decision_id == "governance-decision-42"

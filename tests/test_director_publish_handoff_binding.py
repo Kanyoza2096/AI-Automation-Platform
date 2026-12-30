@@ -292,7 +292,7 @@ async def test_durable_handoff_defers_rendering_and_never_calls_a_provider(monke
     async def metabolism(*args, **kwargs):
         return {"status": "ok"}
 
-    async def council(*args, **kwargs):
+    async def governance(*args, **kwargs):
         return {"status": "skipped", "reason": "authorized_source"}
 
     async def connector(*args, **kwargs):
@@ -305,7 +305,7 @@ async def test_durable_handoff_defers_rendering_and_never_calls_a_provider(monke
 
     monkeypatch.setattr(canonical_pipeline, "_guardian_evaluate", guardian)
     monkeypatch.setattr(canonical_pipeline, "_metabolism_check", metabolism)
-    monkeypatch.setattr(canonical_pipeline, "_council_deliberate", council)
+    monkeypatch.setattr(canonical_pipeline, "_director_deliberate", governance)
     monkeypatch.setattr(canonical_pipeline, "_connector_execute", connector)
     monkeypatch.setattr("core.publish_outbox.publish_outbox", FakeOutbox())
     monkeypatch.setattr(

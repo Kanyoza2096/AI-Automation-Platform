@@ -7,7 +7,7 @@ from core.decision_gate import DecisionGate, DecisionSource
 from services.action_kernel import ActionContract
 from services.kdo_engineering_worker_authorization import (
     ACTION_TYPE,
-    CouncilActionKernelWorkerAuthorizer,
+    ActionKernelWorkerAuthorizer,
     GovernedWorkerAuthorizationError,
 )
 
@@ -50,19 +50,19 @@ class FakeKernel:
 
 def test_authorizer_requires_database_backed_action_kernel():
     with pytest.raises(GovernedWorkerAuthorizationError, match="durable_action_kernel_database_required"):
-        CouncilActionKernelWorkerAuthorizer(FakeKernel())
+        ActionKernelWorkerAuthorizer(FakeKernel())
 
 
 def test_authorizer_rejects_in_memory_kernel_even_with_database():
     with pytest.raises(GovernedWorkerAuthorizationError, match="in_memory_action_kernel_forbidden"):
-        CouncilActionKernelWorkerAuthorizer(FakeKernel(FakeDatabase(), allow_in_memory=True))
+        ActionKernelWorkerAuthorizer(FakeKernel(FakeDatabase(), allow_in_memory=True))
 
 
 def test_authorizer_registers_high_risk_approval_required_contract():
     kernel = FakeKernel(FakeDatabase())
-    authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
+    authorizer = ActionKernelWorkerAuthorizer(kernel)
 
-    assert isinstance(authorizer, CouncilActionKernelWorkerAuthorizer)
+    assert isinstance(authorizer, ActionKernelWorkerAuthorizer)
     contract = kernel.contracts[ACTION_TYPE]
     assert isinstance(contract, ActionContract)
     assert contract.risk_level == "high"
@@ -86,7 +86,7 @@ def test_authorizer_rejects_pre_registered_weak_contract():
         handler=lambda *_: {"status": "succeeded"},
     ))
     with pytest.raises(GovernedWorkerAuthorizationError, match="worker_authorization_contract_mismatch"):
-        CouncilActionKernelWorkerAuthorizer(kernel)
+        ActionKernelWorkerAuthorizer(kernel)
 
 
 
@@ -137,7 +137,7 @@ def _handler_parameters(context):
 
 def test_authorizer_fails_closed_without_claimed_job_context():
     kernel = FakeKernel(FakeDatabase())
-    authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
+    authorizer = ActionKernelWorkerAuthorizer(kernel)
 
     assert authorizer.authorize("run_tests", _task()) is False
     assert kernel.contracts[ACTION_TYPE]
@@ -145,7 +145,7 @@ def test_authorizer_fails_closed_without_claimed_job_context():
 
 def test_authorizer_rejects_expired_or_lost_lease_before_governance():
     kernel = FakeKernel(FakeDatabase())
-    authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
+    authorizer = ActionKernelWorkerAuthorizer(kernel)
 
     with authorizer.bind_execution_context(_context(), lambda: False):
         assert authorizer.authorize("run_tests", _task()) is False
@@ -156,7 +156,7 @@ def test_authorizer_rejects_expired_or_lost_lease_before_governance():
 
 def test_authorizer_rejects_task_scope_mismatch_before_governance():
     kernel = FakeKernel(FakeDatabase())
-    authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
+    authorizer = ActionKernelWorkerAuthorizer(kernel)
     wrong_task = {**_task(), "task_id": "different-task"}
 
     with authorizer.bind_execution_context(_context(), lambda: True):
@@ -165,7 +165,7 @@ def test_authorizer_rejects_task_scope_mismatch_before_governance():
 
 def test_authorizer_requires_context_with_job_plan_and_lease_fields():
     kernel = FakeKernel(FakeDatabase())
-    authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
+    authorizer = ActionKernelWorkerAuthorizer(kernel)
     incomplete = {key: value for key, value in _context().items() if key != "plan_digest"}
 
     with pytest.raises(GovernedWorkerAuthorizationError, match="complete_worker_execution_context_required"):
@@ -176,7 +176,7 @@ def test_authorizer_requires_context_with_job_plan_and_lease_fields():
 
 def test_authorizer_requires_verified_director_plan_review_context():
     kernel = FakeKernel(FakeDatabase())
-    authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
+    authorizer = ActionKernelWorkerAuthorizer(kernel)
     incomplete = {key: value for key, value in _context().items() if key != "director_approval_id"}
 
     with pytest.raises(GovernedWorkerAuthorizationError, match="complete_worker_execution_context_required"):
@@ -210,9 +210,9 @@ def test_authorizer_binds_job_plan_and_lease_digest_into_governed_request(monkey
             "receipt": receipt,
         }
 
-    monkeypatch.setattr(module, "execute_council_governed_engineering_action", fake_governed_action)
+    monkeypatch.setattr(module, "execute_governed_engineering_action", fake_governed_action)
     kernel = FakeKernel(FakeDatabase())
-    authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
+    authorizer = ActionKernelWorkerAuthorizer(kernel)
     context = _context()
     verified_scopes = []
     authorizer._receipt_verifier.verify = lambda scope, receipt: verified_scopes.append(dict(scope)) or True
@@ -222,7 +222,7 @@ def test_authorizer_binds_job_plan_and_lease_digest_into_governed_request(monkey
 
     assert captured["director_approved_by"] == "reviewer-a"
     assert "director_approved" not in captured
-    assert "council_deliberate" not in captured
+    assert "governance_deliberate" not in captured
     decision_id = captured["director_decision_id"]
     decision = kernel.decision_gate.get(decision_id)
     assert decision is not None
@@ -250,7 +250,7 @@ def test_authorizer_binds_job_plan_and_lease_digest_into_governed_request(monkey
 
 def test_action_kernel_handler_rechecks_lease_after_director_authorization():
     kernel = FakeKernel(FakeDatabase())
-    authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
+    authorizer = ActionKernelWorkerAuthorizer(kernel)
     context = _context()
     with authorizer.bind_execution_context(context, lambda: False):
         handler = kernel.contracts[ACTION_TYPE].handler
@@ -263,7 +263,7 @@ def test_action_kernel_handler_rechecks_lease_after_director_authorization():
 @pytest.mark.parametrize("field,value", [("job_id", "other-job"), ("plan_digest", "b" * 64)])
 def test_action_kernel_handler_rejects_job_or_plan_mismatch(field, value):
     kernel = FakeKernel(FakeDatabase())
-    authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
+    authorizer = ActionKernelWorkerAuthorizer(kernel)
     context = _context()
     params = _handler_parameters(context)
     params[field] = value

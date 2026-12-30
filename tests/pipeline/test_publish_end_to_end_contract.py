@@ -150,7 +150,7 @@ async def test_canonical_pipeline_executes_facebook_plugin_end_to_end_after_gove
     with patch("services.execution_ledger.ExecutionLedger", FakeLedger), \
          patch("domain.publishing.canonical_pipeline._guardian_evaluate", AsyncMock(return_value={"status": "allow"})), \
          patch("domain.publishing.canonical_pipeline._metabolism_check", AsyncMock(return_value={"status": "ok"})), \
-         patch("domain.publishing.canonical_pipeline._council_deliberate", AsyncMock(return_value={"status": "skipped"})): 
+         patch("domain.publishing.canonical_pipeline._director_deliberate", AsyncMock(return_value={"status": "skipped"})): 
         with patch("repositories.social_account_repository.SocialAccountRepository.find_by_brand_and_platform", return_value=None):
             result = await run_canonical_publish(
                 container=container, workspace_id="ws-e2e", brand_id="brand-e2e",
@@ -240,7 +240,7 @@ async def test_kernel_managed_publish_does_not_revalidate_consumed_decision():
         new_callable=AsyncMock,
         return_value={"status": "ok"},
     ), patch(
-        "domain.publishing.canonical_pipeline._council_deliberate",
+        "domain.publishing.canonical_pipeline._director_deliberate",
         new_callable=AsyncMock,
         return_value={"status": "skipped"},
     ), patch(
