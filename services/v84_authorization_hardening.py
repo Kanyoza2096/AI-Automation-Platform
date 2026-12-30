@@ -93,7 +93,7 @@ class CanonicalAuthorizationHardening:
         # Decision-only evidence: no outbox/job/provider execution data is admitted.
         pipeline = {k: pipeline.get(k) for k in (
             "decision", "allowed", "reason", "decision_id", "correlation_id",
-            "workspace_id", "guardian", "metabolism", "council", "director", "metadata"
+            "workspace_id", "guardian", "metabolism", "governance", "director", "metadata"
         )}
         if pipeline.get("workspace_id") != workspace_id:
             raise AuthorizationHardeningViolation("authorization_workspace_mismatch")

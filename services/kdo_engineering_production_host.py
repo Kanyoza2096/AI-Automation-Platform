@@ -1,7 +1,7 @@
 """Explicitly allowlisted production host composition for the KDO worker.
 
 This module does not enable the worker or grant execution authority. The process
-enable flag, this separate opt-in, canonical Council/Action Kernel admission,
+enable flag, this separate opt-in, canonical Governance/Action Kernel admission,
 verified receipts, and host isolation gates remain independent requirements.
 """
 from __future__ import annotations

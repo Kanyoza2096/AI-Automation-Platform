@@ -371,7 +371,7 @@ def default_supabase_client() -> Any:
 def build_default_brain_model(workspace_id: str) -> "IntelligenceBrainReadModel":
     client = default_supabase_client()
     repositories = get_brain_repositories(client)
-    council_source = (
+    decision_source = (
         SupabaseTableSource(
             client,
             "council_decisions",
@@ -426,7 +426,7 @@ def build_default_brain_model(workspace_id: str) -> "IntelligenceBrainReadModel"
     )
     return IntelligenceBrainReadModel(
         workspace_id,
-        council_source=council_source,
+        decision_source=decision_source,
         director_decision_source=director_decision_source,
         workforce_source=workforce_source,
         observation_source=observation_source,
@@ -445,7 +445,7 @@ class IntelligenceBrainReadModel:
         self,
         workspace_id: str,
         *,
-        council_source: SupabaseTableSource | None = None,
+        decision_source: SupabaseTableSource | None = None,
         director_decision_source: SupabaseTableSource | None = None,
         workforce_source: SupabaseTableSource | None = None,
         observation_source: SupabaseTableSource | None = None,
@@ -455,7 +455,7 @@ class IntelligenceBrainReadModel:
         if not isinstance(workspace_id, str) or not workspace_id.strip():
             raise ValueError("workspace_id is required")
         self.workspace_id = workspace_id
-        self.council_source = council_source
+        self.decision_source = decision_source
         self.director_decision_source = director_decision_source
         self.workforce_source = workforce_source
         self.observation_source = observation_source
@@ -540,8 +540,8 @@ class IntelligenceBrainReadModel:
     # ── overview ──────────────────────────────────────────────────────
 
     def overview(self) -> dict[str, Any]:
-        council_rows, council_total, council_state, council_detail = self._table_page(
-            self.council_source, limit=50, offset=0
+        decision_rows, decision_total, decision_state, decision_detail = self._table_page(
+            self.decision_source, limit=50, offset=0
         )
         director_decision_rows, director_decision_total, director_decision_state, director_decision_detail = self._table_page(
             self.director_decision_source, limit=50, offset=0
@@ -574,7 +574,7 @@ class IntelligenceBrainReadModel:
         replay_count = self._repo_count(self.repositories.replays, "count_replays")
         chain_count = self._repo_count(self.repositories.chains, "count_chains")
 
-        latest_council = _first_string(council_rows[0], ("created_at",)) if council_rows else None
+        latest_decision = _first_string(decision_rows[0], ("created_at",)) if decision_rows else None
         latest_director_decision = _first_string(director_decision_rows[0], ("timestamp",)) if director_decision_rows else None
         latest_workforce = _first_string(workforce_rows[0], ("occurred_at",)) if workforce_rows else None
         latest_observation = _first_string(observation_rows[0], ("timestamp",)) if observation_rows else None
@@ -585,10 +585,10 @@ class IntelligenceBrainReadModel:
 
         sources = {
             "council_decisions": self._source_descriptor(
-                state=council_state,
-                records=_records(council_total, council_rows, council_state),
-                latest_observed_at=latest_council,
-                detail=council_detail or "council_decisions",
+                state=decision_state,
+                records=_records(decision_total, decision_rows, decision_state),
+                latest_observed_at=latest_decision,
+                detail=decision_detail or "council_decisions",
             ),
             "director_decisions": self._source_descriptor(
                 state=director_decision_state,
@@ -645,7 +645,7 @@ class IntelligenceBrainReadModel:
         routing = self._routing_summary(attempt_rows, receipt_rows, attempt_state, receipt_state)
         freshness = self._freshness(
             {
-                "council_decisions": latest_council,
+                "council_decisions": latest_decision,
                 "director_decisions": latest_director_decision,
                 "agent_workforce_events": latest_workforce,
                 "director_observations": latest_observation,
@@ -654,8 +654,8 @@ class IntelligenceBrainReadModel:
             }
         )
         unknowns = self._unknowns(
-            council_state=council_state,
-            council_total=council_total,
+            decision_state=decision_state,
+            decision_total=decision_total,
             director_decision_state=director_decision_state,
             director_decision_total=director_decision_total,
             workforce_state=workforce_state,
@@ -682,7 +682,7 @@ class IntelligenceBrainReadModel:
             "execution_authority": ADVISORY_AUTHORITY,
             "sources": sources,
             "counts": {
-                "council_decisions": council_total,
+                "council_decisions": decision_total,
                 "director_decisions": director_decision_total,
                 "workforce_events": workforce_total,
                 "director_observations": observation_total,
@@ -793,8 +793,8 @@ class IntelligenceBrainReadModel:
     def _unknowns(
         self,
         *,
-        council_state: str,
-        council_total: int | None,
+        decision_state: str,
+        decision_total: int | None,
         director_decision_state: str,
         director_decision_total: int | None,
         workforce_state: str,
@@ -812,10 +812,10 @@ class IntelligenceBrainReadModel:
         chain_state: str,
     ) -> list[str]:
         unknowns: list[str] = []
-        if council_state == STATE_UNAVAILABLE:
-            unknowns.append("council_decisions_unavailable")
-        elif council_total is None:
-            unknowns.append("council_decision_total_unavailable")
+        if decision_state == STATE_UNAVAILABLE:
+            unknowns.append("governance_decisions_unavailable")
+        elif decision_total is None:
+            unknowns.append("governance_decision_total_unavailable")
         if director_decision_state == STATE_UNAVAILABLE:
             unknowns.append("director_decisions_unavailable")
         elif director_decision_total is None:
@@ -973,10 +973,16 @@ class IntelligenceBrainReadModel:
 
     # ── decision records ──────────────────────────────────────────────
 
-    DECISION_SOURCES = ("council_decisions", "director_decisions")
+    DECISION_SOURCES = ("council_decisions", "governance_decisions", "director_decisions")
+
+    # ``council_decisions`` is the persisted table name. It is kept as the
+    # canonical source key (and accepted as an alias) so stored rows and
+    # existing callers keep working; ``governance_decisions`` is the name
+    # callers should use now that the governance runtime is retired.
+    _SOURCE_ALIASES = {"governance_decisions": "council_decisions"}
 
     def _decision_source_for(self, source: str) -> SupabaseTableSource | None:
-        return self.director_decision_source if source == "director_decisions" else self.council_source
+        return self.director_decision_source if source == "director_decisions" else self.decision_source
 
     def decisions(
         self,
@@ -990,7 +996,8 @@ class IntelligenceBrainReadModel:
         offset: int = 0,
     ) -> dict[str, Any]:
         limit, offset = _bounded(limit, offset)
-        source = (source or "council_decisions").strip()
+        source = (source or "governance_decisions").strip()
+        source = self._SOURCE_ALIASES.get(source, source)
         if source not in self.DECISION_SOURCES:
             raise ValueError(f"unsupported decision source: {source}")
         filters: dict[str, Any] = {}
@@ -1044,8 +1051,9 @@ class IntelligenceBrainReadModel:
             },
         }
 
-    def decision(self, decision_id: str, *, source: str = "council_decisions") -> dict[str, Any] | None:
-        source = (source or "council_decisions").strip()
+    def decision(self, decision_id: str, *, source: str = "governance_decisions") -> dict[str, Any] | None:
+        source = (source or "governance_decisions").strip()
+        source = self._SOURCE_ALIASES.get(source, source)
         if source not in self.DECISION_SOURCES:
             raise ValueError(f"unsupported decision source: {source}")
         decision_source = self._decision_source_for(source)

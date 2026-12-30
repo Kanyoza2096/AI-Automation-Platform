@@ -1,7 +1,7 @@
 """Concrete Daytona-backed remote test provider for governed KDO worker jobs.
 
 Only the task-scoped test runner is remote. Build/patch generation, job leasing,
-Council/Action Kernel authorization, admission receipts and release decisions
+Governance/Action Kernel authorization, admission receipts and release decisions
 remain inside KDO. Provider evidence is untrusted and advisory.
 """
 from __future__ import annotations

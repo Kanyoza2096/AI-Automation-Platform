@@ -16,7 +16,7 @@ _healing_history: list = []
 def _engines():
     return [
         {"id": "guardian", "status": "unknown"},
-        {"id": "council", "status": "unknown"},
+        {"id": "governance", "status": "unknown"},
         {"id": "director", "status": "unknown"},
         {"id": "metabolism", "status": "unknown"},
         {"id": "circulation", "status": "unknown"},
@@ -127,7 +127,7 @@ async def meta_dependency_graph():
         "nodes": [e["id"] for e in _engines()],
         "edges": [
             {"from": "guardian", "to": "director"},
-            {"from": "council", "to": "director"},
+            {"from": "governance", "to": "director"},
             {"from": "metabolism", "to": "director"},
             {"from": "director", "to": "circulation"},
         ],

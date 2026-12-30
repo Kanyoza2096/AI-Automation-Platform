@@ -23,7 +23,7 @@ Two public entry points:
     Hand an already plan-approved engineering task to OpenHands Cloud, but only
     when the Director authorization contract above authorizes exactly this task
     revision. Advisory recommendations (AI Brain, cognition, model proposals,
-    Council) are refused before any store read.
+    governance) are refused before any store read.
 
 Preserved invariants: provider output is untrusted evidence. Nothing here
 completes a task, approves a plan, verifies work, publishes, merges, deploys or
@@ -74,7 +74,7 @@ ADVISORY_AUTHORITY_SOURCES = frozenset(
         "cognition_recommendation",
         "model_proposal",
         "model_inference",
-        "council_decision",
+        "governance_decision",
         "operator_proposal",
     }
 )
@@ -862,11 +862,11 @@ async def authorize_and_dispatch(
 
     # 12. Execute through the existing Action Kernel boundary.
     from services.kdo_engineering_governed_actions import (
-        execute_council_governed_engineering_action,
+        execute_governed_engineering_action,
     )
 
     try:
-        result = await execute_council_governed_engineering_action(
+        result = await execute_governed_engineering_action(
             task={"tenant_id": tenant_id, "workspace_id": workspace_id, "task_id": task_id},
             action_type=OPENHANDS_DISPATCH_ACTION_TYPE,
             parameters={

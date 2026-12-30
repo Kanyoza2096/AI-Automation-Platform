@@ -8,7 +8,7 @@ from typing import Dict
 
 SPECIES_LAWS: Dict[str, str] = {
     "ONE_CANONICAL_IMPLEMENTATION": (
-        "Each major subsystem (auth, council, tokens, audit, event bus, outbox) "
+        "Each major subsystem (auth, governance, tokens, audit, event bus, outbox) "
         "has exactly one canonical implementation."
     ),
     "WORKSPACE_FROM_AUTH": (

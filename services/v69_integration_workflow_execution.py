@@ -70,7 +70,7 @@ class WorkflowExecutionPlane:
             if not all(x==StepState.SUCCEEDED for x in deps): continue
             dec=self.policy.evaluate(spec.action,capability=spec.capability,context=spec.metadata)
             if not dec.allowed_to_proceed: blocked.append(spec.step_id); reasons.extend(f'{spec.step_id}:{r}' for r in dec.reasons); continue
-            if dec.approval.level in {ApprovalLevel.HUMAN,ApprovalLevel.COUNCIL}: blocked.append(spec.step_id); reasons.append(f'{spec.step_id}:approval_required:{dec.approval.level.value}'); continue
+            if dec.approval.level in {ApprovalLevel.HUMAN,ApprovalLevel.GOVERNANCE}: blocked.append(spec.step_id); reasons.append(f'{spec.step_id}:approval_required:{dec.approval.level.value}'); continue
             key=spec.idempotency_key or f'{runtime.execution_id}:{spec.step_id}:v{self.definition.version}'
             req.append(ExecutionRequest(str(uuid4()),runtime.execution_id,self.definition.workspace_id,spec.step_id,spec.action,spec.capability,key,dec.approval.level)); ready.append(spec.step_id)
         return WorkflowPlan(runtime.execution_id,bool(req) and not blocked,WorkflowState.RUNNING if req and not blocked else (WorkflowState.WAITING_APPROVAL if blocked else runtime.state),tuple(ready),tuple(req),tuple(blocked),tuple(dict.fromkeys(reasons)))

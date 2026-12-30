@@ -1,9 +1,9 @@
 """Director-authorized Action Kernel bridge for consequential engineering actions.
 
 Director is the orchestration authority. The bridge accepts an explicit Director
-approval or an already-issued DecisionGate decision, optionally records Council
+approval or an already-issued DecisionGate decision, optionally records governance
 deliberation as advisory evidence, then submits the action through the
-registered Action Kernel contract. Council is never invoked by default and its
+registered Action Kernel contract. governance is never invoked by default and its
 approval is never required.
 
 The function name is retained for compatibility with existing callers. DecisionGate
@@ -11,7 +11,7 @@ remains the independent authorization authority and Action Kernel remains the
 governed execution boundary. The bridge accepts only an already-issued,
 freshly revalidated Director DecisionGate decision whose persisted binding
 references the durable Director approval record and matches tenant, workspace,
-task and action. Caller booleans, free-form approver strings, Council output,
+task and action. Caller booleans, free-form approver strings, governance output,
 local events and unverified decision ids are never authorization.
 Production deployments must provide the authoritative durable Action Kernel.
 """
@@ -39,12 +39,12 @@ def _decision_value(decision: Any, key: str, default: Any = None) -> Any:
 
 
 def _approved(decision: Any) -> bool:
-    # Advisory only: read the Council adapter's explicit boolean, never treat it
+    # Advisory only: read the governance adapter's explicit boolean, never treat it
     # as authorization.
     return _decision_value(decision, "is_approved", False) is True
 
 
-async def execute_council_governed_engineering_action(
+async def execute_governed_engineering_action(
     *,
     task: Mapping[str, Any],
     action_type: str,
@@ -57,7 +57,7 @@ async def execute_council_governed_engineering_action(
     director_approved: bool = False,
     director_approved_by: str = "",
     director_decision_id: str | None = None,
-    council_deliberate: Callable[..., Any] | None = None,
+    governance_deliberate: Callable[..., Any] | None = None,
     receipt_verifier: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
@@ -67,12 +67,12 @@ async def execute_council_governed_engineering_action(
     `director_decision_id` that resolves to a fresh, persisted DecisionGate
     record with a valid Director-handoff binding for this exact tenant,
     workspace, task and action. The bridge never mints authority from
-    `director_approved`, `director_approved_by`, or a Council response.
+    `director_approved`, `director_approved_by`, or a governance response.
     Those legacy arguments cannot independently authorize execution.
 
-    `council_deliberate` is optional. If provided, its output is recorded as
-    advisory evidence only; a Council denial or failure never blocks a
-    separately Director-authorized action. The bridge never invokes Council by default.
+    `governance_deliberate` is optional. If provided, its output is recorded as
+    advisory evidence only; a governance denial or failure never blocks a
+    separately Director-authorized action. The bridge never invokes governance by default.
     Action Kernel performs atomic, one-intent DecisionGate consumption immediately
     before the consequential handler and retains its execution ledger boundary.
     """
@@ -134,13 +134,13 @@ async def execute_council_governed_engineering_action(
             )
         raise GovernedEngineeringActionError(reason)
 
-    # Council deliberation is optional advisory input. A denial or failure is
+    # governance deliberation is optional advisory input. A denial or failure is
     # recorded for audit but never blocks a Director-authorized action.
-    council_decision_id = ""
-    council_advisory: dict[str, Any] | None = None
-    if council_deliberate is not None:
+    governance_decision_id = ""
+    governance_advisory: dict[str, Any] | None = None
+    if governance_deliberate is not None:
         try:
-            advisory = council_deliberate(
+            advisory = governance_deliberate(
                 action_name=action_type,
                 source_engine="kdo_engineering_vertical",
                 description=objective,
@@ -154,15 +154,15 @@ async def execute_council_governed_engineering_action(
             )
             if inspect.isawaitable(advisory):
                 advisory = await advisory
-            council_decision_id = str(_decision_value(advisory, "decision_id") or "").strip()
-            council_advisory = {
+            governance_decision_id = str(_decision_value(advisory, "decision_id") or "").strip()
+            governance_advisory = {
                 "approved": _approved(advisory),
                 "blocked": _decision_value(advisory, "is_blocked", False) is True,
                 "needs_escalation": _decision_value(advisory, "needs_escalation", False) is True,
-                "decision_id": council_decision_id or None,
+                "decision_id": governance_decision_id or None,
             }
         except Exception as exc:
-            council_advisory = {"error": type(exc).__name__}
+            governance_advisory = {"error": type(exc).__name__}
 
     gate = getattr(action_kernel, "decision_gate", None)
     if gate is None or not callable(getattr(gate, "require_for_action", None)):
@@ -223,8 +223,8 @@ async def execute_council_governed_engineering_action(
             actor_id=approver or "director",
             payload={
                 "decision_id": decision_id,
-                "council_decision_id": council_decision_id or None,
-                "council_advisory": council_advisory,
+                "governance_decision_id": governance_decision_id or None,
+                "governance_advisory": governance_advisory,
                 "action_type": action_type,
                 "authority": "director",
                 "scope": {key: task[key] for key in required_scope},
@@ -243,8 +243,8 @@ async def execute_council_governed_engineering_action(
                       "agent_id": agent_id, "tool_name": tool_name,
                       "decision_id": decision_id,
                       "director_approved_by": approver or None,
-                      "council_decision_id": council_decision_id or None,
-                      "council_advisory": council_advisory},
+                      "governance_decision_id": governance_decision_id or None,
+                      "governance_advisory": governance_advisory},
         )
     except Exception as exc:
         if event_store is not None:
@@ -269,8 +269,8 @@ async def execute_council_governed_engineering_action(
                     "kernel_status": result.get("status") if isinstance(result, Mapping) else "invalid_result",
                     "reconciliation_required": True})
         return {"status": "uncertain", "ok": False, "decision_id": decision_id,
-                "council_decision_id": council_decision_id or None,
-                "council_advisory": council_advisory,
+                "governance_decision_id": governance_decision_id or None,
+                "governance_advisory": governance_advisory,
                 "reconciliation_required": True, "reason": "authoritative_execution_receipt_required",
                 "kernel_result": dict(result) if isinstance(result, Mapping) else {}}
 
@@ -308,8 +308,8 @@ async def execute_council_governed_engineering_action(
                                             "reason": verification_reason,
                                             "reconciliation_required": True})
         return {"status": "uncertain", "ok": False, "decision_id": decision_id,
-                "council_decision_id": council_decision_id or None,
-                "council_advisory": council_advisory,
+                "governance_decision_id": governance_decision_id or None,
+                "governance_advisory": governance_advisory,
                 "receipt": receipt, "reconciliation_required": True,
                 "reason": verification_reason, "kernel_result": dict(result)}
     if event_store is not None:
@@ -318,6 +318,6 @@ async def execute_council_governed_engineering_action(
             actor_id="authoritative_receipt_verifier", payload={"decision_id": decision_id,
                 "receipt": receipt, "receipt_authority": "verified_by_configured_canonical_adapter"})
     return {"status": "succeeded", "ok": True, "decision_id": decision_id,
-            "council_decision_id": council_decision_id or None,
-            "council_advisory": council_advisory,
+            "governance_decision_id": governance_decision_id or None,
+            "governance_advisory": governance_advisory,
             "receipt": receipt, "receipt_verified": True, "kernel_result": dict(result)}

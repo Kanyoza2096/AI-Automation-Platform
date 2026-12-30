@@ -21,7 +21,7 @@ from services.condition_engine.core import AutonomousConditionEngine
 from services.condition_engine.models import EngineConfig, Observation
 from services.meta_engine import MetaEngineV7
 from services.condition_engine.api import autonomous_engine, default_action_executor
-from council.integration import condition_engine_integration
+from services.director.deliberation import condition_engine as director_governance_integration
 
 
 def main() -> int:
@@ -52,9 +52,9 @@ def main() -> int:
             "API fallback executor is explicit and returns action_executor_unavailable instead of performing a side effect.")
         add("condition_singleton_uses_fail_closed_fallback", getattr(autonomous_engine.action_executor, "__name__", "") == "default_action_executor",
             "Imported API singleton defaults to a non-executing fallback until lifecycle wiring replaces it.")
-        integration_source = Path(condition_engine_integration.__file__).read_text(encoding="utf-8")
-        add("condition_council_approval_is_explicit", "getattr(decision, \"is_approved\", False)" in integration_source and "council_approval_not_confirmed" in integration_source,
-            "Governed Condition Engine execution requires an explicit Council approval signal; missing or unknown decisions fail closed.")
+        integration_source = Path(director_governance_integration.__file__).read_text(encoding="utf-8")
+        add("condition_governance_approval_is_explicit", "decision.is_approved" in integration_source and "director_approval_not_confirmed" in integration_source,
+            "Governed Condition Engine execution requires an explicit Director approval signal; missing or unknown decisions fail closed.")
 
         meta = MetaEngineV7()
         try:
@@ -82,8 +82,8 @@ def main() -> int:
         "conclusion": {
             "meta_engine": "REAL_IMPLEMENTATION_LOCAL_SUPERVISION_CONTRACTS_PRESENT_LIVE_RUNTIME_UNVERIFIED",
             "condition_engine": "REAL_ANALYTICS_AND_DECISION_IMPLEMENTATION_EXECUTION_ADAPTER_DEPENDENT",
-            "remediation": "Condition Engine separates analysis, execution, and persistence readiness; API health delegates to core health; lifecycle records governed executor binding outcome; Meta Engine surfaces per-engine readiness; Condition Engine execution now requires explicit Council approval and fails closed on unknown decisions.",
-            "remaining_limitations": "A configured persistence client is not proof of durable writes; live Council binding, durable receipts, external side effects, and authoritative outcomes require isolated staging verification. The in-process audit does not invoke an action executor.",
+            "remediation": "Condition Engine separates analysis, execution, and persistence readiness; API health delegates to core health; lifecycle records governed executor binding outcome; Meta Engine surfaces per-engine readiness; Condition Engine execution now requires explicit Director governance approval and fails closed on unknown decisions.",
+            "remaining_limitations": "A configured persistence client is not proof of durable writes; live Director governance binding, durable receipts, external side effects, and authoritative outcomes require isolated staging verification. The in-process audit does not invoke an action executor.",
         },
     }
     out = Path("docs/KANYOZA_META_CONDITION_ENGINE_AUDIT.json")

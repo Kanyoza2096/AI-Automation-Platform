@@ -1,13 +1,13 @@
 """
 Canonical publish intelligence pipeline (Phase D gaps closed).
 
-  Content → Guardian → Metabolism → Council → Director
+  Content → Guardian → Metabolism → Director governance → Director/DecisionGate
     → Outbox (required when durable) → Worker/Connector → Outcome → Memory
 
 Hard rules:
   - Guardian BLOCK → stop
   - Metabolism deny / unknown critical failure → stop (fail closed)
-  - Council veto → stop
+  - Governance veto is advisory evidence; the DecisionGate decides
   - Outbox enqueue failure when durable=True → stop (no side effect)
   - Outcome recorded only after real/simulated execution completes
   - dry_run never enqueues or records success outcome
@@ -42,8 +42,8 @@ V2.3 CHANGES (2026-10-01):
     failures and inflating error rates.
 
 V2.2 CHANGES (2026-10-01) (preserved):
-  - Council is skipped for manual, scheduled, outbox, and dead_letter_retry
-    sources. Autonomous publishes still go through Council.
+  - Director governance is skipped for manual, scheduled, outbox, and
+    dead_letter_retry sources. Autonomous publishes are always deliberated.
 
 V2.1 CHANGES (2026-10-01) (preserved):
   - execution_managed returns status="succeeded" on success, not "ok".
@@ -62,10 +62,10 @@ V1.8 (2026-09-29) (preserved):
   - Three logger.error() diagnostics added.
 
 V1.7 (2026-09-29) (preserved):
-  - Council proposal metadata populated with the fields personas read.
+  - Director governance receives the proposal metadata its lenses read.
 
 V1.6 (2026-09-27) (preserved):
-  - Council is risk-tiered.
+  - Governance is risk-tiered by the Director.
   - Auto-image via image_engine with card-renderer fallback.
 """
 from __future__ import annotations
@@ -136,10 +136,10 @@ def _canonical_connector_status(raw: Any) -> str:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Risk → Council policy
+# Risk → Director governance policy
 # ═══════════════════════════════════════════════════════════════════════════
 
-COUNCIL_REQUIRED_RISK_LEVELS = frozenset({"medium", "high", "critical"})
+GOVERNANCE_REQUIRED_RISK_LEVELS = frozenset({"medium", "high", "critical"})
 
 MANUAL_AUTHORIZED_SOURCES = frozenset({
     "manual",
@@ -152,10 +152,25 @@ MANUAL_AUTHORIZED_SOURCES = frozenset({
 })
 
 
-def _council_required_for(risk_level: str, explicit_require: bool) -> bool:
+def _governance_required_for(risk_level: str, explicit_require: bool) -> bool:
     if explicit_require:
         return True
-    return str(risk_level or "").strip().lower() in COUNCIL_REQUIRED_RISK_LEVELS
+    return str(risk_level or "").strip().lower() in GOVERNANCE_REQUIRED_RISK_LEVELS
+
+
+async def _director_deliberate(
+    workspace_id: str, content: Dict[str, Any], *, require: bool, risk_level: Any = None
+) -> Dict[str, Any]:
+    """Ask the Director for a publish governance decision.
+
+    Advisory evidence only: the DecisionGate / Action Kernel below remains the
+    publish authority.
+    """
+    from services.director.deliberation.publish import deliberate_publish
+
+    return await deliberate_publish(
+        workspace_id, content, require=require, risk_level=risk_level
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -245,7 +260,7 @@ class PipelineBlocked(Exception):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Council proposal metadata
+# Director governance proposal metadata
 # ═══════════════════════════════════════════════════════════════════════════
 
 _CTA_MARKERS = (
@@ -259,59 +274,6 @@ _CTA_MARKERS = (
 def _detect_cta(topic: str, caption: str) -> bool:
     haystack = f"{topic or ''} {caption or ''}".lower()
     return any(marker in haystack for marker in _CTA_MARKERS)
-
-
-def _build_council_metadata(
-    workspace_id: str,
-    content: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Build the metadata dict that Council personas actually read."""
-    content_topic = str(content.get("topic") or "").strip()
-    content_caption = str(content.get("caption") or "").strip()
-    content_platform = str(content.get("platform") or "facebook").strip().lower()
-    content_source = str(content.get("source") or "api").strip().lower()
-
-    has_cta_explicit = content.get("has_cta")
-    if has_cta_explicit is None:
-        has_cta = _detect_cta(content_topic, content_caption)
-    else:
-        has_cta = bool(has_cta_explicit)
-
-    engagement_ratio = content.get("engagement_ratio")
-    sample_count = content.get("sample_count")
-    if engagement_ratio is None and sample_count is None:
-        engagement_source = "no_history"
-    else:
-        engagement_source = "caller_supplied"
-
-    now_utc = datetime.now(timezone.utc)
-
-    raw_hour = content.get("hour")
-    try:
-        hour = int(raw_hour) if raw_hour is not None else now_utc.hour
-    except (TypeError, ValueError):
-        hour = now_utc.hour
-
-    day = str(content.get("day") or now_utc.strftime("%A"))
-
-    return {
-        "workspace_id": workspace_id,
-        "topic": content_topic,
-        "platform": content_platform,
-        "source": content_source,
-        "has_cta": has_cta,
-        "hour": hour,
-        "day": day,
-        "engagement_ratio": engagement_ratio,
-        "sample_count": sample_count,
-        "engagement_source": engagement_source,
-        "content": content,
-    }
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# Main pipeline
-# ═══════════════════════════════════════════════════════════════════════════
 
 
 async def run_canonical_publish(
@@ -329,7 +291,7 @@ async def run_canonical_publish(
     scheduled_post_id: Optional[str] = None,
     durable: bool = True,
     _from_outbox: bool = False,
-    require_council: bool = False,
+    require_governance: bool = False,
     brand: Optional[Any] = None,
     automation_job_id: Optional[str] = None,
     idempotency_key: Optional[str] = None,
@@ -418,9 +380,9 @@ async def run_canonical_publish(
             image_bytes,
         )
 
-    # ── Council requirement decision ────────────────────────────────────
+    # ── Governance requirement decision ─────────────────────────────────
     _source_lower = str(source or "").strip().lower()
-    _skip_council_for_source = _source_lower in MANUAL_AUTHORIZED_SOURCES
+    _skip_governance_for_source = _source_lower in MANUAL_AUTHORIZED_SOURCES
 
     content = {
         "topic": topic or "",
@@ -500,34 +462,34 @@ async def run_canonical_publish(
             trace,
         )
 
-    # ── Council ─────────────────────────────────────────────────────────
-    _require_council = (
-        _council_required_for(risk_level, require_council)
-        and not _skip_council_for_source
+    # ── Director governance ─────────────────────────────────────────────────────────
+    _require_governance = (
+        _governance_required_for(risk_level, require_governance)
+        and not _skip_governance_for_source
     )
-    if _skip_council_for_source and _council_required_for(risk_level, require_council):
+    if _skip_governance_for_source and _governance_required_for(risk_level, require_governance):
         logger.info(
-            "Pipeline: Council skipped — source=%s is authorized by its entry point",
+            "Pipeline: governance skipped — source=%s is authorized by its entry point",
             source,
         )
-    c = await _council_deliberate(ws, content, container, require=_require_council)
+    c = await _director_deliberate(ws, content, require=_require_governance, risk_level=risk_level)
     trace.mark(
-        "council",
+        "governance",
         c["status"],
         error_code=c.get("error_code"),
         **{k: v for k, v in c.items() if k not in ("status", "error_code")},
     )
     if c["status"] in ("veto", "reject", "deny", "block", "needs_revision", "escalated"):
-        # Council output is advisory evidence only. It cannot veto or approve
+        # Director governance output is advisory evidence only. It cannot veto or approve
         # a publish. The Director/DecisionGate check below remains authoritative.
         trace.mark(
-            "council_advisory",
+            "governance_advisory",
             c["status"],
             reason=c.get("reason"),
             advisory_only=True,
         )
-    if c["status"] == "unavailable" and _require_council:
-        return _fail("council_unavailable", "Council required but unavailable", trace)
+    if c["status"] == "unavailable" and _require_governance:
+        return _fail("governance_unavailable", "Director governance required but unavailable", trace)
 
     # ── Director / DecisionGate ─────────────────────────────────────────
     if execution_managed:
@@ -983,138 +945,6 @@ async def _metabolism_check(
         return {
             "status": "unavailable",
             "error_code": "metabolism_unavailable",
-            "reason": str(exc)[:200],
-        }
-
-
-async def _council_deliberate(
-    workspace_id: str, content: Dict[str, Any], container, *, require: bool
-) -> Dict[str, Any]:
-    if not require:
-        return {
-            "status": "skipped",
-            "reason": "low_risk_or_authorized_source",
-            "mode": "optional",
-        }
-
-    try:
-        from council.orchestration.council_orchestrator import CouncilOrchestrator
-        from council.models import Proposal
-    except Exception:
-        Proposal = None
-        CouncilOrchestrator = None
-
-    orch = None
-    if container is not None:
-        try:
-            if hasattr(container, "try_resolve") and CouncilOrchestrator:
-                orch = container.try_resolve(CouncilOrchestrator)
-        except Exception:
-            pass
-
-    if orch is None:
-        return {"status": "unavailable", "error_code": "council_unavailable"}
-
-    try:
-        description = ""
-        if isinstance(content, dict):
-            description = str(
-                content.get("caption")
-                or content.get("text")
-                or content.get("body")
-                or content.get("topic")
-                or ""
-            )[:500]
-
-        proposal_metadata = _build_council_metadata(workspace_id, content)
-
-        if Proposal is not None:
-            try:
-                proposal = Proposal(
-                    action_name="publish",
-                    source_engine="canonical_pipeline",
-                    proposal_type="publish",
-                    description=description or "publish content",
-                    metadata=proposal_metadata,
-                )
-            except TypeError:
-                proposal = Proposal(
-                    action_name="publish",
-                    source_engine="canonical_pipeline",
-                    proposal_type="publish",
-                    workspace_id=workspace_id,
-                    payload=content,
-                )
-        else:
-            proposal = type("P", (), {
-                "id": "pub_duck",
-                "action_name": "publish",
-                "source_engine": "canonical_pipeline",
-                "proposal_type": "publish",
-                "description": description or "publish content",
-                "workspace_id": workspace_id,
-                "payload": content,
-            })()
-
-        result = await orch.deliberate(proposal)
-        decision = (
-            getattr(result, "decision", None)
-            or getattr(result, "status", None)
-            or result
-        )
-        if hasattr(decision, "value"):
-            decision = decision.value
-        status = str(decision).lower().replace("decisionstate.", "")
-        reason = str(
-            getattr(result, "reason", None)
-            or (getattr(result, "warnings", None) or [None])[0]
-            or status
-        )
-
-        if status in (
-            "reject", "rejected", "veto", "deny", "denied",
-            "block", "blocked", "escalated", "needs_revision", "needsrevision",
-        ):
-            return {
-                "status": (
-                    "veto"
-                    if status in (
-                        "reject", "rejected", "veto", "deny", "denied",
-                        "block", "blocked",
-                    )
-                    else "needs_revision"
-                ),
-                "reason": reason,
-                "decision": status,
-            }
-
-        approved = status in (
-            "approved", "approve", "ok",
-            "approved_with_warnings", "approvedwithwarnings",
-        )
-        votes = [
-            {
-                "member": getattr(v, "member", None),
-                "vote": getattr(v, "vote", None),
-                "confidence": getattr(v, "confidence", None),
-            }
-            for v in (getattr(result, "votes", None) or [])
-        ]
-        # Advisory evidence only: no DecisionGate record is minted here.
-        return {
-            "status": "ok",
-            "decision": status,
-            "decision_id": None,
-            "advisory_only": True,
-            "council_verdict": "approved" if approved else "not_approved",
-            "votes": votes,
-            "reason": reason,
-        }
-    except Exception as exc:
-        logger.warning("council deliberate failed: %s", exc)
-        return {
-            "status": "unavailable",
-            "error_code": "council_error",
             "reason": str(exc)[:200],
         }
 

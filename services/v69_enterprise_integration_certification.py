@@ -16,8 +16,8 @@ import hashlib
 import inspect
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from council.policies.action_policy import ActionClass, ActionPolicy
-from council.policies.autonomy_policy import AutonomyLevel, AutonomyPolicy
+from core.policies.action_policy import ActionClass, ActionPolicy
+from core.policies.autonomy_policy import AutonomyLevel, AutonomyPolicy
 from services.business_integration_platform import (
     AutonomyMode, ConnectionState, ConnectorContract, IntegrationConnection,
 )

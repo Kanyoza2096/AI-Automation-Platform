@@ -4,7 +4,7 @@ Phase B — Decision Gate.
 No hand (pipeline publish / scheduler force-post) may run without a
 decision_id issued by:
   - Reflex allow (tier-0 / not blocked), or
-  - Council approve, or
+  - Director governance approve, or
   - Director auto on trivial risk
 
 Species/master operators may supply decision_id="species_override:<reason>"
@@ -27,6 +27,10 @@ logger = logging.getLogger("kanyoza.core.decision_gate")
 class DecisionSource(str, Enum):
     REFLEX_ALLOW = "reflex_allow"
     COUNCIL = "council"
+    # Alias: the governance plane replaced the governance runtime, but the
+    # persisted decision-source value stays "council" so stored DecisionGate
+    # records keep resolving.
+    GOVERNANCE = "council"
     DIRECTOR_AUTO = "director_auto"
     SPECIES_OVERRIDE = "species_override"
     LEGACY = "legacy"  # transition only
@@ -763,7 +767,7 @@ class DecisionGate:
             if strict:
                 raise DecisionGateError(
                     "Publish blocked: missing decision_id "
-                    "(Council/Director/Reflex must authorize first)"
+                    "(Director governance/Director/Reflex must authorize first)"
                 )
             self._assert_legacy_publish_enabled()
             logger.warning(

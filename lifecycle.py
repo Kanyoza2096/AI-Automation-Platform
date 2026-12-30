@@ -1698,11 +1698,11 @@ async def _boot_condition_engine(container: ServiceContainer) -> None:
         if client is not None and hasattr(ce, "set_supabase_client"):
             ce.set_supabase_client(client)
 
-        from council.integration.condition_engine_integration import (
-            bind_condition_engine_with_council,
+        from services.director.deliberation import (
+            bind_condition_engine_with_director_governance,
         )
-        bind_condition_engine_with_council(ce)
-        logger.info("ConditionEngine governed executor wired through Council")
+        bind_condition_engine_with_director_governance(ce)
+        logger.info("ConditionEngine governed executor wired through Director governance")
     except Exception as exc:
         try:
             from services.condition_engine import default_action_executor

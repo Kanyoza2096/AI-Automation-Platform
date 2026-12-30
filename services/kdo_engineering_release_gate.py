@@ -57,7 +57,7 @@ def evaluate_staging_configuration(env: Mapping[str, str] | None = None) -> dict
         "limitations": [
             "configuration_presence_does_not_prove_credentials_are_valid",
             "does_not_test_tenant_row_level_security",
-            "does_not_execute_council_or_action_kernel_actions",
+            "does_not_execute_governance_or_action_kernel_actions",
             "does_not_certify_release_readiness",
         ],
     }

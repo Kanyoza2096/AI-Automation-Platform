@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping
 from services.action_kernel import ActionContract
 from services.kdo_engineering_governed_actions import (
     GovernedEngineeringActionError,
-    execute_council_governed_engineering_action,
+    execute_governed_engineering_action,
 )
 from services.kdo_engineering_phase16_2 import KDOPhase162Workflow, Phase162Error
 from services.kdo_engineering_task_repository import EngineeringTaskNotFound
@@ -335,8 +335,8 @@ def register_engineering_build_enqueue_contract(action_kernel: Any, queue: SQLit
                                                 *, action_type: str = "kdo_engineering_build_enqueue") -> None:
     """Register the build queue behind a non-inline approval boundary.
 
-    Council deliberation is advisory for this high-impact worker capability. A
-    Council decision ID is not a trusted human operator approval and therefore
+    governance deliberation is advisory for this high-impact worker capability. A
+    governance decision ID is not a trusted human operator approval and therefore
     cannot authorize this inline enqueue contract. The contract stays non-inline
     until a separately authenticated, audited operator-admission route is wired.
     Registering the contract does not enable or start the Engineering Worker.
@@ -367,11 +367,11 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
                                agent_id: str, tool_name: str = "engineering-build-worker",
                                action_type: str = "kdo_engineering_build_enqueue",
                                event_store: Any = None,
-                               council_deliberate: Callable[..., Any] | None = None,
+                               governance_deliberate: Callable[..., Any] | None = None,
                                receipt_verifier: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None) -> dict[str, Any]:
     """Authorize scope, validate the persisted approved plan, then enqueue via Director authorization + Action Kernel.
 
-    Council deliberation is optional and advisory; it is never the authorization
+    governance deliberation is optional and advisory; it is never the authorization
     authority for this admission.
     """
     workflow._require(actor_id, "enqueue_build", tenant_id, workspace_id)
@@ -465,7 +465,7 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
     except Exception as exc:
         raise Phase163Error("durable_director_plan_approval_binding_failed") from exc
 
-    result = await execute_council_governed_engineering_action(
+    result = await execute_governed_engineering_action(
         task={"tenant_id": tenant_id, "workspace_id": workspace_id, "task_id": task_id},
         action_type=action_type,
         parameters={"plan_digest": digest, "job_idempotency_key": job_idempotency_key},
@@ -473,7 +473,7 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
         action_kernel=action_kernel, event_store=event_store,
         director_decision_id=director_decision.decision_id,
         director_approved_by=approver_id,
-        council_deliberate=council_deliberate, receipt_verifier=verify_and_persist_receipt,
+        governance_deliberate=governance_deliberate, receipt_verifier=verify_and_persist_receipt,
         idempotency_key=admission_idempotency_key)
     if result.get("status") != "succeeded" or result.get("ok") is not True:
         kernel_result = result.get("kernel_result") if isinstance(result, Mapping) else None

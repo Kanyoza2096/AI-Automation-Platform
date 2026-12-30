@@ -158,7 +158,7 @@ from services.kdo_engineering_phase16_2 import (  # noqa: E402
     SQLiteEngineeringWorkspaceRepository,
 )
 
-# Phase 16.3's Council/Action-Kernel build admission and lease-fenced worker queue.
+# Phase 16.3's Governance/Action-Kernel build admission and lease-fenced worker queue.
 # The queue must be explicitly selected and wired at application bootstrap.
 from services.kdo_engineering_phase16_3 import (  # noqa: E402
     EngineeringBuildJob,

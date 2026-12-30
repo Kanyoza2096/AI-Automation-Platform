@@ -117,7 +117,7 @@ class IntelligenceCanonicalAuthorizationReplayRepository:
             "workspace_id": pipeline["workspace_id"],
             "guardian": pipeline["guardian"],
             "metabolism": pipeline["metabolism"],
-            "council": pipeline["council"],
+            "governance": pipeline["governance"],
             "director": pipeline["director"],
             "metadata": pipeline["metadata"],
         }

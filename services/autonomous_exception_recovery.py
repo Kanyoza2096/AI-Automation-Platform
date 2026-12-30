@@ -3,7 +3,7 @@
 This module is intentionally an *authority-free* recovery brain. It can classify
 execution failures and construct a bounded recovery plan, but it cannot authorize
 arbitrary side effects. Any approved retry/reconciliation must still pass through
-DecisionGate/Council where required and the Action Kernel for execution.
+DecisionGate/Director governance where required and the Action Kernel for execution.
 
 Safety law:
     uncertain external state => reconcile first, never blind-retry

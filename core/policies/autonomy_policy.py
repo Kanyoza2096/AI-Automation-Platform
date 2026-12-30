@@ -6,6 +6,7 @@ from enum import Enum
 class AutonomyLevel(str, Enum):
     FULLY_AUTONOMOUS = "fully_autonomous"
     COUNCIL_APPROVAL = "council_approval"
+    GOVERNANCE_APPROVAL = "council_approval"  # alias: governance runtime retired
     HUMAN_APPROVAL = "human_approval"
     FORBIDDEN = "forbidden"
 
@@ -21,13 +22,13 @@ class AutonomyPolicy:
         "refresh_metrics": AutonomyLevel.FULLY_AUTONOMOUS,
         "update_cache": AutonomyLevel.FULLY_AUTONOMOUS,
         
-        # Council approval required
-        "publish_content": AutonomyLevel.COUNCIL_APPROVAL,
-        "boost_content": AutonomyLevel.COUNCIL_APPROVAL,
-        "reduce_content": AutonomyLevel.COUNCIL_APPROVAL,
-        "change_posting_time": AutonomyLevel.COUNCIL_APPROVAL,
-        "run_experiment": AutonomyLevel.COUNCIL_APPROVAL,
-        "restart_service": AutonomyLevel.COUNCIL_APPROVAL,
+        # Governance approval required
+        "publish_content": AutonomyLevel.GOVERNANCE_APPROVAL,
+        "boost_content": AutonomyLevel.GOVERNANCE_APPROVAL,
+        "reduce_content": AutonomyLevel.GOVERNANCE_APPROVAL,
+        "change_posting_time": AutonomyLevel.GOVERNANCE_APPROVAL,
+        "run_experiment": AutonomyLevel.GOVERNANCE_APPROVAL,
+        "restart_service": AutonomyLevel.GOVERNANCE_APPROVAL,
         
         # Human approval required
         "rotate_credentials": AutonomyLevel.HUMAN_APPROVAL,
@@ -47,7 +48,7 @@ class AutonomyPolicy:
         for keyword, level in self.AUTONOMY_MAP.items():
             if keyword in action:
                 return level
-        return AutonomyLevel.COUNCIL_APPROVAL  # Default
+        return AutonomyLevel.GOVERNANCE_APPROVAL  # Default
     
     def requires_human(self, action_name: str) -> bool:
         return self.get_level(action_name) in (

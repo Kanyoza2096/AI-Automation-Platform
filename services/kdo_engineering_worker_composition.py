@@ -83,14 +83,14 @@ def build_worker_dependencies(
         ):
             raise EngineeringWorkerCompositionError("trusted_remote_workspace_provider_required")
 
-    # Enforce scoped Council/Action Kernel authorization at the shared composition
+    # Enforce scoped Governance/Action Kernel authorization at the shared composition
     # boundary, not only in the gateway convenience wrapper. Otherwise a trusted
     # host could accidentally inject a permissive lambda and run without job/lease
     # binding or worker_authorizer context.
     authorizer_candidate = getattr(pipeline_authorize, "__self__", pipeline_authorize)
     if not callable(getattr(authorizer_candidate, "bind_execution_context", None)):
         raise EngineeringWorkerCompositionError(
-            "scoped_council_action_kernel_authorizer_required"
+            "scoped_action_kernel_authorizer_required"
         )
 
     try:
@@ -180,19 +180,19 @@ def build_gateway_worker_dependencies(
             raise EngineeringWorkerCompositionError("durable_action_kernel_required_for_worker_authorization")
         try:
             from services.kdo_engineering_worker_authorization import (
-                build_council_action_kernel_worker_authorizer,
+                build_action_kernel_worker_authorizer,
             )
-            worker_authorizer = build_council_action_kernel_worker_authorizer(
+            worker_authorizer = build_action_kernel_worker_authorizer(
                 action_kernel, event_store=event_store,
             )
         except Exception as exc:
-            raise EngineeringWorkerCompositionError("council_action_kernel_authorizer_unavailable") from exc
+            raise EngineeringWorkerCompositionError("action_kernel_authorizer_unavailable") from exc
         pipeline_authorize = worker_authorizer.authorize
     else:
         candidate = getattr(pipeline_authorize, "__self__", pipeline_authorize)
         if not callable(getattr(candidate, "bind_execution_context", None)):
             raise EngineeringWorkerCompositionError(
-                "scoped_council_action_kernel_authorizer_required"
+                "scoped_action_kernel_authorizer_required"
             )
         worker_authorizer = candidate
     if not callable(pipeline_authorize):

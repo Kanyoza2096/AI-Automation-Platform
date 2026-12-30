@@ -152,7 +152,7 @@ def assert_workflow_certification_is_non_executing(result: Mapping[str, Any]) ->
     forbidden = {
         "provider_execute", "direct_provider_call", "connector_execute",
         "external_api_call", "execute_now", "auto_approve", "install_now",
-        "bypass_action_kernel", "bypass_decision_gate", "bypass_council",
+        "bypass_action_kernel", "bypass_decision_gate", "bypass_council", "bypass_governance",
     }
     found = sorted(k for k in result if str(k).lower() in forbidden)
     if found:

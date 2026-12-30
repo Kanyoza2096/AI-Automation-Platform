@@ -38,7 +38,7 @@ RETAINED FROM V4.0.1:
     - Confidence calibration
     - Automated experiments with auto-deployment
     - UCB strategy selection
-    - Community Council integration
+    - Director governance integration
     - Event bus integration
     - Supabase persistence
     - Goal tracking
@@ -66,15 +66,15 @@ logger = logging.getLogger("kanyoza.condition_engine")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# COUNCIL INTEGRATION
+# GOVERNANCE INTEGRATION
 # ═══════════════════════════════════════════════════════════════════════════
 
 try:
-    from council.integration import get_council
-    HAS_COUNCIL = True
+    from services.director.deliberation import get_director_governance
+    HAS_DIRECTOR_GOVERNANCE = True
 except ImportError:
-    HAS_COUNCIL = False
-    logger.debug("Council not available — continuing without community oversight")
+    HAS_DIRECTOR_GOVERNANCE = False
+    logger.debug("Director governance not available — continuing without governance lenses")
 
 
 # ═══════════════════════════════════════════════════════════════════════════

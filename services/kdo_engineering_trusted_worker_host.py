@@ -14,7 +14,7 @@ from typing import Any
 
 from services.kdo_engineering_receipts import build_durable_action_receipt_verifier
 from services.kdo_engineering_worker_authorization import (
-    build_council_action_kernel_worker_authorizer,
+    build_action_kernel_worker_authorizer,
 )
 from services.kdo_engineering_worker_bootstrap import (
     ProductionWorkerConfig,
@@ -59,7 +59,7 @@ def build_trusted_gateway_worker_host(
     The authenticated workflow authorizer is deliberately distinct from worker
     action authorization: it enforces the actor's tenant/workspace permissions
     when the persisted workflow is accessed. Each mutating worker operation is
-    separately authorized through Council + Action Kernel with a bound job,
+    separately authorized through Governance + Action Kernel with a bound job,
     approved plan, and active lease.
 
     No database connection, Docker process, or worker loop is started here.
@@ -79,7 +79,7 @@ def build_trusted_gateway_worker_host(
         raise TrustedEngineeringWorkerHostError("in_memory_action_kernel_forbidden")
 
     try:
-        worker_authorizer = build_council_action_kernel_worker_authorizer(
+        worker_authorizer = build_action_kernel_worker_authorizer(
             action_kernel, event_store=event_store,
         )
         receipt_verifier = build_durable_action_receipt_verifier(db)

@@ -2,7 +2,7 @@
 Sprint 2 — Outcome feedback loop.
 
 Closes the organism loop:
-  decision → action → real outcome → Dreams / Council reliability
+  decision → action → real outcome → Dreams / Director learning
 
 Call record_action_outcome(...) from:
   - publish_orchestration (immediate success/failure)
@@ -38,7 +38,7 @@ async def record_action_outcome(
 
     Only a verified outcome may mutate a decision. An execution receipt is
     recorded as execution evidence only: it cannot be used as business outcome
-    evidence and does not nudge Council or the business-outcome learning loop.
+    evidence and does not nudge the business-outcome learning loop.
     Unverified human/client reports remain observations only.
     """
     from core.decision_gate import decision_gate
@@ -202,19 +202,10 @@ async def record_action_outcome(
     except Exception as exc:
         logger.debug("outcome bus soft: %s", exc)
 
-    # A provider receipt proves execution, not whether a Director/Council
-    # decision advanced its business objective. Keep that signal out of
-    # Council reliability and business-outcome aggregates.
+    # A provider receipt proves execution, not whether a Director decision
+    # advanced its business objective. Keep that signal out of the
+    # business-outcome aggregates.
     if outcome_kind == "business_outcome":
-        await _nudge_council(
-            ws,
-            outcome,
-            score,
-            decision,
-            evidence_refs=clean_refs,
-            verification=business_verification,
-        )
-
         # Organism outcome counters represent measured business outcomes, not
         # generic decision annotations or provider execution receipts.
         try:
@@ -242,57 +233,6 @@ async def record_action_outcome(
         "score": score,
         "evidence_refs": list(clean_refs),
     }
-
-
-async def _nudge_council(
-    workspace_id: str,
-    outcome: str,
-    score: Optional[float],
-    decision,
-    *,
-    evidence_refs: Sequence[str] = (),
-    provenance: Optional[Mapping[str, Any]] = None,
-    verification: Any = None,
-) -> None:
-    try:
-        from core.organism import organism_registry
-        org = organism_registry.get_or_create(workspace_id)
-        council = org.council
-        if not council:
-            return
-        # Persist a typed, workspace-scoped observation. Reliability is not
-        # nudged inline: Dreams consumes only the measured business-outcome
-        # denominator and performs one aggregate update for this workspace.
-        if score is not None:
-            success_rate = max(0.0, min(1.0, float(score)))
-        else:
-            success_rate = 1.0 if outcome == "success" else (0.5 if outcome == "partial" else 0.0)
-
-        # Store outcome in council memory if available
-        mem = getattr(council, "memory", None)
-        if mem and hasattr(mem, "record") and decision is not None:
-            try:
-                from council.models import DecisionState
-                decision_state = (
-                    DecisionState.APPROVED
-                    if bool(getattr(decision, "approved", False))
-                    else DecisionState.REJECTED
-                )
-                mem.record(
-                    proposal_id=str(getattr(decision, "decision_id", "")),
-                    decision=decision_state,
-                    actual_outcome=outcome,
-                    success_metric=success_rate,
-                    verified=True,
-                    outcome_kind="business_outcome",
-                    workspace_id=workspace_id,
-                    evidence_refs=evidence_refs,
-                    verification=verification,
-                )
-            except Exception as exc:
-                logger.debug("Council verified outcome memory write failed: %s", exc)
-    except Exception as exc:
-        logger.debug("council nudge soft: %s", exc)
 
 
 def engagement_to_outcome(engagement_score: float, *, low: float = 0.01, high: float = 0.05) -> tuple:

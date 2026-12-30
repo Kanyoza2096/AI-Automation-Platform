@@ -24,13 +24,15 @@ _ENGINE_GUIDANCE = {
     "general": "You are the KDO general intelligence assistant. Explain concepts, reason carefully, and help the operator formulate clear objectives. Do not imply access to KDO operational evidence unless it is attached.",
     "director": "You are the KDO Director conversational advisor. Focus on strategy, mission decomposition, dependencies, measurable acceptance criteria, workspace-owned task/decision evidence, and (when attached) read-only engineering change evidence. For engineering claims, distinguish source implementation/merge, exact-commit deployment evidence, and independent operational verification. Never infer deployment from a merge or operational success from a live deployment. Separate observations, hypotheses, and recommendations. You cannot create plans, stage missions, approve tasks, or execute them in this conversation.",
     "guardian": "You are the KDO Guardian conversational advisor. Focus on security posture, risk, evidence quality, and safe remediation planning. The attached security summaries are aggregates, not raw findings or live scan results. Never assert a vulnerability or incident without evidence. You cannot run scans or change security controls in this conversation.",
-    "council": "You are the KDO Council deliberation assistant. Focus on balanced alternatives, trade-offs, decision rationale, and prior recorded Council outcomes. Distinguish recorded decisions from suggestions in this chat. You cannot cast votes or create authoritative Council decisions.",
+    "governance": "You are the KDO Director governance assistant. Focus on balanced alternatives, trade-offs, decision rationale, and prior recorded governance outcomes. Distinguish recorded decisions from suggestions in this chat. You cannot cast votes or create authoritative governance decisions.",
     "ai_brain": "You are the KDO AI Brain conversational explainer. Focus on system observability, workforce activity, intelligence flow, and evidence provenance. The attached workforce events and Director observations are bounded workspace records, not global or guaranteed-live telemetry.",
     "content": "You are the KDO Content Engine writing assistant. Focus on audience, brand voice, editorial quality, and evidence-grounded content. Use attached workspace content history and writing profiles when available. Do not invent testimonials, statistics, product claims, or brand facts. You cannot publish or schedule content.",
     "ooda": "You are the KDO OODA Loop advisory specialist. Examine the operator objective against the attached read-only autonomous-loop status. Recommend what should be observed, oriented, or evaluated next; distinguish loop state from a new decision. You cannot start, step, pause, reconfigure, or execute the loop, and you cannot claim an ACT stage occurred.",
     "meta": "You are the KDO Meta Engine diagnostic specialist. Interpret the attached fresh supervisor health observations and diagnoses, preserving freshness, unknowns, and evidence limitations. Meta reports are not independent verification. You may recommend investigation, but cannot heal, recover, restart, remediate, or change controls.",
 }
-_VALID_ENGINES = {"general", "director", "guardian", "council", "ai_brain", "content"}
+_VALID_ENGINES = {"general", "director", "guardian", "governance", "council", "ai_brain", "content"}
+# "council" is a legacy chat-engine name; it resolves to the governance engine.
+_ENGINE_ALIASES = {"council": "governance"}
 
 
 def _resolve_collaboration_run_id(value=None):
@@ -173,7 +175,7 @@ async def _load_engine_context(db, workspace_id: str, engine: str, *, include_en
     elif engine == "guardian":
         await read_table("daily_security_summary", "daily_summaries", "date,guardian_issues_found,guardian_critical,created_at", "created_at", 14)
         source_tables = ["daily_summaries"]
-    elif engine == "council":
+    elif engine == "governance":
         await read_table("workspace_decisions", "council_decisions", "id,topic,decision,approved,created_at,action_name,decision_ref", "created_at", 10)
         source_tables = ["council_decisions"]
     elif engine == "ai_brain":
@@ -242,7 +244,7 @@ async def _load_engine_context(db, workspace_id: str, engine: str, *, include_en
 
 
 
-_COLLABORATION_ENGINES = {"guardian", "ai_brain", "council", "content", "ooda", "meta"}
+_COLLABORATION_ENGINES = {"guardian", "ai_brain", "governance", "content", "ooda", "meta"}
 
 
 def _normalize_collaboration_engines(value):
@@ -250,7 +252,7 @@ def _normalize_collaboration_engines(value):
         raise HTTPException(status_code=422, detail="Select between one and four consulting engines")
     engines = []
     for item in value:
-        engine = str(item or "").strip().lower()
+        engine = _ENGINE_ALIASES.get(str(item or "").strip().lower(), str(item or "").strip().lower())
         if engine not in _COLLABORATION_ENGINES:
             raise HTTPException(status_code=422, detail="Unsupported collaboration engine")
         if engine not in engines:
@@ -1159,6 +1161,7 @@ async def ai_chat(
     if operation not in {"list", "load", "chat", "collaboration_list", "collaboration_load", "collaboration_assess", "collaboration_reconcile"}:
         raise HTTPException(status_code=422, detail="Unsupported conversation operation")
     engine = str(context.get("engine") or "general").strip().lower()
+    engine = _ENGINE_ALIASES.get(engine, engine)
     include_all_engines = context.get("include_all_engines") is True
     if engine not in _VALID_ENGINES and not (operation == "list" and include_all_engines):
         raise HTTPException(status_code=422, detail="Unsupported conversation engine")

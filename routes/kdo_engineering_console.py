@@ -522,7 +522,7 @@ async def engineering_console_admit_build(
     request: Request,
     _auth: bool = Depends(require_workspace_operator),
 ):
-    """Request separate Council-governed admission of an already approved plan.
+    """Request separate governance-governed admission of an already approved plan.
 
     This endpoint never executes the build. The provider must be explicitly
     enabled by KDO_ENGINEERING_BUILD_ADMISSION_ENABLED, and the durable Action

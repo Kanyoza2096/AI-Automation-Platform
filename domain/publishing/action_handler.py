@@ -28,10 +28,10 @@ async def publish_content(parameters: Dict[str, Any], intent: Any) -> Dict[str, 
         }
 
     # ── Source resolution ─────────────────────────────────────────────
-    # `source` determines whether the canonical pipeline convenes Council.
+    # `source` determines whether the canonical pipeline convenes governance.
     # Sources in MANUAL_AUTHORIZED_SOURCES (manual, scheduled, outbox,
     # dead_letter_retry) are authorized by their entry point and skip
-    # Council; any other source triggers Council deliberation.
+    # governance; any other source triggers governance deliberation.
     #
     # Precedence:
     #   1. parameters["source"] — set by execute_governed_publish from the
@@ -42,7 +42,7 @@ async def publish_content(parameters: Dict[str, Any], intent: Any) -> Dict[str, 
     #      in the caller, not a valid state. Silently defaulting to a
     #      system string (previously "kcpg_action_kernel") reclassifies a
     #      human-initiated publish as an autonomous kernel action, which
-    #      convenes Council on content it cannot evaluate, which returns
+    #      convenes governance on content it cannot evaluate, which returns
     #      needs_revision when personas abstain, which halts the pipeline
     #      on a publish that was already authorized upstream.
     source = parameters.get("source") or getattr(intent, "source", None)

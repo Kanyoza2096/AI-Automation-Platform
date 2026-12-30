@@ -1,4 +1,4 @@
-"""Workspace-scoped Council + Action Kernel admission for engineering build jobs.
+"""Workspace-scoped Governance + Action Kernel admission for engineering build jobs.
 
 This module only admits an already approved plan into the durable PostgreSQL
 queue. It never claims a job or executes a build. The console API feature gate
@@ -30,7 +30,7 @@ class PostgresEngineeringBuildAdmission:
     The caller must come from an authenticated workspace-operator route. Actor and
     scope are rebound here to the route-provided identity; none are accepted from
     request-body fields. The Action Kernel contract remains high-risk and requires
-    a fresh Council decision plus canonical durable receipt read-back.
+    a fresh governance decision plus canonical durable receipt read-back.
     """
 
     def __init__(
@@ -87,7 +87,7 @@ class PostgresEngineeringBuildAdmission:
         workspace_id: str,
         actor_id: str,
     ) -> dict[str, Any]:
-        """Run exactly one Council-governed, idempotent admission attempt."""
+        """Run exactly one governance-governed, idempotent admission attempt."""
         values = (task_id, workspace_id, actor_id)
         if any(
             not isinstance(value, str)
@@ -140,7 +140,7 @@ class PostgresEngineeringBuildAdmission:
             )
         except Exception:
             # The Action Kernel / receipt boundary is authoritative. Do not retry
-            # an uncertain Council or execution result at this layer.
+            # an uncertain governance or execution result at this layer.
             raise
 
         if (

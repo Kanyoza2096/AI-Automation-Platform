@@ -911,7 +911,7 @@ class PublishOutbox:
                 caption=item.caption or "",
                 # "outbox" is the canonical authorized drainer source; the
                 # pipeline already treats manual/scheduled/outbox publishes as
-                # entry-point-authorized rather than convening Council again.
+                # entry-point-authorized rather than convening governance again.
                 source="outbox",
                 risk_level=item.risk_level,
                 decision_id=item.decision_id,

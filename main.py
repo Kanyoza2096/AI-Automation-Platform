@@ -986,7 +986,7 @@ def _mount_routes(app: FastAPI) -> None:
         ("Content Intelligence & Business Automation",
          "api.content_intelligence_automation", "router"),
         ("Unified Health", "api.health_unified", "router"),
-        ("Council", "routes.council_routes", "router"),
+        ("Director Governance", "routes.director_governance_routes", "router"),
         ("Circulation", "routes.circulation_routes", "router"),
         ("Pulse", "routes.pulse_routes", "router"),
         ("Production Runtime Convergence", "routes.production_runtime_routes", "router"),
@@ -1185,23 +1185,14 @@ async def _start_dream_system(app: FastAPI, container: ServiceContainer) -> None
     try:
         from core.dreams import dream_system as canonical_dream_system
 
-        try:
-            from council.personas import get_council
-
-            council_for_dreams = get_council()
-        except Exception:
-            council_for_dreams = None
-
         canonical_dream_system._container = container
-        canonical_dream_system._council = council_for_dreams
         # The global DreamSystem is platform-scoped. A process-wide default
         # must never impersonate a tenant workspace in a multi-tenant runtime.
         canonical_dream_system.workspace_id = None
         await canonical_dream_system.start()
         app.state.dream_system = canonical_dream_system
         logger.info(
-            "DreamSystem started (council=%s, workspace=%s)",
-            "yes" if council_for_dreams else "no",
+            "DreamSystem started (workspace=%s)",
             canonical_dream_system.workspace_id or "platform",
         )
     except ImportError as exc:

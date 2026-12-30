@@ -65,7 +65,7 @@ def assert_publish_allowed(
         if use_strict:
             raise DecisionGateError(
                 "Publish blocked: missing decision_id "
-                "(Council/Director/Reflex must authorize first)"
+                "(Director governance/Director/Reflex must authorize first)"
             )
         if _auto_issue_enabled():
             target_workspace = workspace_id or "platform"
@@ -136,7 +136,7 @@ def issue_internal_publish_decision(
     respective entry points. This helper turns that trusted intent into a
     normal DecisionGate record so the execution plane never has to invent
     authority. Only low-risk publishing is auto-authorized; higher-risk work
-    must arrive with an explicit Council/Director decision.
+    must arrive with an explicit Director governance/Director decision.
     """
     ws = (workspace_id or "").strip()
     if not ws:

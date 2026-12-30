@@ -15,7 +15,7 @@ Execution modes:
     callers (workers, schedulers) who want to receive acceptance immediately
     and have the side effect performed later by an outbox worker.
   - Inline: execute(). Used by callers who already hold a valid decision_id
-    (Council / Director / Reflex) and want the real receipt in the same call.
+    (Governance / Director / Reflex) and want the real receipt in the same call.
 
 Receipt contract (v2):
   - publish_content receives the container from parameters so the canonical

@@ -2,7 +2,7 @@
 Canonical request / action pipeline — implements the final architecture flow:
 
   HTTP → Auth → RequestContext → Authorization → Guardian → Organism
-    → Memory / Metabolism / Council → Director → Decision
+    → Memory / Metabolism / Director governance → Director → Decision
     → Domain Service → Job/Outbox → Worker → Plugin → Platform
     → Result → Event / Analytics / Memory → Observability
 
@@ -47,7 +47,7 @@ class PipelineResult:
     organism_id: Optional[str] = None
     guardian: Dict[str, Any] = field(default_factory=dict)
     metabolism: Dict[str, Any] = field(default_factory=dict)
-    council: Dict[str, Any] = field(default_factory=dict)
+    governance: Dict[str, Any] = field(default_factory=dict)
     director: Dict[str, Any] = field(default_factory=dict)
     job_id: Optional[str] = None
     outbox_id: Optional[str] = None
@@ -65,7 +65,7 @@ class PipelineResult:
             "organism_id": self.organism_id,
             "guardian": self.guardian,
             "metabolism": self.metabolism,
-            "council": self.council,
+            "governance": self.governance,
             "director": self.director,
             "job_id": self.job_id,
             "outbox_id": self.outbox_id,
@@ -178,37 +178,40 @@ def _metabolism_check(ctx: RequestContext, action: str, cost: Dict[str, Any]) ->
         return {"allowed": True, "reason": f"metabolism_error_soft:{exc}"}
 
 
-def _council_advise(ctx: RequestContext, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Canonical Council package — advisory for elevated risk actions."""
-    try:
-        from council import advise  # type: ignore
-
-        advice = advise(workspace_id=ctx.workspace_id, action=action, payload=payload)
-        if isinstance(advice, dict):
-            return advice
-    except Exception:
-        pass
-
-    # High-risk actions: consult orchestrator status / quick path
+def _governance_advise(ctx: RequestContext, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Director governance — advisory for elevated risk actions."""
     elevated = action in ("publish", "scram", "token_create", "feature_toggle", "plugin_execute")
-    if elevated:
-        try:
-            from council.orchestration.council_orchestrator import CouncilOrchestrator
-            from council.models import Proposal
+    if not elevated:
+        return {"advice": "PROCEED", "reason": "governance_default"}
 
-            orch = CouncilOrchestrator()
-            if hasattr(orch, "get_status"):
-                st = orch.get_status()
-                if isinstance(st, dict) and st.get("paused"):
-                    return {"advice": "BLOCK", "reason": "council_paused", "status": st}
-            # Human-driven API operator actions still proceed; autonomous would deliberate
-            if ctx.role in ("viewer",) or not ctx.has_permission("write"):
-                return {"advice": "BLOCK", "reason": "council_insufficient_authority"}
-            return {"advice": "PROCEED", "reason": "council_operator_path", "orchestrator": True}
-        except Exception as exc:
-            logger.debug("Council orchestrator: %s", exc)
+    try:
+        from services.director.deliberation import GovernanceProposal, get_director_governance
 
-    return {"advice": "PROCEED", "reason": "council_default"}
+        # Human-driven API operator actions still proceed; autonomous callers
+        # must hold write permission before governance is even consulted.
+        if ctx.role in ("viewer",) or not ctx.has_permission("write"):
+            return {"advice": "BLOCK", "reason": "governance_insufficient_authority"}
+
+        result = get_director_governance().decide(
+            GovernanceProposal(
+                action_name=action,
+                source_engine="core.pipeline",
+                proposal_type="general",
+                description=str(payload.get("description") or action),
+                metadata={"workspace_id": ctx.workspace_id, "role": str(ctx.role)},
+                workspace_id=ctx.workspace_id,
+            )
+        )
+        advice = "BLOCK" if result.is_blocked else "PROCEED"
+        return {
+            "advice": advice,
+            "reason": f"governance_{result.decision.value}",
+            "risk_level": result.risk_level.value,
+            "reason_codes": list(result.reason_codes),
+        }
+    except Exception as exc:
+        logger.debug("Director governance advisory failed: %s", exc)
+        return {"advice": "PROCEED", "reason": "governance_unavailable"}
 
 
 def _director_decide(
@@ -216,13 +219,13 @@ def _director_decide(
     action: str,
     guardian: Dict[str, Any],
     metabolism: Dict[str, Any],
-    council: Dict[str, Any],
+    governance: Dict[str, Any],
 ) -> Decision:
     if guardian.get("verdict") in ("BLOCK", "QUARANTINE"):
         return Decision.BLOCK
     if metabolism.get("allowed") is False:
         return Decision.BLOCK
-    advice = str(council.get("advice", "PROCEED")).upper()
+    advice = str(governance.get("advice", "PROCEED")).upper()
     if advice in ("BLOCK", "DENY", "REJECT"):
         return Decision.BLOCK
     if advice in ("ESCALATE", "HUMAN"):
@@ -360,11 +363,11 @@ def run_action_pipeline(
     # 3. Metabolism
     metabolism = _metabolism_check(context, action, payload.get("cost") or {})
 
-    # 4. Council (advisory)
-    council = _council_advise(context, action, payload)
+    # 4. Director governance (advisory)
+    governance = _governance_advise(context, action, payload)
 
     # 5. Director decision
-    decision = _director_decide(context, action, guardian, metabolism, council)
+    decision = _director_decide(context, action, guardian, metabolism, governance)
     allowed = decision in (
         Decision.ALLOW,
         Decision.AUTO_LOW,
@@ -375,13 +378,13 @@ def run_action_pipeline(
     result = PipelineResult(
         decision=decision,
         allowed=allowed,
-        reason=guardian.get("reason") or metabolism.get("reason") or council.get("reason") or decision.value,
+        reason=guardian.get("reason") or metabolism.get("reason") or governance.get("reason") or decision.value,
         correlation_id=correlation_id,
         workspace_id=context.workspace_id,
         organism_id=context.workspace_id,
         guardian=guardian,
         metabolism=metabolism,
-        council=council,
+        governance=governance,
         director={"decision": decision.value},
     )
 
@@ -445,7 +448,7 @@ def run_action_pipeline(
                 "decision_id": result.decision_id,
                 "approved": result.allowed,
                 "guardian": guardian,
-                "council": council,
+                "governance": governance,
                 "director": result.director,
             },
         )
