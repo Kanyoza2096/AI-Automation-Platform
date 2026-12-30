@@ -64,19 +64,40 @@ ENVIRONMENT=development ALLOWED_ORIGINS=http://localhost:12000 \
 Measured twice on this branch head (`feat/kdo-simplification-phase2`) and once on
 `staging` with the identical procedure:
 
-| Process | Branch run A | Branch run B | `staging` | Branch run C |
-| --- | --- | --- | --- | --- |
-| Web (`uvicorn main:app`) PSS | 151.4 MiB | 152.0 MiB | 165.7 MiB | 154.1 MiB |
-| Web peak RSS (`VmHWM`) | 162.8 MiB | 163.6 MiB | 173.8 MiB | 163.6 MiB |
-| Automation worker PSS (idle, database unconfigured) | 31.1 MiB | 31.2 MiB | **no such process** | 32.7 MiB |
-| Automation worker peak RSS | 41.1 MiB | 41.0 MiB | — | 40.9 MiB |
-| **Combined PSS while both run** | **182.5 MiB** | **183.2 MiB** | 165.7 MiB (web only) | **186.8 MiB** |
-| Boot to `/health/live` = 200 | 3.0 s | 3.0 s | 3.0 s | 2.6 s |
+| Process | Branch run A | Branch run B | `staging` | Branch run C | Branch run D |
+| --- | --- | --- | --- | --- | --- |
+| Web (`uvicorn main:app`) PSS | 151.4 MiB | 152.0 MiB | 165.7 MiB | 154.1 MiB | 148.8 MiB |
+| Web peak RSS (`VmHWM`) | 162.8 MiB | 163.6 MiB | 173.8 MiB | 163.6 MiB | 158.9 MiB |
+| Automation worker PSS (idle, database unconfigured) | 31.1 MiB | 31.2 MiB | **no such process** | 32.7 MiB | 32.3 MiB |
+| Automation worker peak RSS | 41.1 MiB | 41.0 MiB | — | 40.9 MiB | 41.1 MiB |
+| **Combined PSS while both run** | **182.5 MiB** | **183.2 MiB** | 165.7 MiB (web only) | **186.8 MiB** | **181.1 MiB** |
+| Boot to `/health/live` = 200 | 3.0 s | 3.0 s | 3.0 s | 2.6 s | not timed |
 
 Run C was taken later, in a fresh sandbox, on head `86c9646` - the commit that
 made the Director package import lazy - with the same procedure. It lands inside
 the run-to-run spread of A and B on every row, so the earlier figures still
 describe the current head.
+
+Run D was taken in a fourth, fresh sandbox on head `dac4c6c`, whose only runtime
+changes since run C are two event-name lookups that are not on the boot path,
+with an unpinned dependency set,
+and the same session booted an `origin/staging` worktree under the identical
+interpreter and probes as a control:
+
+| Same-session pair (run D) | PSS | `VmHWM` |
+| --- | --- | --- |
+| Branch web, 2 processes running | 148.8 MiB | 158.9 MiB |
+| Branch worker | 32.3 MiB | 41.1 MiB |
+| `staging` web, single process | 153.3 MiB | 170.9 MiB |
+
+The absolute values do not match the earlier runs (the `staging` control here is
+about double the 66.7 MiB recorded for `staging` earlier), so the dependency and
+interpreter versions clearly move this number by tens of MiB. Only a same-session
+pair is comparable, and in that pair the branch web process is 4.5 MiB lighter
+than `staging`, while running two processes costs 181.1 - 153.3 = 27.8 MiB over
+the single `staging` process, which is the worker's own footprint. That is the
+same conclusion as runs A-C, with the same caveat: the direction reproduces, the
+magnitude is environment-dependent.
 
 That lazy change does not explain the worker floor, and the note should not
 pretend otherwise: `workers.automation_worker` imports no Director module at all
