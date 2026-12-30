@@ -323,6 +323,18 @@ Gaps closed in this pass:
   caution all described a state that no longer exists. Each now says what is
   actually true, and R1 is restated for the risk that exists now: a renderer
   coming back, or `services/image_engine.py` being deleted as leftovers.
+- **The Council retirement quietly made `organism` import the whole Director.** Moving
+  governance to `services/director/deliberation/` means importing one Director
+  submodule, and Python runs the package `__init__` first, which re-exported
+  `create_app` and friends from `.api`. A fresh interpreter loaded 527 modules and
+  PyYAML for `import services.director.deliberation`; it now loads 413 and neither.
+  `services/director/__init__.py` resolves the API surface through a module
+  `__getattr__`, so the names still import from the package root and the API is
+  built on first use. The symptom was CI, not production: `synapse-boot-regression`
+  failed with `No module named 'yaml'` because the Action Kernel test reaches
+  `organism`. Adding PyYAML to that job would have hidden the coupling. Pinned by
+  two fresh-interpreter tests in `tests/test_import_reachability_audit.py`; see
+  `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md` section 6.
 - **The unresolved capabilities were documented but not audited.** Section 4 now
   carries a measured dependency surface for both, the two options for each, and
   the specific evidence an operator needs. Neither capability was changed.

@@ -13,6 +13,8 @@ reachable so a future cleanup cannot delete it by mistake.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import textwrap
 
 import pytest
@@ -116,3 +118,70 @@ def test_unresolved_decisions_are_still_present(repo_graph):
     assert "services.reliability.engine" in modules
     assert "services.email_cleanup_scheduler" not in reachable
     assert "services.reliability.engine" not in reachable
+
+
+def test_director_package_import_does_not_load_the_api():
+    """Importing one Director submodule must not build the whole Director.
+
+    ``services/director/__init__.py`` used to re-export the API surface eagerly,
+    so ``from services.director.deliberation import ...`` executed the FastAPI
+    route table and the orchestration tree. That is how ``organism`` started
+    needing PyYAML in a test job that installs only pytest, fastapi and httpx.
+
+    A fresh interpreter is the only honest check: any earlier import in the
+    pytest process would hide the cost.
+    """
+    probe = textwrap.dedent(
+        """
+        import sys
+        import services.director.deliberation  # noqa: F401
+
+        leaked = [
+            name
+            for name in ("services.director.api", "domain.content.topic_selector", "yaml")
+            if name in sys.modules
+        ]
+        print(",".join(leaked))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "", (
+        "importing services.director.deliberation pulled in the Director API: "
+        + result.stdout.strip()
+    )
+
+
+def test_director_api_exports_resolve_lazily():
+    """The public names stay importable from the package root."""
+    probe = textwrap.dedent(
+        """
+        from services.director import (
+            create_app,
+            get_director,
+            init_director,
+            shutdown_director,
+        )
+
+        assert all(
+            callable(fn) for fn in (create_app, get_director, init_director, shutdown_director)
+        )
+        print("ok")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+

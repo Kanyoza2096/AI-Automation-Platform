@@ -748,11 +748,13 @@ def _mount_director_routes_directly(app: FastAPI) -> None:
     """Mount Director routes DIRECTLY from the services.director package.
 
     Uses the async accessor get_director() rather than the module-level
-    `director` variable. That variable is a snapshot captured at import time,
-    when the Director singleton is still None; init_director() later
-    reassigns services.director.api.director, but the name re-exported by
-    services/director/__init__.py is a separate binding that is never
-    updated. Using it made every /director/* request return 404.
+    `director` variable. That name resolves to a snapshot taken when it is
+    imported, and at import time the Director singleton is still None;
+    init_director() assigns services.director.api.director later. The package
+    re-export is lazy now, so it reads the live value, but a module that did
+    `from services.director import director` at import time still holds the
+    None it captured. Using the snapshot made every /director/* request
+    return 404.
 
     get_director() always returns the current live instance. This function
     schedules the mount on the running event loop; when called from

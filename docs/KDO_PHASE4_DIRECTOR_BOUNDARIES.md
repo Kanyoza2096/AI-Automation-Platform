@@ -121,3 +121,62 @@ rank contributors; they are not Render measurements.
 - No route was unmounted and no flag was added.
 - `council`, `organism` and `species` were not touched; the Phase 2 plan defers
   them until a runtime role is proven.
+
+## 6. One real regression the Council retirement caused, and the fix
+
+Moving governance from `council/` to `services/director/deliberation/` changed
+what `organism/cognitive.py` imports:
+
+```
+- from council.orchestration.council_orchestrator import CouncilOrchestrator
++ from services.director.deliberation import (...)
+```
+
+`council` was a small leaf package. `services.director` is not: its
+`__init__.py` re-exported the whole public surface, including
+`from .api import create_app, director, ...`. Python executes a package
+`__init__` before any submodule, so importing one deliberation module built the
+FastAPI route table, the orchestration tree and, through
+`domain/content/topic_selector.py`, PyYAML.
+
+Measured, fresh interpreter, before and after:
+
+| Import | Modules loaded | Loads `services.director.api` | Loads `yaml` |
+| --- | --- | --- | --- |
+| `import services.director.deliberation` (before) | 527 | yes | yes |
+| `import services.director.deliberation` (after) | 413 | no | no |
+
+The symptom was CI, not production: `synapse-boot-regression` installs only
+pytest, pytest-asyncio, fastapi and httpx, then runs
+`tests/test_action_kernel_inline_decision_gate.py`. That test reaches the Action
+Kernel, which reaches `organism`, which now reached the Director API, which
+imported `yaml`. The job failed with `ModuleNotFoundError: No module named
+'yaml'` - a dependency the job never needed before.
+
+Two fixes were available and only one is honest:
+
+- Add `pyyaml` to the job's install list. It makes CI green while leaving a
+  governance module importing the entire Director API, including FastAPI and
+  every route.
+- Make the package surface lazy. `services/director/__init__.py` now resolves
+  `create_app`, `director`, `init_director`, `get_director` and
+  `shutdown_director` through a module `__getattr__`, so the API is imported on
+  first use and a submodule import costs only what the submodule needs.
+
+The second was taken. It is contract-preserving: every name is still importable
+from the package root, and `tests/test_import_reachability_audit.py` pins both
+directions - a fresh interpreter must not leak `services.director.api`,
+`domain.content.topic_selector` or `yaml`, and the four callables must still
+resolve.
+
+It also fixes a latent staleness bug that `main.py` had already worked around:
+the eager re-export bound `director` to the `None` singleton at import time, so
+`from services.director import director` returned a value that
+`init_director()` never updated. The lazy attribute reads the live value; the
+`main.py` docstring was corrected to say that the remaining hazard is a
+module-level `from ... import director` capture, which is why `get_director()`
+is still the right accessor.
+
+Verified with the job's own dependency set in a throwaway venv: 15 tests pass and
+no module needs PyYAML.
+

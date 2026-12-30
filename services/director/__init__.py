@@ -80,13 +80,19 @@ from .cognition import (
 # ─────────────────────────────────────────────────────────────────────
 # FastAPI surface and singleton lifecycle
 # ─────────────────────────────────────────────────────────────────────
-from .api import (
-    create_app,
-    director,
-    init_director,
-    get_director,
-    shutdown_director,
-)
+# The API surface is resolved lazily. `.api` builds the FastAPI app and pulls the
+# whole orchestration tree, so importing it eagerly here made every
+# `import services.director.<anything>` pay for it - which is how `organism` ->
+# `services.director.deliberation` ended up loading PyYAML and the route table.
+_API_EXPORTS = ("create_app", "director", "init_director", "get_director", "shutdown_director")
+
+
+def __getattr__(name: str):
+    if name in _API_EXPORTS:
+        from . import api as _api
+
+        return getattr(_api, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # ─────────────────────────────────────────────────────────────────────
 # Data models (dataclasses and enums)
