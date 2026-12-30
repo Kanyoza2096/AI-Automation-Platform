@@ -628,32 +628,6 @@ async def run_canonical_publish(
             except Exception as exc:
                 logger.warning("image_engine failed: %s", exc)
 
-            if not image_bytes:
-                try:
-                    from services.rendering.engine import card_renderer as _renderer
-
-                    post_dict = {
-                        "caption": caption or "",
-                        "topic": topic or "",
-                        "brand_id": brand_id,
-                        "platform": platform,
-                        "workspace_id": ws,
-                    }
-                    image_bytes = await _asyncio.get_event_loop().run_in_executor(
-                        None, _renderer.render, post_dict, brand
-                    )
-                    if image_bytes:
-                        image_source = "card_renderer_fallback"
-                        logger.info(
-                            "Pipeline image: card_renderer fallback produced %d bytes "
-                            "decision=%s",
-                            len(image_bytes), dec_id,
-                        )
-                except ImportError as exc:
-                    logger.debug("card_renderer unavailable: %s", exc)
-                except Exception as exc:
-                    logger.warning("card_renderer fallback failed: %s", exc)
-
             if image_bytes:
                 trace.mark(
                     "render",

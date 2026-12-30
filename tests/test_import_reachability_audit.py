@@ -85,33 +85,18 @@ def test_every_source_module_is_parsed(repo_graph):
     assert on_disk - set(modules) == set()
 
 
-def test_card_renderer_cluster_is_reachable(repo_graph):
-    """The renderer is a live publishing fallback, not dead code.
-
-    ``domain/publishing/canonical_pipeline.py`` renders a card when the LLM
-    image engine returns nothing, and ``core/render_queue.py`` renders through
-    ``services/card_renderer.py``. Both are reachable from ``lifecycle``, so
-    deleting the cluster would silently drop the deterministic image fallback
-    from publishing.
-    """
-    modules, _, reachable, parent = repo_graph
-    for name in (
-        "services.card_renderer",
-        "services.rendering.engine",
-        "core.render_queue",
-        "services.content_engine",
-        "domain.publishing.canonical_pipeline",
+def test_card_renderer_cluster_is_retired(repo_graph):
+    """The deterministic card renderer is retired; only LLM image generation remains."""
+    for rel in (
+        "services/card_renderer.py",
+        "services/rendering",
+        "core/render_queue.py",
     ):
-        assert name in modules, f"{name} is missing from the graph"
-        assert name in reachable, f"{name} is unreachable but still imported"
-        assert path_to(name, parent), f"{name} has no entrypoint path"
-
-
-def test_whole_rendering_package_is_reachable(repo_graph):
-    _, _, reachable, _ = repo_graph
-    rendering = {n for n in reachable if n.startswith("services.rendering.")}
-    assert "services.rendering.layout_quote" in rendering
-    assert len(rendering) >= 10
+        assert not (REPO_ROOT / rel).exists(), f"{rel} should be deleted"
+    modules, _, reachable, _parent = repo_graph
+    for name in ("services.card_renderer", "services.rendering.engine", "core.render_queue"):
+        assert name not in modules, f"{name} still resolves"
+    assert "services.image_engine" in reachable
 
 
 def test_retired_legacy_publisher_is_gone(repo_graph):

@@ -395,7 +395,6 @@ def test_lifecycle_service_resolvers_do_not_lazily_construct_optional_services()
 
 def test_service_resolvers_do_not_start_async_or_worker_services_during_collection(monkeypatch):
     import core.service_definitions as definitions
-    import core.render_queue as render_queue
     import services.job_stats_service as job_stats
 
     class EmptyContainer:
@@ -403,12 +402,9 @@ def test_service_resolvers_do_not_start_async_or_worker_services_during_collecti
             return None
 
     monkeypatch.setattr(job_stats, "job_stats_service", None)
-    monkeypatch.setattr(render_queue, "_render_queue", None)
 
     assert definitions._resolve_event_bus(EmptyContainer()) is None
     assert definitions._resolve_job_stats_service(EmptyContainer()) is None
-    assert definitions._resolve_render_queue(EmptyContainer()) is None
-    assert render_queue._render_queue is None
     assert job_stats.job_stats_service is None
 
 
@@ -667,14 +663,3 @@ def test_task_queue_health_adapter_is_registered_with_meta_engine():
     assert HEALTH_HANDLERS["task_queue"] is task_queue_health
 
 
-def test_render_queue_health_uses_aggregate_health_check_before_task_status():
-    from services.engine_health_handlers import render_queue_health
-
-    class RenderQueue:
-        def get_status(self, task_id):
-            raise AssertionError("task-specific status must not be used for service health")
-
-        def health_check(self):
-            return {"status": "healthy", "stats": {"running": True}}
-
-    assert render_queue_health(RenderQueue())["status"] == "healthy"

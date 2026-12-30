@@ -365,7 +365,6 @@ def _make_observer(engine_name: str, engine_obj: Any) -> Callable:
 
 ENGINE_FACTORY_GETTERS = frozenset({
     ("services.job_stats_service", "get_job_stats_service"),
-    ("core.render_queue", "get_render_queue"),
 })
 
 

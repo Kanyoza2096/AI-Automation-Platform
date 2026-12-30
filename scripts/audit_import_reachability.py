@@ -122,7 +122,7 @@ def _resolve_relative(module_name: str, is_package: bool, level: int, node: ast.
 def _collect_imports(tree: ast.AST, module_name: str, is_package: bool) -> Tuple[str, ...]:
     """Every import in the file, including imports nested inside functions.
 
-    Nested imports are the reason this tool exists: ``core/render_queue.py`` and
+    Nested imports are the reason this tool exists: ``services/image_engine.py`` and
     ``services/content_engine.py`` both import the card renderer inside a
     function body, so a top-level-only scan reports zero importers.
     """

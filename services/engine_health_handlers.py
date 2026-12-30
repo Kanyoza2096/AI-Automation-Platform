@@ -70,23 +70,7 @@ def content_engine_health(engine: Any) -> Dict[str, Any]:
 # CARD RENDERER
 # ═══════════════════════════════════════════════════════════════════════════
 
-def card_renderer_health(engine: Any) -> Dict[str, Any]:
-    """Health check for CardRenderer."""
-    try:
-        if hasattr(engine, "get_status"):
-            return engine.get_status()
-        if hasattr(engine, "health_check"):
-            return engine.health_check()
-        if engine is not None:
-            return {"status": "healthy", "message": "CardRenderer available"}
-        return {"status": "offline", "message": "CardRenderer not available"}
-    except Exception as exc:
-        return {"status": "degraded", "message": str(exc)}
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# IMAGE ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
 
 def image_engine_health(engine: Any) -> Dict[str, Any]:
     """Health check for ImageEngine."""
@@ -163,34 +147,7 @@ def plugin_registry_health(engine: Any) -> Dict[str, Any]:
 # RENDER QUEUE (NEW — was missing)
 # ═══════════════════════════════════════════════════════════════════════════
 
-def render_queue_health(engine: Any) -> Dict[str, Any]:
-    """Health check for RenderQueue using its aggregate health contract.
 
-    get_status() is task-specific and requires a task ID; it is not a
-    service-level health endpoint.
-    """
-    try:
-        if hasattr(engine, "health_check"):
-            return engine.health_check()
-        if hasattr(engine, "get_status"):
-            return {"status": "unknown", "message": "RenderQueue exposes task status only"}
-        # Check queue size
-        if hasattr(engine, "_pending"):
-            pending = len(engine._pending)
-            return {
-                "status": "healthy" if pending < 100 else "degraded",
-                "pending_tasks": pending,
-            }
-        if engine is not None:
-            return {"status": "healthy", "message": "RenderQueue available"}
-        return {"status": "offline", "message": "RenderQueue not available"}
-    except Exception as exc:
-        return {"status": "degraded", "message": str(exc)}
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK QUEUE
-# ═══════════════════════════════════════════════════════════════════════════
 
 def task_queue_health(engine: Any) -> Dict[str, Any]:
     """Report queue lifecycle and backpressure without treating idle as failure."""
@@ -219,12 +176,10 @@ HEALTH_HANDLERS = {
     # Engines WITHOUT native health interfaces
     "ai_orchestrator": ai_orchestrator_health,
     "content_engine": content_engine_health,
-    "card_renderer": card_renderer_health,
     "image_engine": image_engine_health,
     "prompt_builder": prompt_builder_health,
     "health_monitor": health_monitor_health,       # NEW
     "plugin_registry": plugin_registry_health,     # NEW
-    "render_queue": render_queue_health,           # NEW
     "task_queue": task_queue_health,
 }
 

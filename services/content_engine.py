@@ -826,16 +826,13 @@ class ContentEngine:
             if ai_images_enabled is not False:
                 return VisualStrategy.AI_IMAGE
 
-        if theme_value in _CARD_THEMES:
-            return VisualStrategy.CARD
-
         if getattr(post, "option_a", None) and getattr(post, "option_b", None):
-            return VisualStrategy.CARD
+            return VisualStrategy.AI_IMAGE
 
         if brand and getattr(brand, "ai_images_enabled", None) is True:
             return VisualStrategy.AI_IMAGE
 
-        return VisualStrategy.CARD
+        return VisualStrategy.AI_IMAGE
 
     # ═══════════════════════════════════════════════════════════════
     # TOPIC SELECTION
@@ -1393,6 +1390,8 @@ class ContentEngine:
         if strategy == VisualStrategy.AUTO:
             strategy = self._resolve_visual_strategy(post, brand=brand)
 
+        if strategy == VisualStrategy.CARD:
+            strategy = VisualStrategy.AI_IMAGE
         if strategy == VisualStrategy.AI_IMAGE:
             try:
                 image_bytes = await self._generate_ai_image(
@@ -1409,75 +1408,7 @@ class ContentEngine:
             except Exception as exc:
                 logger.warning("AI image strategy failed: brand='%s' error=%s", brand_name, exc)
 
-        try:
-            from services.card_renderer import card_renderer
-            loop = asyncio.get_event_loop()
-            image_bytes = await loop.run_in_executor(
-                None, card_renderer.render, post, brand,
-            )
-            if image_bytes:
-                return MediaArtifact.ready(
-                    image_bytes=image_bytes,
-                    content_type="image/png",
-                    source="pillow",
-                    topic=topic,
-                    brand_id=brand_id,
-                )
-        except Exception as exc:
-            logger.warning("CardRenderer failed: brand='%s' error=%s", brand_name, exc)
 
-        try:
-            from core.render_queue import get_render_queue, RenderTask
-            from services.card_renderer import card_renderer
-            post_dict = post.model_dump(mode="json") if hasattr(post, "model_dump") else {}
-            post_dict.update({
-                "brand_name": brand_name,
-                "brand_hashtags": getattr(brand, "formatted_hashtags", "") if brand else "",
-                "brand_colors": (getattr(brand, "colors", None) or {}) if brand else {},
-                "brand_metadata": (getattr(brand, "metadata", None) or {}) if brand else {},
-                "visual_strategy": strategy.value,
-            })
-            html = ""
-            try:
-                html = card_renderer.render_html_only(post, brand=brand) or ""
-            except Exception:
-                pass
-            task = RenderTask(
-                brand_id=brand_id, caption=caption, html=html,
-                topic=topic, post_dict=post_dict,
-            )
-            queue = get_render_queue()
-            task_id = queue.enqueue_render(task)
-            result = queue.wait_for_render(task_id, timeout=60)
-            if result:
-                image_bytes = getattr(result, "image_bytes", None)
-                if image_bytes and len(image_bytes) > 0:
-                    return MediaArtifact.ready(
-                        image_bytes=image_bytes,
-                        content_type=getattr(result, "content_type", None) or "image/png",
-                        width=getattr(result, "width", None) or 1080,
-                        height=getattr(result, "height", None) or 1080,
-                        source="render_queue",
-                        topic=topic,
-                        brand_id=brand_id,
-                        task_id=str(task_id),
-                        render_time_ms=getattr(result, "render_time_ms", None),
-                    )
-                image_url = getattr(result, "image_url", None) or getattr(result, "url", None)
-                if image_url:
-                    return MediaArtifact.ready(
-                        media_url=str(image_url),
-                        content_type=getattr(result, "content_type", None) or "image/png",
-                        width=getattr(result, "width", None) or 1080,
-                        height=getattr(result, "height", None) or 1080,
-                        source="render_queue",
-                        topic=topic,
-                        brand_id=brand_id,
-                        task_id=str(task_id),
-                        render_time_ms=getattr(result, "render_time_ms", None),
-                    )
-        except Exception as exc:
-            logger.warning("RenderQueue failed: brand='%s' error=%s", brand_name, exc)
 
         try:
             image_bytes = await self._generate_ai_image(
@@ -1499,7 +1430,7 @@ class ContentEngine:
             brand_name, topic[:60],
         )
         return MediaArtifact.failed(
-            error="All rendering methods exhausted: CardRenderer, RenderQueue, ImageEngine",
+            error="All image generation methods exhausted: ImageEngine",
             error_code="RENDER_FAILED",
             source=str(strategy.value),
             topic=topic,

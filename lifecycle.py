@@ -758,12 +758,6 @@ def _build_boot_sequence(app, container: ServiceContainer) -> list[BootStep]:
             rollback=partial(_stop_event_consumer, container),
             critical=False,
         ))
-        steps.append(BootStep(
-            name="RenderQueue",
-            phase=BootPhase.CORE,
-            action=partial(_boot_render_queue, container),
-        ))
-
     # ── Business ────────────────────────────────────────────────────────
     if mode in ("full", "core", "meta"):
         steps.append(BootStep(
@@ -1480,13 +1474,6 @@ async def _stop_event_consumer(container: ServiceContainer) -> None:
         consumer.stop()
 
 
-async def _boot_render_queue(container: ServiceContainer) -> None:
-    from core.render_queue import wire_render_queue_container, get_render_queue
-
-    await _run_in_thread(wire_render_queue_container, container)
-    rq = get_render_queue()
-    await health_registry.register(_RenderQueueHealthProvider(rq))
-    logger.info("RenderQueue ready.")
 
 
 async def _boot_llm_gateway(container: ServiceContainer) -> None:
@@ -2437,24 +2424,6 @@ class _JobServiceHealthProvider:
             )
 
 
-class _RenderQueueHealthProvider:
-    def __init__(self, rq):
-        self._rq = rq
-        self.service_name = "render_queue"
-
-    async def check_health_async(self) -> HealthReport:
-        try:
-            return HealthReport(
-                HealthStatus.HEALTHY,
-                self.service_name,
-                metadata={"pending_tasks": len(getattr(self._rq, "_pending", []))},
-            )
-        except Exception as exc:
-            return HealthReport(
-                HealthStatus.DEGRADED,
-                self.service_name,
-                error_message=_sanitize_error_message(exc),
-            )
 
 
 class _AIOrchestratorHealthProvider:

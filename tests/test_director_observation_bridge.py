@@ -270,7 +270,7 @@ def test_decision_context_exposes_observer_discovery_diagnostics():
         "registry_entries": 17,
         "discovered": [{"observer": "content_engine", "module": "services.content_engine"}],
         "missing_exports": [],
-        "import_failures": [{"observer": "card_renderer", "module": "services.card_renderer", "reason": "import_failed"}],
+        "import_failures": [{"observer": "plugin_registry", "module": "plugins.base", "reason": "import_failed"}],
         "factory_failures": [],
         "unsupported_exports": [{"observer": "engagement_tracker", "module": "services.engagement_tracker", "reason": "live_instance_required"}],
         "discovered_count": 1,

@@ -30,7 +30,6 @@ BOOT_OWNERS = {
     "plugin_registry": ("PluginRegistry", "full/api/core/workers/director/meta/condition"),
     "job_service": ("JobService", "full/api/core/workers/director/meta/condition"),
     "job_stats_service": ("JobStatsService", "full/api/core/workers/director/meta/condition"),
-    "render_queue": ("RenderQueue", "full/api/core/workers/director/meta/condition"),
     "meta_engine": ("MetaEngine", "full/core/meta"),
     "director": ("Director", "full/core/director"),
     "condition_engine": ("ConditionEngine", "full/core/condition"),

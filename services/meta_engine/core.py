@@ -640,7 +640,6 @@ class MetaEngineV7:
         # Only these named getters are approved to resolve singleton services.
         approved_getters = {
             ("services.job_stats_service", "get_job_stats_service"),
-            ("core.render_queue", "get_render_queue"),
             ("core.event_bus", "get_event_bus"),
         }
         try:
@@ -719,7 +718,6 @@ class MetaEngineV7:
             ("job_stats_service", "services.job_stats_service", "get_job_stats_service"),
             ("plugin_registry", "plugins.base", "PluginRegistry"),
             ("event_bus", "core.event_bus", "get_event_bus"),
-            ("render_queue", "core.render_queue", "get_render_queue"),
         ]
         for name, module_name, attr_name in registry:
             if name == "meta_engine":
