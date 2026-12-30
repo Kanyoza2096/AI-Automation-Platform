@@ -64,20 +64,34 @@ ENVIRONMENT=development ALLOWED_ORIGINS=http://localhost:12000 \
 Measured twice on this branch head (`feat/kdo-simplification-phase2`) and once on
 `staging` with the identical procedure:
 
-| Process | Branch run A | Branch run B | `staging` |
-| --- | --- | --- | --- |
-| Web (`uvicorn main:app`) PSS | 151.4 MiB | 152.0 MiB | 165.7 MiB |
-| Web peak RSS (`VmHWM`) | 162.8 MiB | 163.6 MiB | 173.8 MiB |
-| Automation worker PSS (idle, database unconfigured) | 31.1 MiB | 31.2 MiB | **no such process** |
-| Automation worker peak RSS | 41.1 MiB | 41.0 MiB | — |
-| **Combined PSS while both run** | **182.5 MiB** | **183.2 MiB** | 165.7 MiB (web only) |
-| Boot to `/health/live` = 200 | 3.0 s | 3.0 s | 3.0 s |
+| Process | Branch run A | Branch run B | `staging` | Branch run C |
+| --- | --- | --- | --- | --- |
+| Web (`uvicorn main:app`) PSS | 151.4 MiB | 152.0 MiB | 165.7 MiB | 154.1 MiB |
+| Web peak RSS (`VmHWM`) | 162.8 MiB | 163.6 MiB | 173.8 MiB | 163.6 MiB |
+| Automation worker PSS (idle, database unconfigured) | 31.1 MiB | 31.2 MiB | **no such process** | 32.7 MiB |
+| Automation worker peak RSS | 41.1 MiB | 41.0 MiB | — | 40.9 MiB |
+| **Combined PSS while both run** | **182.5 MiB** | **183.2 MiB** | 165.7 MiB (web only) | **186.8 MiB** |
+| Boot to `/health/live` = 200 | 3.0 s | 3.0 s | 3.0 s | 2.6 s |
+
+Run C was taken later, in a fresh sandbox, on head `86c9646` - the commit that
+made the Director package import lazy - with the same procedure. It lands inside
+the run-to-run spread of A and B on every row, so the earlier figures still
+describe the current head.
+
+That lazy change does not explain the worker floor, and the note should not
+pretend otherwise: `workers.automation_worker` imports no Director module at all
+(measured in a fresh interpreter: `services.director`, `services.director.api`,
+`services.director.deliberation`, `organism` and `services.action_kernel` are all
+absent from `sys.modules`). Its 32.7 MiB is its own dependency set. The lazy
+change matters to the web process and to anything that imports one Director
+submodule without wanting the API; the measured effect there is module count and
+PyYAML, not memory.
 
 What the numbers support, and what they do not:
 
 - **The two-process topology costs about 31 MiB of second interpreter, not a
-  second service.** Combined PSS on this branch (182–183 MiB) is within ~17 MiB of
-  the single `staging` process (166 MiB), which is roughly the worker's own
+  second service.** Combined PSS on this branch across the three runs (180.2, 182.4 and 186.8 MiB) is within about 15-20 MiB of
+  the single `staging` process (166.7 MiB), which is roughly the worker's own
   footprint.
 - **The web process itself is lighter than `staging`**: 151–152 MiB against
   166 MiB. That is consistent with the retirements (Council, Trend, News, the

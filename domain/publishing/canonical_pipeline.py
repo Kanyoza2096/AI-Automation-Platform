@@ -66,7 +66,7 @@ V1.7 (2026-09-29) (preserved):
 
 V1.6 (2026-09-27) (preserved):
   - Governance is risk-tiered by the Director.
-  - Auto-image via image_engine with card-renderer fallback.
+  - Auto-image via image_engine (the card renderer is retired).
 """
 from __future__ import annotations
 
