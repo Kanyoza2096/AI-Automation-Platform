@@ -274,6 +274,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"reachable             : {len(reachable)}")
     print(f"unreachable (non-pkg) : {len(unreachable)} ({unreachable_lines} lines)")
     for name in args.explain:
+        if name not in modules:
+            # A retired module is not "unreachable"; it is absent, and saying so
+            # keeps a deletion from reading like a live-but-orphaned module.
+            print(f"\n{name}: NOT IN THE MODULE GRAPH (absent or retired)")
+            continue
         chain = path_to(name, parent)
         if chain is None:
             print(f"\n{name}: UNREACHABLE from every entrypoint")

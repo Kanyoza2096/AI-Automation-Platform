@@ -64,7 +64,7 @@ Every item below is a test, not a convention. A failure means a boundary moved.
 
 ```bash
 python scripts/audit_import_reachability.py                    # summary
-python scripts/audit_import_reachability.py --explain services.card_renderer
+python scripts/audit_import_reachability.py --explain services.director.orchestration.attribution
 ```
 
 The tool parses with `ast` and resolves nested imports, relative imports and the
@@ -72,12 +72,15 @@ The tool parses with `ast` and resolves nested imports, relative imports and the
 the card renderer still existed, every live call site of it was a function-local
 import, which a top-level scan reports as zero importers. That mistake is recorded
 in `docs/KDO_PHASE3_RETIREMENT_LEDGER.md`, and it is why the cluster is
-retired today: `--explain services.card_renderer` prints no entrypoint because the
-module is gone, not because a grep missed it.
+retired today: `--explain services.card_renderer` answers "NOT IN THE MODULE
+GRAPH", which is a different verdict from "UNREACHABLE from every entrypoint" and
+is pinned by
+`tests/test_import_reachability_audit.py::test_explain_distinguishes_an_absent_module_from_an_unreachable_one`.
 
 Before deleting anything, answer all four:
 
-1. No entrypoint path to it (`--explain` prints none).
+1. No entrypoint path to it (`--explain` says `UNREACHABLE from every
+   entrypoint`; `NOT IN THE MODULE GRAPH` means it is already gone).
 2. No string reference: `grep -rn "<dotted.name>" --include=*.py .`
 3. No test that is the only coverage of a contract you want to keep.
 4. If it is named in a health, topology or capability declaration, that

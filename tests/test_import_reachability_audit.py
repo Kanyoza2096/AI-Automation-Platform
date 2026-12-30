@@ -217,3 +217,35 @@ def test_director_api_exports_resolve_lazily():
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
 
+
+
+def test_explain_distinguishes_an_absent_module_from_an_unreachable_one():
+    """A deleted module must not read like a live module with no callers.
+
+    The two answers mean different things to a reviewer: "unreachable" invites a
+    retirement decision, "absent" says the decision is already made. The audit
+    reported both as unreachable before this check.
+    """
+    absent = subprocess.run(
+        [sys.executable, "scripts/audit_import_reachability.py", "--explain", "services.card_renderer"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "services.card_renderer: NOT IN THE MODULE GRAPH" in absent
+    assert "UNREACHABLE from every entrypoint" not in absent
+
+    live_but_orphaned = subprocess.run(
+        [
+            sys.executable,
+            "scripts/audit_import_reachability.py",
+            "--explain",
+            "services.director.orchestration.attribution",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "services.director.orchestration.attribution: UNREACHABLE from every entrypoint" in live_but_orphaned

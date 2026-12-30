@@ -8,7 +8,7 @@ Reproduce every number in this document with:
 
 ```bash
 python scripts/audit_import_reachability.py
-python scripts/audit_import_reachability.py --explain services.card_renderer
+python scripts/audit_import_reachability.py --explain services.director.orchestration.attribution
 python -X importtime -c "import main" 2>&1 | sort -t'|' -k2 -rn | head
 ```
 

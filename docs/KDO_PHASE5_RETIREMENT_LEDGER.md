@@ -14,55 +14,52 @@ capability is not an implementation.
 
 Commit `b6?ab?e2` — `refactor(kdo): retire two unused card-renderer modules`.
 
+## Done (later retirement, 2026-12-29)
+
+### Card Renderer cluster — RETIRED (this section previously said KEEP)
+
+This ledger once argued the opposite, and the argument was sound at the time: a
+function-local import chain
+(`services.content_engine` → `services.card_renderer` → `services.rendering.engine`)
+put the deterministic card renderer on the live publish path as an image fallback,
+so deleting it would have turned "LLM image generation returned nothing" into
+"publish with no image".
+
+That is no longer the code. The cluster is gone
+(`services/card_renderer.py`, `services/rendering/`, `core/render_queue.py`) and
+the publish path was migrated first: `domain/publishing/canonical_pipeline.py`
+now resolves images through `services.image_engine` only and, when that returns
+nothing, fails closed with `all_image_sources_returned_empty` instead of silently
+publishing an imageless post. The declaration surfaces were cleaned in the same
+retirement: no service definition, engine-topology entry, pipeline stage, health
+handler, analysis string or world-model reference names the renderer.
+
+```
+grep -rn "card_renderer|svg_renderer" --include=*.py --include=*.yaml --include=*.json .
+-> only tests/test_import_reachability_audit.py
+```
+
+Guards, in both directions: `::test_card_renderer_cluster_is_retired` fails if any
+of the three modules resolves again or if `services.image_engine` stops being
+reachable, and `::test_card_renderer_is_absent_from_runtime_declarations` fails if
+`core/service_definitions.py`, `core/engine_topology.py`,
+`services/engine_health_handlers.py` or the other declaration files re-introduce
+the name. LLM image generation and publication are untouched.
+
+### `services/publish_worker.py` — DONE (Phase 6)
+
+Retired in `686b79d` (`refactor(kdo): retire the legacy publish worker entry point`).
+It was a second entry point into `execute_governed_publish`, reachable from no
+entrypoint. The guarantee its two tests guarded is enforced one layer lower, on the
+live boundary: `execute_governed_publish` calls
+`assert_publish_allowed(decision_id, workspace_id, strict=True)` before an action
+kernel exists, so a missing decision is refused there. The wrapper tests were
+replaced by `tests/test_governed_publish_decision_required.py`, which asserts the
+same invariant against the live path (source metadata never substitutes for a
+decision; the kernel is never constructed). The CI workflow now watches
+`services/publish_orchestration.py` and the new contract test.
+
 ## Deferred with a concrete reason (not forgotten)
-
-### Card Renderer cluster — KEEP (corrected decision, not a deferral)
-
-**Corrected 2026-12-29 after an AST import-graph pass.** Earlier revisions of this
-ledger, and `docs/KDO_PHASE1_ARCHITECTURE_AUDIT.md` section 7.1, recorded this cluster
-as unreachable except for one lazy container edge. That was wrong. The evidence
-behind it was a *top-level* `import` scan, and every live call site is a
-function-local import:
-
-| Call site | Shape | What it does |
-| --- | --- | --- |
-| `domain/publishing/canonical_pipeline.py` auto-image block | `from services.rendering.engine import card_renderer as _renderer` inside the function | renders a card when `image_engine` returns nothing and sets `image_source="card_renderer_fallback"` |
-| `core/render_queue.py::_render_worker` | `from services.card_renderer import card_renderer` inside the loop | primary render for a queued `post_dict` |
-| `core/render_queue.py::_render_html_with_brand` | same import, inside the function | brand-aware HTML fallback through `render_legacy` |
-| `services/content_engine.py` render chain | `from services.card_renderer import card_renderer` | `card_renderer.render(...)` and `render_html_only(...)` |
-| `core/service_definitions.py::_resolve_card_renderer` | lazy resolver | container service `card_renderer` (not critical) |
-
-Reachability from `scripts/audit_import_reachability.py` (AST, nested imports
-included; entrypoints are the Procfile processes plus the `main.py` mount-table
-strings):
-
-```
-lifecycle -> core.render_queue              -> services.card_renderer
-lifecycle -> services.content_engine        -> services.card_renderer
-lifecycle -> services.publish_orchestration -> domain.publishing.canonical_pipeline -> services.rendering.engine
-lifecycle -> core.service_definitions       -> services.rendering.engine
-```
-
-Every module in `services/rendering/` is reachable: `engine`, `layout`,
-`layout_comparison`, `layout_editorial`, `layout_grid`, `layout_hero`,
-`layout_list`, `layout_pipeline`, `layout_quote`, `cairo_text`, `fonts`,
-`icon_library`, `typography`, `render_utils`, `brand_style`.
-
-Consequence: retiring the cluster would remove the **deterministic image fallback
-from the live publish path**. A post whose LLM image generation returns nothing
-would publish with no image instead of a rendered card, which contradicts the
-mission constraint to preserve LLM image generation and publication. The cluster
-is therefore kept.
-
-Guard: `tests/test_import_reachability_audit.py::test_card_renderer_cluster_is_reachable`
-and `::test_whole_rendering_package_is_reachable` fail if the cluster stops being
-reachable or disappears.
-
-Still open for a later, separately reviewed change (needs an operator decision):
-`services/card_renderer.py` is a two-line re-export shim over
-`services/rendering/engine.py`, so one object has two import paths. Collapsing to
-one path is safe only if `services/director/analysis.py`, which names the module
-path as a *string* for observation, moves in the same change.
 
 ### `services/email_cleanup_scheduler.py`
 
@@ -79,19 +76,6 @@ No importer outside the package; 2 test files; 2 docs. It is an unmounted remedi
 Two options, both valid: (a) delete package + tests + docs, (b) keep and wire deliberately.
 Deferred until the user picks one, since "keep the capability, retire the implementation" is not
 possible here — there is no other implementation of remediation.
-
-### `services/publish_worker.py` — DONE (Phase 6)
-
-Retired in `686b79d` (`refactor(kdo): retire the legacy publish worker entry point`).
-It was a second entry point into `execute_governed_publish`, reachable from no
-entrypoint. The guarantee its two tests guarded is enforced one layer lower, on the
-live boundary: `execute_governed_publish` calls
-`assert_publish_allowed(decision_id, workspace_id, strict=True)` before an action
-kernel exists, so a missing decision is refused there. The wrapper tests were
-replaced by `tests/test_governed_publish_decision_required.py`, which asserts the
-same invariant against the live path (source metadata never substitutes for a
-decision; the kernel is never constructed). The CI workflow now watches
-`services/publish_orchestration.py` and the new contract test.
 
 ### Verifier rollback files — KEEP (decision, not deferral)
 
