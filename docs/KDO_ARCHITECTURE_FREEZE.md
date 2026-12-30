@@ -460,3 +460,39 @@ Still open, unchanged by this pass:
   and one adversarial concurrency test fail identically on a clean `staging`
   tree in this sandbox; they need a registry store and a stub database shape the
   sandbox does not provide, so they are environment failures, not regressions.
+
+### Second continuation pass (2026-12-29): the ledger said KEEP, the code was gone
+
+A third read of the tree against the documents found the one contradiction the
+earlier passes had left: the retirement ledger carried a long KEEP decision for
+the card renderer cluster while `services/card_renderer.py`,
+`services/rendering/` and `core/render_queue.py` were already deleted. The KEEP
+argument had been right when it was written - the cluster was on the publish
+path as a function-local import - but the publish path was migrated first:
+`domain/publishing/canonical_pipeline.py` now resolves images through
+`services.image_engine` only and fails closed with
+`all_image_sources_returned_empty`. The ledger section is rewritten to say
+RETIRED, with the migration it depended on, the grep evidence, and the two guards
+(`::test_card_renderer_cluster_is_retired`,
+`::test_card_renderer_is_absent_from_runtime_declarations`) that now run in both
+directions.
+
+Two smaller fixes in the same pass:
+
+- `scripts/audit_import_reachability.py --explain` answered "UNREACHABLE from
+  every entrypoint" for a module that does not exist, which reads like a
+  retirement candidate. It now answers "NOT IN THE MODULE GRAPH (absent or
+  retired)", and a test pins the distinction.
+- Phase 4's boundary document stopped at the durable outbox row, so the
+  Director → Swarm leg had no written contract. Section 8 of
+  `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md` now names it and the three things no
+  layer in it may do.
+
+Broad regression comparison for this pass:
+`tests/pipeline tests/organism tests/reliability
+tests/test_event_provenance_startup_architecture.py` gives 6 failed / 428 passed
+here and the **same six** on a clean `staging` worktree under the same
+interpreter. Recorded in `docs/KDO_PHASE7_VERIFICATION.md` section 8.
+
+Unchanged and still waiting on the operator: Gmail cleanup and the Reliability
+Engine (section 4). Nothing merged, deployed, restarted or reconfigured.
