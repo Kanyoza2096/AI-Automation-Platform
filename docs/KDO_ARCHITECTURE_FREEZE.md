@@ -56,6 +56,7 @@ Every item below is a test, not a convention. A failure means a boundary moved.
 | Legacy publisher stays retired | `tests/test_import_reachability_audit.py::test_retired_legacy_publisher_is_gone` | `services/publish_worker.py` cannot come back as a second publish path |
 | Unresolved capabilities stay present | `tests/test_import_reachability_audit.py::test_unresolved_decisions_are_still_present` | section 4 |
 | Redaction lists do not drift | `tests/test_observability_redaction_alignment.py` | telemetry keeps redacting |
+| Director governance stays advisory | `tests/test_director_governance_publish_gate.py` | skipped / unavailable-fails-closed / veto / escalated, no decision minted, DecisionGate still the publish authority |
 
 ## 3. Runbook
 
@@ -67,10 +68,12 @@ python scripts/audit_import_reachability.py --explain services.card_renderer
 ```
 
 The tool parses with `ast` and resolves nested imports, relative imports and the
-`main.py` mount-table strings. Do not trust `grep -r "^import"` for this: every
-live call site of the card renderer is a function-local import, which a top-level
-scan reports as zero importers. That mistake is recorded in
-`docs/KDO_PHASE3_RETIREMENT_LEDGER.md`.
+`main.py` mount-table strings. Do not trust `grep -r "^import"` for this: while
+the card renderer still existed, every live call site of it was a function-local
+import, which a top-level scan reports as zero importers. That mistake is recorded
+in `docs/KDO_PHASE3_RETIREMENT_LEDGER.md`, and it is why the cluster is
+retired today: `--explain services.card_renderer` prints no entrypoint because the
+module is gone, not because a grep missed it.
 
 Before deleting anything, answer all four:
 
@@ -123,7 +126,7 @@ Severity is about production impact, not effort.
 
 | ID | Risk | Evidence | Sev. | Mitigation / status |
 | --- | --- | --- | --- | --- |
-| R1 | A future "cleanup" deletes the card renderer on grep evidence and publishing silently loses its deterministic image fallback | The Phase 3 ledger made exactly that mistake; every call site is a function-local import | High | Guard test + corrected ledger. **Mitigated** |
+| R1 | The deterministic card renderer is reintroduced as a second image path, or a future cleanup deletes `services/image_engine.py` believing it is renderer leftovers | The Phase 1 ledger got this wrong in both directions: it first planned to consolidate a live module, then the whole cluster was retired anyway | High | `test_card_renderer_cluster_is_retired` fails if any renderer module, declaration or import returns, and names `services/image_engine.py` as the surviving image source. **Mitigated** |
 | R2 | A sixth publishing path appears without review | `execute_governed_publish` had five callers, undocumented | High | Allowlist test. **Mitigated** |
 | R3 | The Director starts executing publishing directly instead of handing off | Director already imports `run_canonical_publish`; one refactor away from calling the executor | High | Boundary test. **Mitigated** |
 | R4 | The automation worker gains admission or planning authority | The worker is a natural place to "just" call the Director | High | Boundary test. **Mitigated** |
@@ -146,7 +149,7 @@ Phases 1-8 of the simplification mission, as delivered on
 | 2 | Target architecture and removal plan | done (earlier) | `docs/KDO_PHASE2_TARGET_ARCHITECTURE.md` |
 | 3 | Runtime simplification justified by profiling | **done — no change justified** | `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md` §4, `docs/KDO_PHASE7_VERIFICATION.md` §3 |
 | 4 | Director/core boundaries | done — contract tests, no refactor | `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md` |
-| 5 | Legacy retirement | **card renderer cancelled (live); `html_card_engine`/`svg_renderer` retired earlier** | `docs/KDO_PHASE3_RETIREMENT_LEDGER.md` |
+| 5 | Legacy retirement | **done** — `html_card_engine`/`svg_renderer` retired first; the whole deterministic renderer cluster (module, `services/rendering/`, `core/render_queue.py`, declarations, pipeline stage, health banners) retired after; LLM image generation preserved | `docs/KDO_PHASE5_RETIREMENT_LEDGER.md`, `docs/KDO_CAPABILITY_RETIREMENT_2026_12_29.md` |
 | 6 | Autonomous execution consolidation | done — `publish_worker` retired, guarantee moved to the governed boundary | `docs/architecture/CONVERGENCE_STATUS.md`, `tests/test_governed_publish_decision_required.py` |
 | 7 | Regression / integration verification | done for startup health; measured memory; coverage mapped | `docs/KDO_PHASE7_VERIFICATION.md` |
 | 8 | Freeze, runbook, risk register | this document | `docs/KDO_ARCHITECTURE_FREEZE.md` |

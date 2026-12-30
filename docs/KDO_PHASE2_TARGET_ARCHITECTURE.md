@@ -130,3 +130,24 @@ Test coverage moved with the code: `test_director_governance_quality.py`,
 `test_condition_engine_governance_approval_fence.py`,
 `test_governance_runtime_authority_convergence.py` (asserts no runtime module
 imports `council`), and the migrated hardening/cognitive decision suites.
+
+### The publish-path gate is now covered directly
+
+`tests/test_director_governance_publish_gate.py` exercises the real
+`DirectorGovernance` (no mocks) across the four outcomes the retired
+deliberation step produced, and pins two properties that were previously only
+asserted indirectly:
+
+- `skipped` when governance is not required, `unavailable` when the lens
+  registry is empty, `veto` when a lens blocks at the veto tier, and
+  `needs_revision` for every publish, because `publish` is a HIGH action and the
+  safety boundary escalates an approved high-risk result to human review.
+- No result carries a `decision_id`, so deliberation cannot mint authority.
+
+One honest caveat, unchanged from the Council era: the canonical pipeline is
+called with `risk_level="low"` by default, so the governance plane is consulted
+only when a caller declares `medium`/`high`/`critical` risk or passes
+`require_governance=True`. The DecisionGate / Action Kernel remains the actual
+publish authority for every path. If the intent is for lens governance to run on
+every scheduled publish, that is a caller-side change with its own review, not a
+retirement edit.
