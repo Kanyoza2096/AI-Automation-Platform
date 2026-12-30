@@ -103,7 +103,7 @@ Measured in this sandbox (`python -X importtime`, `resource.getrusage`):
 | Measurement | Result |
 | --- | --- |
 | `import main` | about 2 seconds, ~126 MB peak RSS |
-| Optional heavy subsystems at import time | already lazy: `playwright`, `cairo`, `services.rendering.engine`, `services.card_renderer`, `core.render_queue`, `domain.publishing.canonical_pipeline`, `services.verification.runtime`, `anthropic`, `openai`, `torch`, `pandas`, `numpy` |
+| Optional heavy subsystems at import time | already lazy: `playwright`, `cairo`, `domain.publishing.canonical_pipeline`, `services.verification.runtime`, `anthropic`, `openai`, `torch`, `pandas`, `numpy` (the renderer entries that were on this list, `services.rendering.engine`, `services.card_renderer`, `core.render_queue`, no longer exist) |
 | Eager Director modules | `services.content_engine`, `services.director.core` |
 | Largest single deferrable block | `core.socket_server` → `socketio` → `engineio`/`aiohttp`/`redis.asyncio` |
 

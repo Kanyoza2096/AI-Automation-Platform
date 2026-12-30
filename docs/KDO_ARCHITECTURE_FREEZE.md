@@ -113,12 +113,72 @@ Two capabilities are explicitly awaiting an operator decision. **Nothing in this
 mission deleted, unmounted or altered them.** Their presence is asserted by a
 test so an unrelated cleanup cannot remove them by accident.
 
-| Capability | Question | Current state | Evidence needed to decide |
-| --- | --- | --- | --- |
-| Gmail cleanup (`services/email_cleanup_scheduler.py` and the cleanup policy/prefilter/triage modules) | Remove only the scheduler, or retire the whole capability? | Present, no entrypoint path, referenced by tests | Whether any workspace depends on cleanup today, and whether the policy modules are reusable without the scheduler |
-| Reliability Engine (`services/reliability/engine.py`) | Delete it, or integrate it intentionally? | Present, no entrypoint path, referenced by tests | Whether any live reliability signal is consumed by a health or alerting path; if not, delete; if yes, name the consumer |
+What was done instead: each capability's real dependency surface was measured, so
+the decision can be made on evidence rather than on a file listing. Both are
+unreachable from every entrypoint, which is exactly why "dead code" tooling will
+keep proposing their deletion.
 
-Both are documented, neither is changed.
+### 4.1 Gmail cleanup — remove the scheduler only, or retire the capability?
+
+Measured surface:
+
+| Piece | Reachable | Live surface |
+| --- | --- | --- |
+| `routes/email_triage_routes.py` | yes | mounted as `Personal Email Triage` in the `main.py` mount table; account, OAuth, policy, cleanup-history, manual-empty, restore, triage routes |
+| `services/email_triage_engine.py` | yes, via those routes | the engine the routes call |
+| `services/email_cleanup_scheduler.py` | **no** | exposes `start_email_cleanup_scheduler` / `stop_email_cleanup_scheduler`; nothing in `main.py` or the worker calls either, so the periodic sweep never runs |
+| policy / prefilter / cleanup-engine modules | via the routes and the scheduler | shared by both |
+| `KDO_EMAIL_CLEANUP_AUTOMATION_ENABLED` | read only by the scheduler | flagging off does nothing today because nothing starts it |
+| `.github/workflows/personal-gmail-cleanup-tests.yml` | CI | runs the cleanup and triage tests |
+
+Two options, and what each costs:
+
+- **Scheduler-only removal.** Delete `services/email_cleanup_scheduler.py`, its
+  start/stop hooks (none exist to delete), `tests/test_email_cleanup_scheduler.py`,
+  the migration test if the migration is scheduler-specific, and the CI workflow
+  entry that runs them. Keep the routes, the engine, the policy modules and the
+  manual endpoints, which are the part a tenant can actually use today. This is
+  the smaller change and it removes only dead code. It leaves the flag and the
+  migration in place, so a later re-enable is possible without a schema change.
+- **Full capability retirement.** The above plus the triage routes and the engine,
+  which removes a mounted API surface (accounts, OAuth callback, policy writes,
+  manual empty-inbox, restore, triage). That is a product decision, not a cleanup:
+  the routes are the only live part, and deleting them removes tenant-visible
+  endpoints. It also strands the cleanup tables and the OAuth credentials.
+
+Evidence the operator needs: whether any workspace has cleanup policy rows or
+cleanup history, and whether the manual endpoints are used. Both are database
+questions, not repository questions, so they cannot be answered from this branch.
+
+### 4.2 Reliability Engine — delete, or integrate intentionally?
+
+Measured surface:
+
+| Piece | Reachable | Notes |
+| --- | --- | --- |
+| `services/reliability/` (`engine`, `planner`, `executor`, `diagnostician`, `pulse`, `memory`, `policies`, `models`) | **no** | ~1.2k lines; `init_reliability_engine` has no caller in `main.py`, the worker, or the autonomous loop |
+| `services/reliability/README.md` | n/a | already states the subsystem is retired, must remain unmounted, and lists the four things it must not do |
+| `tests/test_reliability_engine_*.py` | CI | asserts `init_reliability_engine` is **not** referenced from the autonomous loop, i.e. the test pins the retirement |
+| `tests/test_reliability_planner_playbook.py` | CI | pins the planner's playbook contract |
+
+Two options:
+
+- **Delete.** Removes the package, its README and its tests. The retirement is
+  already asserted by those tests, so deleting the tests along with the module
+  keeps the same guarantee (there is nothing left to initialize). Risk: the
+  subsystem is the only place a reliability *playbook* contract exists; if that
+  contract is wanted later it has to be rewritten.
+- **Integrate intentionally.** Needs a named live consumer (a health or alerting
+  path), an authority boundary review (it must not become an autonomous executor;
+  that is why it was unmounted), and integration tests proving it cannot mint
+  execution authority. Nothing in the repository currently consumes a reliability
+  signal, so this option creates new behaviour rather than restoring it.
+
+Evidence the operator needs: whether any alerting or health path wants a
+playbook-shaped diagnosis, or whether the existing health registry and stall
+alarms cover it.
+
+Both capabilities are documented, neither is changed.
 
 ## 5. Risk register
 
@@ -159,8 +219,13 @@ Phases 1-8 of the simplification mission, as delivered on
 - **Phase 3 produced no runtime change.** The safe deferrals were already made;
   the only large deferrable block is the socket.io transport, and deferring a
   live transport is not a simplification.
-- **Phase 5's largest planned retirement was cancelled**, because the premise was
-  wrong. The card renderer is on the live publish path.
+- **Phase 5's first plan was wrong in both directions, and that is the lesson.**
+  The original ledger planned to *consolidate* the card renderer because it
+  believed the module was live; that plan was cancelled when the evidence showed
+  every call site was a function-local import the audit could not see. The cluster
+  was then retired anyway, once the same evidence was read correctly and every
+  declaration, pipeline stage and health banner was removed with it. LLM image
+  generation was never in scope and is untouched.
 - **Phase 4 did not refactor the Director.** It added enforcement and an
   inventory. The 16 unreachable Director modules are still there, by decision.
 - **Phase 6 retired one module**, not the legacy publisher machinery wholesale.
@@ -220,3 +285,63 @@ appear only on the new head and neither is a regression:
    `services/engine_health_handlers.py`) and two stale rows in
    `docs/KANYOZA_ENGINE_RUNTIME_MAP.md` were the last references and are now
    removed. LLM image generation (`services/image_engine.py`) is untouched.
+
+### Final pass: what was verified, and what is still open (2026-12-29)
+
+A second session re-verified the claims above against the repository instead of
+trusting the report, and closed the gaps that verification exposed.
+
+Verified, not assumed:
+
+- **Phase 4 inventory still holds.** `scripts/audit_import_reachability.py`
+  reports the same 168 unreachable modules today, and every module in the
+  `docs/KDO_PHASE4_DIRECTOR_BOUNDARIES.md` inventory is still in that set. No
+  module was removed, because removal would still change no measurement.
+- **Phase 6 retirement still holds.** `services/publish_worker.py` is absent, the
+  only remaining references are the guard tests and the docstring that explains
+  the move, and `tests/test_governed_publish_decision_required.py` still pins the
+  guarantee at the live boundary.
+- **Phase 5 removal is coherent.** The renderer guard test passes, so no module,
+  declaration, mount-table string or import returns, and LLM image generation is
+  still declared as the surviving image path.
+- **Phase 7 set re-run after the changes below, now fully green** (see the
+  ledger assertion note below).
+
+Gaps closed in this pass:
+
+- **The publish boundary the Council retirement moved had no direct test.** The
+  retired deliberation step had four outcomes and the replacement claimed to
+  preserve them. `tests/test_director_governance_publish_gate.py` now exercises
+  the real `DirectorGovernance` across all four and pins that no declared risk
+  tier buys an autonomous publish approval and that no `decision_id` is ever
+  minted. See `docs/KDO_PHASE2_TARGET_ARCHITECTURE.md` §6.
+- **The Council retirement left 19 tracked `council/__pycache__/*.pyc` files.** This
+  repository tracks bytecode, so deleting the sources did not delete them. They
+  are inert but they were the last trace of the package; they are gone.
+- **Three stale statements in this document.** The Phase 5 row, the "largest
+  planned retirement was cancelled" bullet and the runbook's function-local-import
+  caution all described a state that no longer exists. Each now says what is
+  actually true, and R1 is restated for the risk that exists now: a renderer
+  coming back, or `services/image_engine.py` being deleted as leftovers.
+- **The unresolved capabilities were documented but not audited.** Section 4 now
+  carries a measured dependency surface for both, the two options for each, and
+  the specific evidence an operator needs. Neither capability was changed.
+
+Still open, unchanged:
+
+- Gmail cleanup and the Reliability Engine remain **undecided**. They need a
+  database answer (is any cleanup policy in use?) and a product answer (does any
+  alerting path want a playbook diagnosis?), neither of which a repository can
+  answer.
+- The 168 unreachable modules stay, by decision. Consolidating them is a
+  multi-commit effort with no runtime effect.
+- **The last stale publish assertion is fixed.** `_connector_execute` has two
+  fail-closed guards with different codes: `ledger_db_unavailable` when no
+  Supabase client resolves at all, and `execution_ledger_unavailable` when a
+  resolved client's `begin` raises. `test_cross_platform_publishing_contract.py`
+  still expected the second code while the sandbox exercises the first, so the
+  test failed for a naming reason, not a behaviour reason. It now accepts either
+  code and keeps asserting the invariant that matters: no external publish, and
+  `plugin.publish` never called, without a durable ledger row.
+- No production verification happened: no deploy, no merge, no restart, no
+  setting changed.
