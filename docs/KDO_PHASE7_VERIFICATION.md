@@ -201,3 +201,33 @@ Also verified while re-measuring: `tests/test_staging_e2e_publish.py` passes
 - Migration-driven behaviour (colony claims, skill tables) was not exercised,
   because that needs the PostgreSQL test fixtures, not this sandbox's default
   run.
+
+## 8. Broad regression run, compared head to head (2026-12-29)
+
+The targeted list above proves the areas Phase 7 names. A broader run was added
+because a targeted list can miss a regression that lives next door:
+
+```
+python -m pytest -q tests/pipeline tests/organism tests/reliability \
+    tests/test_event_provenance_startup_architecture.py
+    feat/kdo-simplification-phase2 : 6 failed, 428 passed, 1 skipped
+    origin/staging (detached worktree, same interpreter) : 6 failed, 4 passed*
+```
+
+\* the baseline run re-runs only the six failing tests plus their file mates, not
+the full set; the point is that the six names match exactly, so none of them is a
+regression from this branch:
+
+```
+tests/reliability/test_architect_remediation_governance.py::test_onboarding_persists_canonical_agent_identity_fingerprint
+tests/reliability/test_v67_adversarial_concurrency.py::test_live_execution_owner_is_in_progress_not_a_terminal_outbox_status
+tests/reliability/test_wp7_end_to_end_integration.py::test_ai_brain_to_director_to_action_kernel_outbox_and_ooda
+tests/reliability/test_wp9_adaptive_intelligence.py::test_complexity_assessment_selects_registered_specialists_and_spawns
+tests/reliability/test_wp9_adaptive_intelligence.py::test_parallel_budget_caps_selected_roster_and_records_stop_reason
+tests/reliability/test_wp9_adaptive_intelligence.py::test_token_budget_caps_selected_roster_and_records_stop_reason
+```
+
+They fail on a clean `staging` worktree under the same interpreter, so they are
+environment/baseline failures (missing external services in this sandbox), not
+effects of the Council retirement or of any change on this branch. Nothing was
+weakened to make them pass.
