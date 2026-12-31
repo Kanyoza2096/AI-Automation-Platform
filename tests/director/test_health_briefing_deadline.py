@@ -28,6 +28,10 @@ class _SlowGateway:
         await asyncio.sleep(0.04)
         return _Result()
 
+class _UnavailableGateway:
+    async def complete_async_structured(self, *args, **kwargs):
+        raise RuntimeError("simulated provider unavailability")
+
 
 def test_briefing_timeout_does_not_cancel_executor_style_provider_task(caplog):
     async def run():
@@ -61,7 +65,7 @@ def test_fallback_describes_available_job_status_counts_truthfully():
                     "active_jobs": 0,
                 }
             },
-            gateway=None,
+            gateway=_UnavailableGateway(),
         )
 
     brief = asyncio.run(run())
