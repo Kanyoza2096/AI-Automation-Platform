@@ -38,7 +38,7 @@ class OpenRouterAIAdapter:
         self.timeout = max(5.0, min(float(timeout), 45.0))
         self.base_url = base_url.rstrip("/")
         self._owns_client = client is None
-        self.client = client or httpx.Client(timeout=self.timeout)
+        self.client = client or httpx.Client(timeout=min(self.timeout, float(timeout)) if timeout is not None else self.timeout)
 
     def close(self) -> None:
         if self._owns_client:
@@ -73,6 +73,7 @@ class OpenRouterAIAdapter:
     def analyze(
         self, *, user_prompt: str, system_prompt: str = "", model: Optional[str] = None,
         correlation_id: str, structured: bool = False,
+        timeout: Optional[float] = None,
         temperature: Optional[float] = None, max_output_tokens: Optional[int] = None,
         response_schema: Optional[dict[str, Any]] = None,
     ) -> AIReceipt:
