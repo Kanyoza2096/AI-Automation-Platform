@@ -41,6 +41,14 @@ class _UnavailableGateway:
     async def complete_async_structured(self, *args, **kwargs):
         raise RuntimeError("simulated provider unavailability")
 
+class _CapturingGateway:
+    def __init__(self):
+        self.prompt = ""
+
+    async def complete_async_structured(self, prompt, **kwargs):
+        self.prompt = prompt
+        return _Result()
+
 
 def test_briefing_timeout_does_not_cancel_executor_style_provider_task(caplog):
     async def run():
@@ -81,3 +89,25 @@ def test_fallback_describes_available_job_status_counts_truthfully():
     assert brief["mode"] == "deterministic_fallback"
     assert any("Job status counts were supplied" in item for item in brief["limitations"])
     assert not any("records and queue backlog were not supplied" in item for item in brief["limitations"])
+
+
+def test_prompt_uses_available_job_status_evidence():
+    gateway = _CapturingGateway()
+
+    brief = asyncio.run(
+        generate_health_briefing(
+            {"api": "ok"},
+            diagnostics={
+                "job_stats_service": {
+                    "status_counts": {"DELEGATED": 9},
+                    "active_jobs": 0,
+                }
+            },
+            gateway=gateway,
+        )
+    )
+
+    assert brief["mode"] == "llm"
+    assert "If job status_counts are supplied" in gateway.prompt
+    assert "historical comparison is unavailable" in gateway.prompt
+    assert "job database failure records are unavailable" not in gateway.prompt
