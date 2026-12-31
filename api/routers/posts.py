@@ -574,7 +574,7 @@ async def create_post(
                     try:
                         action_parameters = build_publish_action_parameters(
                             brand_id=body.brand_id,
-                            platform=platform,
+                            platform=str(platform or "facebook").strip().lower(),
                             topic=body.topic or "",
                             caption=body.caption or "",
                             decision_id=None,
