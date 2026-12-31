@@ -1,0 +1,28 @@
+name: AI Orchestrator Deadline Tests
+
+on:
+  pull_request:
+    paths:
+      - "ai/orchestrator.py"
+      - "ai/provider.py"
+      - "ai/*provider.py"
+      - "ai/providers/**"
+      - "services/gemini.py"
+      - "services/huggingface.py"
+      - "tests/test_ai_orchestrator_deadline.py"
+      - ".github/workflows/ai-orchestrator-deadline-tests.yml"
+
+jobs:
+  ai-orchestrator-deadline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest
+      - name: Run deadline regression tests
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests/test_ai_orchestrator_deadline.py
