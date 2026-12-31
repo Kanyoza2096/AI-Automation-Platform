@@ -78,3 +78,26 @@ async def test_automation_worker_projects_poll_result_to_health_evidence(
 
     assert state.status == expected_status
     assert state.error == expected_error
+
+@pytest.mark.asyncio
+async def test_successful_poll_refreshes_health_evidence_even_without_status_change():
+    import workers.automation_worker as automation
+
+    stopping = asyncio.Event()
+    state = automation._State()
+
+    class TwoPollWorker:
+        async def run(self, stop_event):
+            self.on_cycle({"claimed": 0}, None)
+            state.dirty = False  # simulate the evidence writer persisting the first poll
+            self.on_cycle({"claimed": 0}, None)
+            stop_event.set()
+
+    await automation._outbox_loop(
+        db=object(),
+        stopping=stopping,
+        state=state,
+        outbox_worker=TwoPollWorker(),
+    )
+    assert state.status == "healthy"
+    assert state.dirty is True
