@@ -155,6 +155,16 @@ class AIOrchestrator:
                         provider.name, type(exc).__name__, attempt, max_retries,
                     )
 
+            if deadline - time.monotonic() <= 0:
+                self._emit_decision(
+                    request_id=request.id, capability=request.capability.value,
+                    chosen_provider=provider.name,
+                    cost_estimate=getattr(provider, 'cost_per_1k_tokens', 0),
+                    latency_ms=0, attempt_count=max_retries,
+                    success=False, error="Overall request deadline exceeded",
+                )
+                raise TimeoutError("ai_request_deadline_exceeded")
+
             with self._lock:
                 self._cooldowns[provider.name] = time.monotonic() + _FAILOVER_COOLDOWN_S
 
