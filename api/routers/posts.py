@@ -484,6 +484,11 @@ async def create_post(
             # an immediate publish. The scheduler later creates the normal
             # automation job and drives the same canonical publish/outbox path.
             if body.scheduled_for:
+                if body.decision_id:
+                    return _err(
+                        "Scheduled posts receive a fresh Director decision at execution; omit decision_id",
+                        400,
+                    )
                 try:
                     from datetime import datetime as _dt
                     scheduled_for = _dt.fromisoformat(body.scheduled_for.replace("Z", "+00:00"))
