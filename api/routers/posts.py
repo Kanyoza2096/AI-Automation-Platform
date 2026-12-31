@@ -604,6 +604,7 @@ async def create_post(
                     decision_id=platform_decision_id,
                     durable=True,
                     idempotency_key=body.idempotency_key,
+                    defer_image_generation=True,
                     scripture_context_audit=_scripture_context_audit,
                 )
                 results.append(result)
