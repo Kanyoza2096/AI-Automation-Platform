@@ -1,0 +1,70 @@
+"""Regression tests for Director health briefing provider deadlines."""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from services.director.health_briefing import generate_health_briefing
+
+
+class _Result:
+    ok = True
+    data = {
+        "executive_assessment": "All observed services are healthy.",
+        "incidents": [],
+        "trends": [],
+        "limitations": [],
+    }
+    provider = "test-provider"
+    model = "test-model"
+    latency_ms = 50
+    reason = None
+    finish_reason = "stop"
+    attempted = ["test-provider:test-model"]
+
+
+class _SlowGateway:
+    async def complete_async_structured(self, *args, **kwargs):
+        await asyncio.sleep(0.04)
+        return _Result()
+
+
+def test_briefing_timeout_does_not_cancel_executor_style_provider_task(caplog):
+    async def run():
+        brief = await generate_health_briefing(
+            {"api": "ok"},
+            gateway=_SlowGateway(),
+            timeout_seconds=0.005,
+        )
+        # The caller receives a deterministic fallback at its own deadline.
+        assert brief["mode"] == "deterministic_fallback"
+        # The shielded provider task is allowed to finish and its metadata is
+        # consumed by the late-result callback rather than silently discarded.
+        await asyncio.sleep(0.06)
+        return brief
+
+    with caplog.at_level(logging.WARNING, logger="kanyoza.director.health_briefing"):
+        asyncio.run(run())
+
+    assert "completed after caller deadline" in caplog.text
+    assert "test-provider" in caplog.text
+    assert "test-model" in caplog.text
+
+
+def test_fallback_describes_available_job_status_counts_truthfully():
+    async def run():
+        return await generate_health_briefing(
+            {"api": "ok"},
+            diagnostics={
+                "job_stats_service": {
+                    "status_counts": {"DELEGATED": 9},
+                    "active_jobs": 0,
+                }
+            },
+            gateway=None,
+        )
+
+    brief = asyncio.run(run())
+    assert brief["mode"] == "deterministic_fallback"
+    assert any("Job status counts were supplied" in item for item in brief["limitations"])
+    assert not any("records and queue backlog were not supplied" in item for item in brief["limitations"])
