@@ -49,6 +49,8 @@ class MustNotStartProvider(AIProvider):
 def test_orchestrator_shares_one_deadline_across_retries_and_fallbacks():
     fallback = MustNotStartProvider()
     orchestrator = AIOrchestrator([SlowFailingProvider(), fallback])
+    # Make the test's intended primary/fallback order independent of ranking telemetry.
+    orchestrator._rank = lambda providers: list(providers)
 
     with pytest.raises(TimeoutError, match="ai_request_deadline_exceeded"):
         orchestrator.execute(
