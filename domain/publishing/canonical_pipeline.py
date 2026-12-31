@@ -147,6 +147,15 @@ def _governance_required_for(risk_level: str, explicit_require: bool) -> bool:
     return str(risk_level or "").strip().lower() in GOVERNANCE_REQUIRED_RISK_LEVELS
 
 
+def _effective_publish_risk_level(declared_risk_level: Any) -> str:
+    """Apply the Action Kernel publish contract's HIGH minimum risk floor."""
+    ranks = {"trivial": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+    declared = str(declared_risk_level or "low").strip().lower()
+    if declared not in ranks:
+        declared = "low"
+    return max(("high", declared), key=lambda value: ranks[value])
+
+
 async def _director_deliberate(
     workspace_id: str, content: Dict[str, Any], *, require: bool, risk_level: Any = None
 ) -> Dict[str, Any]:
@@ -308,6 +317,10 @@ async def run_canonical_publish(
             "correlation_id": trace.correlation_id,
         }
 
+    # The external publish action is HIGH risk by its registered Action
+    # Kernel contract. Caller-declared content risk can raise this to CRITICAL,
+    # but cannot downgrade the execution action below HIGH.
+    risk_level = _effective_publish_risk_level(risk_level)
     platform = (platform or "facebook").strip().lower()
 
     try:
@@ -452,7 +465,7 @@ async def run_canonical_publish(
     # caller's declared tier or trigger source. Director deliberation is
     # therefore required on every canonical publish path. Its verdict remains
     # advisory; the DecisionGate and Action Kernel retain execution authority.
-    governance_risk_level = "high"
+    governance_risk_level = risk_level
     _require_governance = _governance_required_for(
         governance_risk_level, require_governance
     )
