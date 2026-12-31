@@ -42,6 +42,7 @@ class StructuredOutputFallbackTests(unittest.TestCase):
         ]
         route_module = types.ModuleType("services.ai_policy")
         route_module.select_ai_route = lambda task: tuple(routes)
+        route_module.classify_ai_workload = lambda base_task, **kwargs: base_task
         registry_module = types.ModuleType("services.connectors.ai_registry")
         remaining = iter(receipts)
         registry_module.create_ai_provider_adapter = (
