@@ -9,7 +9,7 @@ import os
 import time
 from typing import Optional
 
-from ai.provider import AIProvider, AIRequest, AIResponse, ProviderCapability  # ✅ CORRECT
+from ai.provider import AIProvider, AIRequest, AIResponse, ProviderCapability, remaining_request_timeout
 
 logger = logging.getLogger("kanyoza.ai.groq")
 
@@ -64,7 +64,7 @@ class GroqProvider(AIProvider):
             }
 
             start = time.monotonic()
-            response = requests.post(url, headers=headers, json=payload, timeout=30)
+            response = requests.post(url, headers=headers, json=payload, timeout=remaining_request_timeout(request, 30))
             elapsed_ms = int((time.monotonic() - start) * 1000)
 
             if response.status_code == 200:
