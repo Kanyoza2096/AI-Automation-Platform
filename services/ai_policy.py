@@ -36,7 +36,6 @@ _DIRECTOR_REASONING_CALLERS = frozenset({
     "director_synthesis",
     "strategic_planning",
     "meta_engine",
-    "council",
 })
 
 _CONTENT_DRAFTING_CALLERS = frozenset({"content_drafting"})

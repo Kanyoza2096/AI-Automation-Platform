@@ -31,11 +31,11 @@ def _human(*, platform=False, role="operator", workspace_id="ws-a"):
     )
 
 
-def test_council_cannot_issue_an_approved_decision():
+def test_governance_cannot_issue_an_approved_decision():
     gate = DecisionGate()
     with pytest.raises(DecisionGateError, match="advisory and cannot issue"):
         gate.issue(
-            source=DecisionSource.COUNCIL,
+            source=DecisionSource.GOVERNANCE,
             workspace_id="ws-a",
             action_name="publish",
             approved=True,
@@ -139,7 +139,7 @@ async def test_synapse_low_risk_path_cannot_mint_director_approval():
         "correlation_id": "corr-synapse",
     })
     name, payload, kwargs = bus.events[-1]
-    assert name == "council.decided"
+    assert name == "governance.decided"
     assert payload["approved"] is False
     assert payload["advisory_only"] is True
     assert payload["source"] == "advisory"
@@ -152,11 +152,11 @@ async def test_synapse_low_risk_path_cannot_mint_director_approval():
 
 
 @pytest.mark.asyncio
-async def test_synapse_council_path_is_advisory_only():
+async def test_synapse_governance_path_is_advisory_only():
     from core.synapses import SynapseMatrix
 
     matrix = SynapseMatrix()
-    result = await matrix._deliberate_council(
+    result = await matrix._deliberate_governance(
         {"proposal_id": "prop-synapse"},
         "ws-synapse",
         "corr-synapse",
@@ -168,19 +168,19 @@ async def test_synapse_council_path_is_advisory_only():
 
 
 @pytest.mark.asyncio
-async def test_canonical_publish_council_never_mints_execution_authorization():
-    from domain.publishing.canonical_pipeline import _council_deliberate
+async def test_canonical_publish_governance_never_mints_execution_authorization():
+    from domain.publishing.canonical_pipeline import _director_deliberate
 
-    result = await _council_deliberate(
+    result = await _director_deliberate(
         "ws-publish",
         {"caption": "test", "platform": "facebook", "topic": "test"},
-        None,
         require=True,
+        risk_level=None,
     )
     assert result.get("decision_id") is None
     if result.get("status") == "ok":
         assert result["advisory_only"] is True
-        assert result["council_verdict"] in {"approved", "not_approved"}
+        assert result["governance_verdict"] in {"approved", "not_approved"}
 
 
 def test_legacy_event_consumer_never_runs_direct_recovery(monkeypatch):
@@ -282,7 +282,7 @@ async def test_lifecycle_wired_synapse_is_advisory_only(monkeypatch):
         "workspace_id": "ws-a",
         "correlation_id": "corr-1",
     })
-    decided = [item for item in bus.published if item[0] == "council.decided"]
+    decided = [item for item in bus.published if item[0] == "governance.decided"]
     assert decided
     payload = decided[0][1]
     assert payload["approved"] is False
@@ -335,7 +335,7 @@ def test_valid_species_override_token_is_the_only_override_path(monkeypatch):
     "source",
     [
         DecisionSource.LEGACY,
-        DecisionSource.COUNCIL,
+        DecisionSource.GOVERNANCE,
         DecisionSource.REFLEX_ALLOW,
         DecisionSource.ADVISORY,
     ],
@@ -720,7 +720,7 @@ def test_platform_principal_requires_verified_kcpg_metadata():
     )
 
 
-@pytest.mark.parametrize("source", [DecisionSource.COUNCIL, DecisionSource.REFLEX_ALLOW, DecisionSource.LEGACY])
+@pytest.mark.parametrize("source", [DecisionSource.GOVERNANCE, DecisionSource.REFLEX_ALLOW, DecisionSource.LEGACY])
 def test_persisted_non_authoritative_source_cannot_publish(source):
     from core.decision_gate import Decision
 

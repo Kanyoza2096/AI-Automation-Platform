@@ -49,9 +49,8 @@ def test_intelligence_learns_verified_outcome_by_decision_id():
     assert engine._decision_history[-1]["success"] is True
 
 
-def test_execution_receipt_feedback_is_not_council_business_learning(monkeypatch):
+def test_execution_receipt_feedback_does_not_touch_governance_learning(monkeypatch):
     import core.decision_gate as decision_gate_module
-    import core.outcome_feedback as feedback_module
 
     gate = DecisionGate()
     decision = gate.issue(
@@ -60,14 +59,8 @@ def test_execution_receipt_feedback_is_not_council_business_learning(monkeypatch
         action_name="publish",
         approved=True,
     )
-    calls = []
-
-    async def record_nudge(*args, **kwargs):
-        calls.append((args, kwargs))
-
     original_gate = decision_gate_module.decision_gate
     monkeypatch.setattr(decision_gate_module, "decision_gate", gate)
-    monkeypatch.setattr(feedback_module, "_nudge_council", record_nudge)
     try:
         result = asyncio.run(record_action_outcome(
             outcome="success",
@@ -88,7 +81,6 @@ def test_execution_receipt_feedback_is_not_council_business_learning(monkeypatch
     assert decision.outcome == "success"
     assert decision.metadata["verified_execution"] is True
     assert decision.metadata["business_outcome_verified"] is False
-    assert calls == []
 
 
 def test_execution_receipt_cannot_be_given_a_business_score():

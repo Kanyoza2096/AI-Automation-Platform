@@ -14,7 +14,6 @@ on:
       - "tests/test_c73_scheduled_reconciliation.py"
       - "tests/test_scheduled_post_scheduler_director_route.py"
       - "tests/test_post_scheduler_director_only.py"
-      - "tests/test_legacy_owner_news_safe_hold.py"
       - ".github/workflows/post-scheduler-director-hold-tests.yml"
 
 permissions:
@@ -51,8 +50,5 @@ jobs:
           )
           if [ -f tests/test_post_scheduler_director_only.py ]; then
             test_files+=(tests/test_post_scheduler_director_only.py)
-          fi
-          if [ -f tests/test_legacy_owner_news_safe_hold.py ]; then
-            test_files+=(tests/test_legacy_owner_news_safe_hold.py)
           fi
           python -m pytest -q "${test_files[@]}"

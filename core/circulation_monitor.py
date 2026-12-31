@@ -289,7 +289,7 @@ class DataFlowMicroOrganism:
             snapshot.services_healthy >= max(1, snapshot.services_total * 0.7)
         ):
             passed += 1
-        if not any(b.location in ("task_queue", "render_queue") for b in blockages):
+        if not any(b.location in ("task_queue",) for b in blockages):
             passed += 1
         snapshot.infrastructure_score = round((passed / total) * 100, 1)
 
@@ -658,19 +658,6 @@ class DataFlowMicroOrganism:
                             "description": f"Task queue overflowing ({qsize} tasks)",
                             "resolution": "Increase workers or reduce tasks",
                         })
-        except Exception:
-            pass
-        try:
-            from core.render_queue import get_render_queue
-            rq = get_render_queue()
-            if rq and hasattr(rq, "_pending"):
-                pending = len(rq._pending)
-                if pending > 50:
-                    issues.append({
-                        "location": "render_queue",
-                        "description": f"Render queue backing up ({pending} renders)",
-                        "resolution": "Check renderer or reduce load",
-                    })
         except Exception:
             pass
         return issues

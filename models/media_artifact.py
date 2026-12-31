@@ -37,7 +37,7 @@ class MediaArtifact:
     """Canonical representation of generated media.
 
     A ready artifact may contain raw bytes, a remote URL, or both. This is
-    important because RenderQueue/HCTI can complete successfully while
+    important because HCTI can complete successfully while
     returning a URL without downloading the image into memory.
     """
 
@@ -302,7 +302,7 @@ class MediaArtifact:
     @classmethod
     def rendering(
         cls,
-        source: str = "render_queue",
+        source: str = "image_engine",
         topic: Optional[str] = None,
         brand_id: Optional[str] = None,
         *,

@@ -821,7 +821,7 @@ class BusinessAutomationEngine:
         plan = autonomous_engine.create_action_plan(decision)
         response = {"ok": True, "success": True, "observation": observed, "decision_id": decision_id, "plan_id": plan.id if plan else None}
         if plan and bool(parameters.get("execute", False)):
-            # Execution stays inside the Condition Engine's Council/ledger/executor
+            # Execution stays inside the Condition Engine's governance/ledger/executor
             # boundary. Business Automation never calls an external provider itself.
             executed = await autonomous_engine.execute_plan_async(plan.id)
             response["execution"] = {

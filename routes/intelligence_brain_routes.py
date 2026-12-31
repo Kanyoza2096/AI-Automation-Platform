@@ -146,7 +146,7 @@ async def intelligence_brain_decisions(
     request: Request,
     ctx: RequestContext = Depends(require_auth_context),
     workspace_id: Optional[str] = Query(default=None),
-    source: str = Query(default="council_decisions", pattern="^(council_decisions|director_decisions)$"),
+    source: str = Query(default="governance_decisions", pattern="^(council_decisions|governance_decisions|director_decisions)$"),
     since: Optional[str] = Query(default=None),
     until: Optional[str] = Query(default=None),
     action_name: Optional[str] = Query(default=None),
@@ -182,7 +182,7 @@ async def intelligence_brain_decision(
     request: Request,
     ctx: RequestContext = Depends(require_auth_context),
     workspace_id: Optional[str] = Query(default=None),
-    source: str = Query(default="council_decisions", pattern="^(council_decisions|director_decisions)$"),
+    source: str = Query(default="governance_decisions", pattern="^(council_decisions|governance_decisions|director_decisions)$"),
 ):
     """One workspace-scoped decision record, or 404 when absent."""
     ws = _workspace(ctx, workspace_id)
@@ -297,7 +297,7 @@ async def intelligence_brain_contract(
         },
         "sources": [
             "director_collaboration_attempt_receipts",
-            "council_decisions",
+            "governance_decisions",
             "director_decisions",
             "agent_workforce_events",
             "director_observations",

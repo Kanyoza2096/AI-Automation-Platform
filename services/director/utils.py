@@ -41,7 +41,7 @@ RETAINED FROM V4.0 (Complete — nothing removed):
   - Engine Auto-Discovery
   - Supabase Error Classification
   - Complete API (25+ endpoints)
-  - Community Council Integration
+  - Community Governance integration
   - Full Capability List (20+)
   - Daily Briefings
   - CLI Operation
@@ -81,12 +81,13 @@ except ImportError:
     tracer = None
     HAS_TRACING = False
 
-# Council Integration
+# Governance integration
 try:
-    from council.integration import get_council
-    HAS_COUNCIL = True
+    from services.director.deliberation import get_director_governance
+    HAS_DIRECTOR_GOVERNANCE = True
 except ImportError:
-    HAS_COUNCIL = False
+    HAS_DIRECTOR_GOVERNANCE = False
+    logger.debug("Director governance not available — continuing without governance lenses")
 
 
 # Event Bus Integration
@@ -261,7 +262,7 @@ class SupabaseErrorClassifier:
 
     In v5.1 the Director relies on this classifier to decide:
       - whether to retry a Supabase call,
-      - whether to escalate to the Council,
+      - whether to escalate to Director governance,
       - whether to fail closed (reject the operation),
       - how to present the error in executive summaries.
 
@@ -365,7 +366,7 @@ class SupabaseErrorClassifier:
 
     @classmethod
     def should_escalate(cls, category: str) -> bool:
-        """True if this category should be escalated to the Council."""
+        """True if this category should be escalated to Director governance."""
         return category in cls._ESCALATE
 
     @classmethod
@@ -409,7 +410,7 @@ __all__ = [
     "SupabaseErrorClassifier",
     # Feature flags
     "HAS_TRACING",
-    "HAS_COUNCIL",
+    "HAS_DIRECTOR_GOVERNANCE",
     "HAS_EVENT_BUS",
     "tracer",
     # Types imported by sibling modules that expect them via this file historically

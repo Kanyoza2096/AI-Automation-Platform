@@ -3,7 +3,7 @@ Translate AI interpretation data into KDO-owned intent, never provider-owned int
 
 This module is the boundary between "the model produced something" and
 "KDO has decided to consider doing something." Everything downstream of
-it — Council, DecisionGate, Action Kernel, Ledger, Reconciliation —
+it — Governance, DecisionGate, Action Kernel, Ledger, Reconciliation —
 assumes that the thing it receives is a KDO ActionIntent, not a
 provider's suggestion. This function guarantees that assumption.
 

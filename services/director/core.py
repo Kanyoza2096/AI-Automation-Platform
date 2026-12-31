@@ -115,10 +115,11 @@ except ImportError:
     HAS_TRACING = False
 
 try:
-    from council.integration import get_council
-    HAS_COUNCIL = True
+    from services.director.deliberation import get_director_governance
+    HAS_DIRECTOR_GOVERNANCE = True
 except ImportError:
-    HAS_COUNCIL = False
+    HAS_DIRECTOR_GOVERNANCE = False
+    logger.debug("Director governance not available — continuing without governance lenses")
 
 try:
     from core.unified_bus import get_unified_bus
@@ -365,7 +366,6 @@ def _make_observer(engine_name: str, engine_obj: Any) -> Callable:
 
 ENGINE_FACTORY_GETTERS = frozenset({
     ("services.job_stats_service", "get_job_stats_service"),
-    ("core.render_queue", "get_render_queue"),
 })
 
 
@@ -721,9 +721,9 @@ class Director:
         self.current_impact: Dict[str, Any] = {}
         self.current_predictions: List[Dict[str, Any]] = []
 
-        self.council = get_council() if HAS_COUNCIL else None
-        if self.council:
-            log.info("Director: Community Council activated (%d members)", len(self.council.members))
+        self.governance = get_director_governance() if HAS_DIRECTOR_GOVERNANCE else None
+        if self.governance:
+            log.info("Director: Director governance plane activated (%d members)", len(self.governance.members))
 
         self.proposals: Dict[str, Proposal] = {}
         self.signals: Dict[str, DirectorSignal] = {}
@@ -5835,7 +5835,7 @@ class Director:
                 "Health scores are descriptive aggregates, not causal diagnoses.",
                 "Unknown evidence must not be interpreted as healthy or failed.",
                 "Learning rates are based only on verified outcomes; null means insufficient verified evidence.",
-                "This context does not authorize execution or replace Council, DecisionGate, or Action Kernel admission.",
+                "This context does not authorize execution or replace Governance, DecisionGate, or Action Kernel admission.",
             ],
         }
 

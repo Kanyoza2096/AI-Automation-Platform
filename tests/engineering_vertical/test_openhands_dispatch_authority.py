@@ -305,7 +305,7 @@ def _harness(**overrides) -> Harness:
         "intelligence_brain_recommendation",
         "cognition_recommendation",
         "model_proposal",
-        "council_decision",
+        "governance_decision",
         "operator_proposal",
     ],
 )

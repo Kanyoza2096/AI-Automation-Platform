@@ -129,8 +129,8 @@ def _model_with_attempts(workspace_id="ws-a"):
         "started_at": NOW,
         "result_persisted_at": NOW,
     }
-    council = {
-        "id": "council-1",
+    governance_row = {
+        "id": "governance-1",
         "workspace_id": workspace_id,
         "topic": "Launch",
         "decision": "approved",
@@ -141,7 +141,7 @@ def _model_with_attempts(workspace_id="ws-a"):
     }
     db = _FakeDB(
         {
-            "council_decisions": [council],
+            "council_decisions": [governance_row],
             "director_decisions": [],
             "agent_workforce_events": [],
             "director_observations": [],
@@ -150,7 +150,7 @@ def _model_with_attempts(workspace_id="ws-a"):
     )
     return IntelligenceBrainReadModel(
         workspace_id,
-        council_source=SupabaseTableSource(
+        decision_source=SupabaseTableSource(
             db,
             "council_decisions",
             "id,topic,decision,approved,created_at,action_name,decision_ref",
@@ -335,13 +335,15 @@ def test_cognition_route_projects_workforce_events():
     assert invalid.status_code == 422
 
 
-def test_decisions_route_defaults_to_council_and_supports_director():
+def test_decisions_route_defaults_to_governance_and_supports_director():
     model = _model_with_attempts()
     client = TestClient(_app(lambda workspace_id: model, _ctx()))
-    council = client.get("/api/v1/intelligence/brain/decisions")
-    assert council.status_code == 200
-    assert council.json()["filters"]["source"] == "council_decisions"
-    assert [item["id"] for item in council.json()["items"]] == ["council-1"]
+    governance = client.get("/api/v1/intelligence/brain/decisions")
+    assert governance.status_code == 200
+    # The response echoes the canonical persisted source key for the
+    # governance_decisions alias.
+    assert governance.json()["filters"]["source"] == "council_decisions"
+    assert [item["id"] for item in governance.json()["items"]] == ["governance-1"]
 
     director = client.get(
         "/api/v1/intelligence/brain/decisions", params={"source": "director_decisions"}

@@ -71,7 +71,7 @@ def assert_no_parallel_execution_path(metadata: dict[str, Any] | None) -> None:
     forbidden = {
         "provider_execute", "direct_provider_call", "connector_execute",
         "external_api_call", "bypass_action_kernel", "bypass_decision_gate",
-        "bypass_council",
+        "bypass_council", "bypass_governance",
     }
     if any(k in data for k in forbidden):
         raise ValueError("recovery metadata attempts to create a parallel execution path")

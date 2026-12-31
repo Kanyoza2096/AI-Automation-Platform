@@ -36,7 +36,7 @@ class ReflexSystem:
     """
     Executes instant responses to critical events.
     
-    Unlike the Council (which deliberates), reflexes act IMMEDIATELY.
+    Unlike Director governance (which deliberates), reflexes act IMMEDIATELY.
 
     Phase A: SPECIES_LEVEL — tenants cannot disable or vote down reflexes.
     """
@@ -45,7 +45,7 @@ class ReflexSystem:
     SPECIES_LEVEL = True  # non-negotiable species law
     CAN_DISABLE = False
     
-    # Actions that trigger instant blocking (no Council vote needed)
+    # Actions that trigger instant blocking (no governance vote needed)
     INSTANT_BLOCK_ACTIONS = {
         "drop_database",
         "delete_client_data",

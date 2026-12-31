@@ -77,6 +77,19 @@ class ActionOutboxWorker:
         self.connector_authorizer = connector_authorizer
         self.worker_id = f"action-worker:{os.getpid()}:{uuid.uuid4().hex[:12]}"
         self._stop_event: asyncio.Event | None = None
+        # Optional process-health observer. The slim automation process uses
+        # this to distinguish a successful durable poll from mere liveness.
+        self.on_cycle = None
+
+    def _notify_cycle(self, result: dict[str, Any] | None = None, error: Exception | None = None) -> None:
+        callback = self.on_cycle
+        if not callable(callback):
+            return
+        try:
+            callback(result, error)
+        except Exception:
+            # Health reporting must never stop the governed drainer.
+            logger.exception("action outbox health callback failed")
 
     def _db_client(self):
         if self.db is not None:
@@ -332,6 +345,7 @@ class ActionOutboxWorker:
                 delay = interval
                 try:
                     result = await self.drain_once()
+                    self._notify_cycle(result=result)
                     if result["claimed"]:
                         logger.info(
                             "action outbox processed=%d published=%d failed=%d",
@@ -339,7 +353,8 @@ class ActionOutboxWorker:
                         )
                 except asyncio.CancelledError:
                     raise
-                except Exception:
+                except Exception as exc:
+                    self._notify_cycle(error=exc)
                     logger.exception("action outbox dispatch cycle failed")
                     delay = min(max(interval, self.error_backoff_seconds), max_backoff)
                 try:

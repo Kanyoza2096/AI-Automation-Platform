@@ -26,7 +26,7 @@ def _enqueue_verified(queue, **kwargs):
     if not current.admission_receipt_verified:
         queue.record_admission_receipt(
             tenant_id=job.tenant_id, workspace_id=job.workspace_id, task_id=job.task_id,
-            decision_id="test-council-decision", intent_id="test-intent-" + job.task_id,
+            decision_id="test-governance-decision", intent_id="test-intent-" + job.task_id,
             execution_id="test-execution-" + job.task_id,
         )
     return job
@@ -119,7 +119,7 @@ def test_queue_persists_across_repository_reopen(tmp_path):
     reopened.close()
 
 
-def test_enqueue_contract_is_high_risk_and_rejects_inline_council_authority(tmp_path):
+def test_enqueue_contract_is_high_risk_and_rejects_inline_governance_authority(tmp_path):
     queue = make_queue(tmp_path)
     kernel = ActionKernel(allow_in_memory=True)
     register_engineering_build_enqueue_contract(kernel, queue)
@@ -183,7 +183,7 @@ def _make_approved_workflow(tmp_path):
     return workflow, task, source
 
 
-def test_council_decision_alone_cannot_enqueue_or_claim_engineering_build(tmp_path):
+def test_governance_decision_alone_cannot_enqueue_or_claim_engineering_build(tmp_path):
     import asyncio
     from services.kdo_engineering_phase16_3 import admit_approved_build
 
@@ -203,9 +203,9 @@ def test_council_decision_alone_cannot_enqueue_or_claim_engineering_build(tmp_pa
             workspace_id=task.workspace_id,
             actor_id="builder",
             agent_id="kdo-agent",
-            council_deliberate=lambda **kwargs: {
+            governance_deliberate=lambda **kwargs: {
                 "is_approved": True,
-                "decision_id": "council-decision-1",
+                "decision_id": "governance-decision-1",
             },
             receipt_verifier=lambda scope, receipt: True,
         ))
@@ -232,13 +232,13 @@ def test_admission_refuses_to_enqueue_without_authoritative_receipt_verifier(tmp
         asyncio.run(admit_approved_build(workflow=workflow, action_kernel=kernel,
             task_id=task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
             actor_id="builder", agent_id="kdo-agent",
-            council_deliberate=lambda **kwargs: {"is_approved": True, "decision_id": "decision-no-verifier"}))
+            governance_deliberate=lambda **kwargs: {"is_approved": True, "decision_id": "decision-no-verifier"}))
     assert queue.claim_next(worker_id="worker-1") is None
     assert queue._db.execute("SELECT COUNT(*) FROM kdo_engineering_build_jobs").fetchone()[0] == 0
     queue.close()
 
 
-def test_council_only_decision_does_not_reach_receipt_verifier_or_enqueue(tmp_path):
+def test_governance_only_decision_does_not_reach_receipt_verifier_or_enqueue(tmp_path):
     import asyncio
     from services.kdo_engineering_phase16_3 import admit_approved_build
 
@@ -257,9 +257,9 @@ def test_council_only_decision_does_not_reach_receipt_verifier_or_enqueue(tmp_pa
             workspace_id=task.workspace_id,
             actor_id="builder",
             agent_id="kdo-agent",
-            council_deliberate=lambda **kwargs: {
+            governance_deliberate=lambda **kwargs: {
                 "is_approved": True,
-                "decision_id": "council-decision-rejected",
+                "decision_id": "governance-decision-rejected",
             },
             receipt_verifier=lambda scope, receipt: verifier_calls.append(receipt) or False,
         ))
@@ -319,7 +319,7 @@ def test_worker_rechecks_authoritative_receipt_before_executor(tmp_path):
     queue.close()
 
 
-def test_unauthorized_actor_cannot_reach_council_or_enqueue(tmp_path):
+def test_unauthorized_actor_cannot_reach_governance_or_enqueue(tmp_path):
     import asyncio
     from services.kdo_engineering_phase16_2 import Phase162Error
     from services.kdo_engineering_phase16_3 import admit_approved_build
@@ -333,7 +333,7 @@ def test_unauthorized_actor_cannot_reach_council_or_enqueue(tmp_path):
         asyncio.run(admit_approved_build(workflow=workflow, action_kernel=kernel,
             task_id=task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
             actor_id="intruder", agent_id="kdo-agent",
-            council_deliberate=lambda **kwargs: called.append(kwargs) or {"is_approved": True, "decision_id": "fake"},
+            governance_deliberate=lambda **kwargs: called.append(kwargs) or {"is_approved": True, "decision_id": "fake"},
             receipt_verifier=lambda scope, receipt: True))
     assert called == []
     assert queue.claim_next(worker_id="worker") is None

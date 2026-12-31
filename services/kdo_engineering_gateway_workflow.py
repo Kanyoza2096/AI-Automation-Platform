@@ -1,7 +1,7 @@
 """Run the existing team coordinator through KDO's configured LLM gateway.
 
 Events are recorded in the Phase 10 development SQLite event store. This does
-not replace the authoritative execution ledger, Council, or Action Kernel.
+not replace the authoritative execution ledger, governance, or Action Kernel.
 """
 from __future__ import annotations
 from typing import Any, Mapping

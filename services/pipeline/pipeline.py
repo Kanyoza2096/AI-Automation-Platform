@@ -706,42 +706,7 @@ class SemanticReviewStep(Step):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 8. CARD RENDERER STEP (Async — preserved)
-# ═══════════════════════════════════════════════════════════════════════════
-
-class CardRendererStep(Step):
-    name = "card_renderer"
-    continue_on_failure = True
-
-    def __init__(self, content_engine: ContentEngine) -> None:
-        self._engine = content_engine
-
-    async def run_async(self, context: dict[str, Any]) -> Any:
-        media_artifact: MediaArtifact = context.get("media_artifact")
-
-        if media_artifact is None:
-            media_artifact = MediaArtifact.no_media()
-            context["media_artifact"] = media_artifact
-
-        if media_artifact.is_valid:
-            logger.info("[Stage 8] Media ready (%s, %dKB).", media_artifact.source, media_artifact.size_kb)
-        elif media_artifact.is_text_only:
-            logger.info("[Stage 8] Text-only post — no media needed.")
-        elif media_artifact.is_pending:
-            logger.warning("[Stage 8] Media still rendering")
-        elif media_artifact.has_failed:
-            logger.error("[Stage 8] Render FAILED: %s", media_artifact.error)
-        else:
-            logger.warning("[Stage 8] Unknown media status: %s", media_artifact.status)
-
-        return media_artifact.to_dict()
-
-    def run(self, context: dict[str, Any]) -> Any:
-        return asyncio.run(self.run_async(context))
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# 9. PUBLISHER STEP (Async — circuit breaker)
+# 8. PUBLISHER STEP (Async — circuit breaker)
 # ═══════════════════════════════════════════════════════════════════════════
 
 class PublisherStep(Step):
@@ -842,7 +807,7 @@ class PublisherStep(Step):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 10. ANALYTICS STEP (Async — FIXED EventBus)
+# 9. ANALYTICS STEP (Async — FIXED EventBus)
 # ═══════════════════════════════════════════════════════════════════════════
 
 class AnalyticsStep(Step):
@@ -953,7 +918,6 @@ class ContentGenerationPipeline(Workflow):
                 ValidatorStep(validator=content_validator, config=self._config),
                 SemanticReviewStep(semantic_reviewer=semantic_reviewer),
                 ReviewerStep(config=self._config),
-                CardRendererStep(content_engine),
                 PublisherStep(brand, container, config=self._config),
                 AnalyticsStep(analytics_repo, bus, config=self._config),
             ]
@@ -1046,7 +1010,6 @@ __all__ = [
     "ValidatorStep",
     "ReviewerStep",
     "SemanticReviewStep",
-    "CardRendererStep",
     "PublisherStep",
     "AnalyticsStep",
 ]

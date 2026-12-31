@@ -381,7 +381,7 @@ def test_empty_engine_evidence_is_distinguished_from_unavailable(monkeypatch):
 
     async def inline_db_call(operation): return operation()
     monkeypatch.setattr(ai_chat, "_db_call", inline_db_call)
-    result = asyncio.run(ai_chat._load_engine_context(DB(), "workspace-b", "council"))
+    result = asyncio.run(ai_chat._load_engine_context(DB(), "workspace-b", "governance"))
     assert result["sources"]["partial"] is False
     assert result["sources"]["status"]["council_decisions"] == {"status": "empty", "records": 0}
     assert result["sources"]["unavailable_tables"] == []
@@ -393,7 +393,7 @@ def test_engine_guidance_sets_distinct_operational_boundaries():
 
     assert "cannot create plans" in _ENGINE_GUIDANCE["director"]
     assert "aggregates" in _ENGINE_GUIDANCE["guardian"]
-    assert "cannot cast votes" in _ENGINE_GUIDANCE["council"]
+    assert "cannot cast votes" in _ENGINE_GUIDANCE["governance"]
     assert "not global" in _ENGINE_GUIDANCE["ai_brain"]
     assert "cannot publish" in _ENGINE_GUIDANCE["content"]
 

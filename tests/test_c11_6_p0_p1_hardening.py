@@ -3,12 +3,11 @@ import types
 import pytest
 
 from core.synapses import SynapseMatrix
-from council.integration import deliberate_action
-from council.models import Proposal
+from services.director.deliberation import deliberate_action
 from services.business_automation import BusinessAutomationEngine
 
 
-def test_council_rejects_unknown_action():
+def test_governance_rejects_unknown_action():
     with pytest.raises(ValueError, match="concrete action_name"):
         asyncio.run(deliberate_action(
             action_name="unknown",
@@ -27,26 +26,26 @@ def test_synapse_rejects_missing_director_action():
     assert s.get_stats()["events_rejected"] == 1
 
 
-def test_synapse_council_failure_fails_closed(monkeypatch):
+def test_synapse_governance_failure_fails_closed(monkeypatch):
     class Gate:
         def issue(self, **kwargs): return types.SimpleNamespace(**kwargs, to_dict=lambda: kwargs, decision_id="d1")
     monkeypatch.setattr("core.synapses.decision_gate", Gate(), raising=False)
     s = SynapseMatrix()
-    async def fail(*args, **kwargs): raise RuntimeError("council down")
-    monkeypatch.setattr("council.engine.DemocracyEngine.deliberate", fail)
-    result = asyncio.run(s._deliberate_council({}, "ws1", "c1", "content_adjust_mix", "medium"))
+    async def fail(*args, **kwargs): raise RuntimeError("governance down")
+    monkeypatch.setattr("services.director.deliberation.get_director_governance", fail)
+    result = asyncio.run(s._deliberate_governance({}, "ws1", "c1", "content_adjust_mix", "medium"))
     assert result["approved"] is False
     assert result["confidence"] == 0.0
     assert "fail_closed" in result["reason"]
 
 
-def test_synapse_council_decided_never_propagates_none_approval():
+def test_synapse_governance_decided_never_propagates_none_approval():
     class Bus:
         def __init__(self): self.events = []
         async def publish(self, *args, **kwargs): self.events.append((args, kwargs))
     bus = Bus()
     s = SynapseMatrix(event_bus=bus)
-    asyncio.run(s._on_council_decided({"decision_id": "d1", "workspace_id": "ws1", "approved": None}))
+    asyncio.run(s._on_governance_decided({"decision_id": "d1", "workspace_id": "ws1", "approved": None}))
     payload = bus.events[-1][0][1]
     assert payload["record"]["approved"] is False
     assert payload["record"]["approval_state"] == "invalid_missing_or_non_boolean"

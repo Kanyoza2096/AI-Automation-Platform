@@ -226,7 +226,7 @@ def assert_readiness_is_advisory(result: Mapping[str, Any]) -> None:
     forbidden = {
         "provider_execute", "direct_provider_call", "connector_execute",
         "external_api_call", "bypass_action_kernel", "bypass_decision_gate",
-        "bypass_council", "auto_approve", "execute_now",
+        "bypass_council", "bypass_governance", "auto_approve", "execute_now",
     }
     found = sorted(k for k in result if str(k).lower() in forbidden)
     if found:

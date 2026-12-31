@@ -40,7 +40,6 @@ class Tenant:
         self.verify_token = data.get('verify_token', '')
         self.owner_psid = data.get('owner_psid', '')
         self.content_hours = data.get('content_hours_utc', [4, 7, 10, 14, 17, 19])
-        self.news_hours = data.get('news_hours_utc', [6, 13, 18])
         self.gemini_model = data.get('gemini_model', 'gemini-2.5-flash')
         self.metadata = data.get('metadata', {})
         

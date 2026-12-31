@@ -1,13 +1,13 @@
 """Single authoritative binding from approved handoffs to DecisionGate decisions.
 
-Director is the orchestration authority. A proposal id, Council decision id, or
+Director is the orchestration authority. A proposal id, governance decision id, or
 Director approval id is a *reference*, not DecisionGate authority. Governed
 inline actions must be authorized by a decision that exists in the DecisionGate
 registry, is approved, and is bound to the action and workspace. This module is
 the one place that mints or resolves that decision and records an explicit,
 auditable mapping from the originating identity to the DecisionGate decision id.
 
-Council binding is retained only as a compatibility/audit adapter. Council is
+governance binding is retained only as a compatibility/audit adapter. governance is
 not an approval authority and must not be the sole source of a decision.
 
 Callers must never pass a reference id straight through as a decision id.
@@ -23,7 +23,7 @@ logger = logging.getLogger("kanyoza.governed_decision_binding")
 
 
 class DecisionBindingError(PermissionError):
-    """Raised when a proposal/Council identity cannot bind to a valid decision."""
+    """Raised when a proposal/governance identity cannot bind to a valid decision."""
 
 
 def _text(value: Any) -> str:
@@ -33,17 +33,17 @@ def _text(value: Any) -> str:
 def _correlation_id(
     *,
     proposal_id: str = "",
-    council_decision_id: str = "",
+    governance_decision_id: str = "",
     director_approval_id: str = "",
     action_name: str,
 ) -> str:
     if proposal_id:
         return f"proposal:{proposal_id}:{action_name}"
-    if council_decision_id:
-        return f"council:{council_decision_id}:{action_name}"
+    if governance_decision_id:
+        return f"governance:{governance_decision_id}:{action_name}"
     if director_approval_id:
         return f"director:{director_approval_id}:{action_name}"
-    raise DecisionBindingError("proposal_council_or_director_identity_required")
+    raise DecisionBindingError("proposal_governance_or_director_identity_required")
 
 
 def _validate_existing(
@@ -253,56 +253,56 @@ def resolve_or_mint_director_decision(
     return decision
 
 
-def resolve_or_mint_council_decision(
+def resolve_or_mint_governance_decision(
     gate: DecisionGate,
     *,
-    council_decision_id: str,
+    governance_decision_id: str,
     workspace_id: str,
     action_name: str,
     approved: bool,
-    source: DecisionSource = DecisionSource.COUNCIL,
+    source: DecisionSource = DecisionSource.GOVERNANCE,
     risk_level: str = "high",
     reason: str = "",
     correlation_id: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> Decision:
-    """Reject Council-only authorization.
+    """Reject governance-only authorization.
 
-    Council is advisory. A Council decision id is evidence, never authority.
+    governance is advisory. A governance decision id is evidence, never authority.
     Callers must present an existing Director-bound decision for the same
     workspace and action.
     """
-    council_key = _text(council_decision_id)
+    governance_key = _text(governance_decision_id)
     ws = _text(workspace_id)
     action = _text(action_name)
-    if not council_key or not ws or not action:
-        raise DecisionBindingError("council_workspace_and_action_required")
+    if not governance_key or not ws or not action:
+        raise DecisionBindingError("governance_workspace_and_action_required")
     if approved is not True:
-        raise DecisionBindingError("council_approval_not_confirmed")
+        raise DecisionBindingError("governance_approval_not_confirmed")
 
-    existing = gate.get(council_key)
+    existing = gate.get(governance_key)
     if existing is not None:
         validated = _validate_existing(existing, workspace_id=ws, action_name=action)
-        if validated.source is DecisionSource.COUNCIL:
-            raise DecisionBindingError("council_is_advisory_not_authority")
+        if validated.source is DecisionSource.GOVERNANCE:
+            raise DecisionBindingError("governance_is_advisory_not_authority")
         return validated
 
     corr = _text(correlation_id) or _correlation_id(
-        council_decision_id=council_key, action_name=action
+        governance_decision_id=governance_key, action_name=action
     )
     existing = gate.find_by_correlation(corr, workspace_id=ws)
     if existing is not None:
         validated = _validate_existing(existing, workspace_id=ws, action_name=action)
-        if validated.source is DecisionSource.COUNCIL:
-            raise DecisionBindingError("council_is_advisory_not_authority")
+        if validated.source is DecisionSource.GOVERNANCE:
+            raise DecisionBindingError("governance_is_advisory_not_authority")
         return validated
 
-    raise DecisionBindingError("council_is_advisory_use_director_binding")
+    raise DecisionBindingError("governance_is_advisory_use_director_binding")
 
 
 __all__ = [
     "DecisionBindingError",
     "resolve_or_mint_proposal_decision",
     "resolve_or_mint_director_decision",
-    "resolve_or_mint_council_decision",
+    "resolve_or_mint_governance_decision",
 ]

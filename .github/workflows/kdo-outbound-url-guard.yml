@@ -1,0 +1,33 @@
+name: KDO Outbound URL Guard
+
+on:
+  pull_request:
+    paths:
+      - "core/ssrf_guard.py"
+      - "utils/http_client.py"
+      - "tests/test_outbound_url_guard.py"
+      - ".github/workflows/kdo-outbound-url-guard.yml"
+  push:
+    branches:
+      - staging
+    paths:
+      - "core/ssrf_guard.py"
+      - "utils/http_client.py"
+      - ".github/workflows/kdo-outbound-url-guard.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  outbound-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest pytest-asyncio requests httpx
+      - name: Verify the outbound URL guard is functional and wired
+        run: python -m pytest -q tests/test_outbound_url_guard.py

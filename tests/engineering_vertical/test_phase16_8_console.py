@@ -99,7 +99,7 @@ class FakeEngineeringConsoleProvider:
         self.calls.append(("admit_build", task_id, workspace_id, user_id))
         return {
             "status": "admitted", "task_id": task_id, "workspace_id": workspace_id,
-            "job_id": "kdojob-test-1", "decision_id": "council-decision-1",
+            "job_id": "kdojob-test-1", "decision_id": "governance-decision-1",
             "admission_receipt_verified": True, "execution_started": False,
         }
 

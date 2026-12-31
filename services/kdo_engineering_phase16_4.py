@@ -448,7 +448,7 @@ def register_postgres_build_enqueue_contract(action_kernel: Any, queue: Postgres
                                               *, action_type: str = "kdo_engineering_build_enqueue") -> None:
     """Explicitly register the existing high-risk Action Kernel contract to PostgreSQL.
 
-    Registration is opt-in at application bootstrap. Council deliberation and the
+    Registration is opt-in at application bootstrap. governance deliberation and the
     canonical receipt verifier remain required by the Phase 16.3 admission path.
     """
     if not isinstance(queue, PostgresEngineeringBuildQueue):

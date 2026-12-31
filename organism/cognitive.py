@@ -1,8 +1,8 @@
 """Canonical cognitive decision plane for the organism.
 
-This is an orchestration boundary, not a second Council.  It combines the
-canonical organism state/goal contracts with the existing SafetyPolicy,
-ActionPolicy, CouncilOrchestrator and DecisionGate.  It never executes an
+This is an orchestration boundary, not a second decision authority.  It
+combines the canonical organism state/goal contracts with SafetyPolicy,
+ActionPolicy, Director governance and DecisionGate.  It never executes an
 external action and never grants authority beyond the goal/state policy.
 """
 from __future__ import annotations
@@ -13,11 +13,28 @@ import uuid
 
 from core.decision_gate import DecisionGate, DecisionSource
 from core.organism_state import OrganismState, OperatingMode
-from council.models import DecisionState, Proposal, RiskLevel
-from council.orchestration.council_orchestrator import CouncilOrchestrator
-from council.policies.action_policy import ActionPolicy, ActionClass
-from council.policies.safety_policy import SafetyPolicy
+from core.policies.action_policy import ActionPolicy, ActionClass
+from core.policies.safety_policy import SafetyPolicy
+from services.director.deliberation import (
+    GovernanceDecision,
+    GovernanceProposal,
+    DirectorGovernance,
+    RiskLevel,
+    get_director_governance,
+)
 from organism.goals import Goal
+
+
+def _confidence(result) -> float:
+    if result.is_approved:
+        return 1.0
+    if result.needs_escalation:
+        return 0.5
+    return 0.0
+
+
+def _lens_warnings(result) -> list[str]:
+    return [v.reason for v in result.lenses if v.verdict == "warn"]
 
 
 @dataclass(frozen=True)
@@ -26,7 +43,7 @@ class CognitiveDecision:
 
     workspace_id: str
     action_name: str
-    decision: DecisionState
+    decision: GovernanceDecision
     decision_id: Optional[str]
     correlation_id: str
     risk_level: RiskLevel
@@ -40,8 +57,8 @@ class CognitiveDecision:
     @property
     def executable(self) -> bool:
         return self.decision in {
-            DecisionState.APPROVED,
-            DecisionState.APPROVED_WITH_WARNINGS,
+            GovernanceDecision.APPROVED,
+            GovernanceDecision.APPROVED_WITH_WARNINGS,
         } and not self.requires_human_approval and not self.blocked and bool(self.decision_id)
 
 
@@ -51,12 +68,12 @@ class CognitiveDecisionPlane:
     def __init__(
         self,
         *,
-        council: Optional[CouncilOrchestrator] = None,
+        governance: Optional[DirectorGovernance] = None,
         decision_gate: Optional[DecisionGate] = None,
         action_policy: Optional[ActionPolicy] = None,
         safety_policy: Optional[SafetyPolicy] = None,
     ) -> None:
-        self.council = council or CouncilOrchestrator()
+        self.governance = governance or get_director_governance()
         self.decision_gate = decision_gate or DecisionGate()
         self.action_policy = action_policy or ActionPolicy()
         self.safety_policy = safety_policy or SafetyPolicy()
@@ -113,7 +130,7 @@ class CognitiveDecisionPlane:
         if human_required:
             warnings.append("human approval required; no autonomous authorization issued")
 
-        proposal = Proposal(
+        proposal = GovernanceProposal(
             action_name=action_name,
             source_engine="organism.cognitive",
             description=description,
@@ -131,8 +148,8 @@ class CognitiveDecisionPlane:
             risk_level=risk,
         )
 
-        result = await self.council.deliberate(proposal)
-        approved = result.decision in {DecisionState.APPROVED, DecisionState.APPROVED_WITH_WARNINGS}
+        result = self.governance.decide(proposal)
+        approved = result.decision in {GovernanceDecision.APPROVED, GovernanceDecision.APPROVED_WITH_WARNINGS}
 
         # Critical/human-gated outcomes are represented as escalation, never as
         # a decision that can accidentally flow into an executor.
@@ -140,15 +157,15 @@ class CognitiveDecisionPlane:
             return CognitiveDecision(
                 workspace_id=state.workspace_id,
                 action_name=action_name,
-                decision=DecisionState.ESCALATED,
+                decision=GovernanceDecision.ESCALATED,
                 decision_id=None,
                 correlation_id=correlation_id,
                 risk_level=result.risk_level,
-                confidence=result.confidence,
-                reason="Council approved, but policy requires human approval",
+                confidence=_confidence(result),
+                reason="Director governance approved, but policy requires human approval",
                 requires_human_approval=True,
-                warnings=tuple(warnings + list(result.warnings)),
-                metadata={"goal_id": goal.goal_id, "tier_used": result.tier_used},
+                warnings=tuple(warnings + _lens_warnings(result)),
+                metadata={"goal_id": goal.goal_id, "tier_used": result.risk_level.value},
             )
 
         if not approved:
@@ -159,15 +176,14 @@ class CognitiveDecisionPlane:
                 decision_id=None,
                 correlation_id=correlation_id,
                 risk_level=result.risk_level,
-                confidence=result.confidence,
-                reason="Council did not authorize the proposed action",
-                warnings=tuple(warnings + list(result.warnings)),
-                metadata={"goal_id": goal.goal_id, "tier_used": result.tier_used},
+                confidence=_confidence(result),
+                reason="Director governance did not authorize the proposed action",
+                warnings=tuple(warnings + _lens_warnings(result)),
+                metadata={"goal_id": goal.goal_id, "tier_used": result.risk_level.value},
             )
 
-        # Council is advisory. Return recommendation evidence only; no
-        # DecisionGate token is minted here. The Director must issue its own
-        # decision after weighing this evidence.
+        # Governance is advisory evidence. No DecisionGate token is minted
+        # here; the Director issues its own decision after weighing it.
         return CognitiveDecision(
             workspace_id=state.workspace_id,
             action_name=action_name,
@@ -175,14 +191,14 @@ class CognitiveDecisionPlane:
             decision_id=None,
             correlation_id=correlation_id,
             risk_level=result.risk_level,
-            confidence=result.confidence,
-            reason="Council recommended the action; Director decision required",
-            warnings=tuple(warnings + list(result.warnings)),
+            confidence=_confidence(result),
+            reason="Director governance recommended the action; Director decision required",
+            warnings=tuple(warnings + _lens_warnings(result)),
             metadata={
                 "goal_id": goal.goal_id,
-                "tier_used": result.tier_used,
+                "tier_used": result.risk_level.value,
                 "advisory_only": True,
-                "council_verdict": "approved",
+                "governance_verdict": "approved",
                 "decision_authority": "director",
             },
         )
@@ -215,7 +231,7 @@ class CognitiveDecisionPlane:
         return CognitiveDecision(
             workspace_id=state.workspace_id,
             action_name=action_name,
-            decision=DecisionState.BLOCKED,
+            decision=GovernanceDecision.BLOCKED,
             decision_id=None,
             correlation_id=correlation_id or uuid.uuid4().hex,
             risk_level=risk_level,

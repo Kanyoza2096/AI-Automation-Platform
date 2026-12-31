@@ -6,30 +6,33 @@ from core.decision_gate import DecisionGate
 from core.organism_state import OrganismState
 from organism.cognitive import CognitiveDecisionPlane
 from organism.goals import Goal, GoalPriority
-from council.models import DecisionState
+from services.director.deliberation import (
+    GovernanceDecision,
+    GovernanceResult,
+    RiskLevel,
+)
 
 
-class ApprovingCouncil:
-    async def deliberate(self, proposal):
-        from council.models import DeliberationResult, RiskLevel
-        return DeliberationResult(
+class ApprovingGovernance:
+    def decide(self, proposal):
+        return GovernanceResult(
+            decision=GovernanceDecision.APPROVED,
+            risk_level=proposal.risk_level or RiskLevel.MEDIUM,
+            reason="governance approved",
             proposal_id=proposal.id,
-            decision=DecisionState.APPROVED,
-            approve_ratio=1.0,
-            reject_ratio=0.0,
-            quorum_ratio=1.0,
-            confidence=0.91,
-            risk_level=proposal.risk_level,
-            tier_used=2,
+            workspace_id=proposal.workspace_id,
         )
 
 
-class RejectingCouncil(ApprovingCouncil):
-    async def deliberate(self, proposal):
-        result = await super().deliberate(proposal)
-        result.decision = DecisionState.REJECTED
-        result.confidence = 0.88
-        return result
+class RejectingGovernance(ApprovingGovernance):
+    def decide(self, proposal):
+        return GovernanceResult(
+            decision=GovernanceDecision.REJECTED,
+            risk_level=proposal.risk_level or RiskLevel.MEDIUM,
+            reason="governance rejected",
+            proposal_id=proposal.id,
+            workspace_id=proposal.workspace_id,
+        )
 
 
 def state(**kwargs):
@@ -48,9 +51,9 @@ def goal(authority="execute"):
 
 
 @pytest.mark.asyncio
-async def test_approved_council_action_returns_advisory_evidence_only():
+async def test_approved_governance_action_returns_advisory_evidence_only():
     gate = DecisionGate()
-    plane = CognitiveDecisionPlane(council=ApprovingCouncil(), decision_gate=gate)
+    plane = CognitiveDecisionPlane(governance=ApprovingGovernance(), decision_gate=gate)
     result = await plane.evaluate(state=state(), goal=goal(), action_name="schedule_content")
     assert result.executable is False
     assert result.decision_id is None
@@ -61,48 +64,48 @@ async def test_approved_council_action_returns_advisory_evidence_only():
 
 @pytest.mark.asyncio
 async def test_suggest_goal_cannot_authorize_execution():
-    plane = CognitiveDecisionPlane(council=ApprovingCouncil())
+    plane = CognitiveDecisionPlane(governance=ApprovingGovernance())
     result = await plane.evaluate(state=state(), goal=goal("suggest"), action_name="schedule_content")
-    assert result.decision == DecisionState.BLOCKED
+    assert result.decision == GovernanceDecision.BLOCKED
     assert result.blocked is True
     assert result.decision_id is None
 
 
 @pytest.mark.asyncio
-async def test_forbidden_action_is_blocked_before_council():
-    class ExplodingCouncil:
-        async def deliberate(self, proposal):
-            raise AssertionError("Council must not receive forbidden actions")
-    plane = CognitiveDecisionPlane(council=ExplodingCouncil())
+async def test_forbidden_action_is_blocked_before_governance():
+    class ExplodingGovernance:
+        def decide(self, proposal):
+            raise AssertionError("Governance must not receive forbidden actions")
+    plane = CognitiveDecisionPlane(governance=ExplodingGovernance())
     result = await plane.evaluate(state=state(), goal=goal(), action_name="disable_security_controls")
-    assert result.decision == DecisionState.BLOCKED
+    assert result.decision == GovernanceDecision.BLOCKED
     assert "forbidden" in result.reason
 
 
 @pytest.mark.asyncio
 async def test_quarantined_state_cannot_execute():
-    plane = CognitiveDecisionPlane(council=ApprovingCouncil())
+    plane = CognitiveDecisionPlane(governance=ApprovingGovernance())
     result = await plane.evaluate(
         state=state(security_posture=0.2), goal=goal(), action_name="schedule_content"
     )
-    assert result.decision == DecisionState.BLOCKED
+    assert result.decision == GovernanceDecision.BLOCKED
     assert result.decision_id is None
 
 
 @pytest.mark.asyncio
 async def test_human_required_action_escalates_without_gate_authorization():
     gate = DecisionGate()
-    plane = CognitiveDecisionPlane(council=ApprovingCouncil(), decision_gate=gate)
+    plane = CognitiveDecisionPlane(governance=ApprovingGovernance(), decision_gate=gate)
     result = await plane.evaluate(state=state(), goal=goal(), action_name="change_billing")
-    assert result.decision == DecisionState.ESCALATED
+    assert result.decision == GovernanceDecision.ESCALATED
     assert result.requires_human_approval is True
     assert result.decision_id is None
 
 
 @pytest.mark.asyncio
-async def test_council_rejection_never_issues_gate_decision():
+async def test_governance_rejection_never_issues_gate_decision():
     gate = DecisionGate()
-    plane = CognitiveDecisionPlane(council=RejectingCouncil(), decision_gate=gate)
+    plane = CognitiveDecisionPlane(governance=RejectingGovernance(), decision_gate=gate)
     result = await plane.evaluate(state=state(), goal=goal(), action_name="schedule_content")
-    assert result.decision == DecisionState.REJECTED
+    assert result.decision == GovernanceDecision.REJECTED
     assert result.decision_id is None

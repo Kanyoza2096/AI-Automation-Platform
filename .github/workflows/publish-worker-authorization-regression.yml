@@ -3,7 +3,8 @@ name: Publish worker authorization regression
 on:
   pull_request:
     paths:
-      - "services/publish_worker.py"
+      - "services/publish_orchestration.py"
+      - "tests/test_governed_publish_decision_required.py"
       - "core/director_workload_identity.py"
       - "services/director/workload_identity_api.py"
       - "services/director/api.py"
@@ -50,10 +51,9 @@ jobs:
           python -m py_compile services/director/workload_identity_api.py
           python -m py_compile services/director/api.py
           python -m py_compile services/v71_19_agent_registry_postgres_repository.py
-          python -m py_compile services/publish_worker.py
       - name: Run Director identity and publish authorization regressions
         run: |
           python -m pytest -q tests/test_director_workload_identity.py
           python -m pytest -q tests/test_director_workload_identity_api.py
           python -m pytest -q tests/test_director_auth_boundary.py
-          python -m pytest -q tests/test_staging_e2e_publish.py -k "publish_worker"
+          python -m pytest -q tests/test_governed_publish_decision_required.py

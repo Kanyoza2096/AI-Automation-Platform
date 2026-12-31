@@ -6,7 +6,7 @@ Wires organs onto UnifiedEventBus so one correlation_id can travel:
   condition.changed
        → director.proposal
        → action.proposed  (Reflex evaluates)
-       → council.decided  (if not blocked and risk > trivial)
+       → governance.decided  (if not blocked and risk > trivial)
        → job.* / post.published
        → pulse.* / memory
        → dream.insight
@@ -20,7 +20,7 @@ Canonical event names (prefer these for new publishers):
   condition.changed
   director.proposal | director.briefing
   action.proposed
-  council.decided
+  governance.decided
   job.completed | job.failed
   post.published | content.failed
   dream.insight
@@ -100,7 +100,7 @@ CANONICAL_EVENTS = frozenset({
     "director.proposal",
     "director.briefing",
     "action.proposed",
-    "council.decided",
+    "governance.decided",
     "job.completed",
     "job.failed",
     "post.published",
@@ -144,7 +144,7 @@ class SynapseMatrix:
     """
     Registers the organism closed-loop handlers on UnifiedEventBus.
 
-    Does not replace Director/Council/Pulse internals — it connects them.
+    Does not replace Director/Pulse internals — it connects them.
     """
 
     VERSION = "1.1.0"
@@ -161,7 +161,7 @@ class SynapseMatrix:
             "events_seen": 0,
             "proposals_routed": 0,
             "reflex_blocks": 0,
-            "council_decisions": 0,
+            "governance_decisions": 0,
             "publishes_observed": 0,
             "events_rejected": 0,
         }
@@ -193,7 +193,7 @@ class SynapseMatrix:
             ("director.proposal", self._on_director_proposal),
             ("action.proposed", self._on_action_proposed),
             ("publish_request", self._on_action_proposed),
-            ("council.decided", self._on_council_decided),
+            ("governance.decided", self._on_governance_decided),
             ("reflex.fired", self._on_reflex),
             ("reflex.triggered", self._on_reflex),
             ("post.published", self._on_post_published),
@@ -446,7 +446,7 @@ class SynapseMatrix:
         )
 
     async def _on_director_proposal(self, payload: Dict[str, Any] = None, **kwargs) -> None:
-        """Director proposal → action.proposed for Reflex + Council path.
+        """Director proposal → action.proposed for Reflex + governance path.
 
         v1.1: validates that `action_name` corresponds to a real handler
         before forwarding. Unknown or missing actions are dropped (counted
@@ -494,7 +494,7 @@ class SynapseMatrix:
 
     async def _on_action_proposed(self, payload: Dict[str, Any] = None, **kwargs) -> None:
         """
-        action.proposed → Reflex first; if blocked stop; else Council or auto-approve.
+        action.proposed → Reflex first; if blocked stop; else governance review or auto-approve.
         """
         payload = _unwrap_event(payload, kwargs)
         self._stats["events_seen"] += 1
@@ -547,7 +547,7 @@ class SynapseMatrix:
                 reason=block_reason or "reflex_block",
             )
             await self._publish(
-                "council.decided",
+                "governance.decided",
                 {
                     **decision.to_dict(),
                     "action": action_name,
@@ -579,9 +579,9 @@ class SynapseMatrix:
                     "authority_owner": "director",
                 },
             )
-            self._stats["council_decisions"] += 1
+            self._stats["governance_decisions"] += 1
             await self._publish(
-                "council.decided",
+                "governance.decided",
                 {
                     **decision.to_dict(),
                     "action": action_name,
@@ -615,9 +615,9 @@ class SynapseMatrix:
                         "authority_owner": "director",
                     },
                 )
-                self._stats["council_decisions"] += 1
+                self._stats["governance_decisions"] += 1
                 await self._publish(
-                    "council.decided",
+                    "governance.decided",
                     {
                         **decision.to_dict(),
                         "action": action_name,
@@ -634,19 +634,19 @@ class SynapseMatrix:
         except Exception:
             pass
 
-        # ── Medium+ → Council ─────────────────────────────────────────
-        council_result = await self._deliberate_council(payload, ws, corr, action_name, risk)
-        self._stats["council_decisions"] += 1
+        # ── Medium+ → Director governance ────────────────────────────
+        governance_result = await self._deliberate_governance(payload, ws, corr, action_name, risk)
+        self._stats["governance_decisions"] += 1
         await self._publish(
-            "council.decided",
-            council_result,
+            "governance.decided",
+            governance_result,
             source="synapses",
             workspace_id=ws,
             correlation_id=corr,
-            decision_id=council_result.get("decision_id"),
+            decision_id=governance_result.get("decision_id"),
         )
 
-    async def _deliberate_council(
+    async def _deliberate_governance(
         self,
         payload: Dict[str, Any],
         ws: str,
@@ -657,32 +657,25 @@ class SynapseMatrix:
         from core.decision_gate import decision_gate, DecisionSource
 
         approved = False
-        reason = "council_deliberation_required"
+        reason = "governance_deliberation_required"
         votes = []
         confidence = 0.0
 
         try:
-            from council.engine import DemocracyEngine
-            from council.models import Proposal, RiskLevel
+            from services.director.deliberation import GovernanceProposal, RiskLevel, get_director_governance
 
-            engine = None
-            # Phase C — prefer this workspace's Council
+            governance = None
             try:
                 from core.organism import organism_registry
                 org = organism_registry.get(ws)
-                if org and org.council is not None:
-                    engine = org.council
+                if org and org.governance is not None:
+                    governance = org.governance
                     org.touch()
                     org.stats["decisions"] = org.stats.get("decisions", 0) + 1
             except Exception:
                 pass
-            if engine is None and self._container:
-                try:
-                    engine = self._container.try_resolve(DemocracyEngine)
-                except Exception:
-                    pass
-            if engine is None:
-                engine = DemocracyEngine()
+            if governance is None:
+                governance = get_director_governance()
 
             risk_map = {
                 "trivial": RiskLevel.TRIVIAL,
@@ -691,47 +684,34 @@ class SynapseMatrix:
                 "high": RiskLevel.HIGH,
                 "critical": RiskLevel.CRITICAL,
             }
-            proposal = Proposal(
-                id=payload.get("proposal_id") or f"prop_{uuid.uuid4().hex[:10]}",
+            proposal = GovernanceProposal(
                 action_name=action_name,
                 source_engine="synapses",
-                risk_level=risk_map.get(risk, RiskLevel.MEDIUM),
+                proposal_type=str(payload.get("proposal_type") or "general"),
+                description=str(payload.get("description") or payload.get("reason") or ""),
+                metadata={"workspace_id": ws, "correlation_id": corr},
                 workspace_id=ws,
-                payload=payload,
-            ) if _proposal_supports_workspace() else Proposal(
-                id=payload.get("proposal_id") or f"prop_{uuid.uuid4().hex[:10]}",
-                action_name=action_name,
-                source_engine="synapses",
                 risk_level=risk_map.get(risk, RiskLevel.MEDIUM),
             )
 
-            result = await engine.deliberate(proposal)
-            decision_state = getattr(result, "decision", None)
-            approved = str(getattr(decision_state, "value", decision_state)).lower() in (
-                "approved",
-                "approved_with_warnings",
-                "DecisionState.APPROVED",
-            ) or "APPROVED" in str(decision_state).upper()
-            confidence = float(getattr(result, "confidence", 0.7) or 0.7)
-            reason = "council_deliberation"
+            result = governance.decide(proposal)
+            approved = result.is_approved
+            confidence = 1.0 if result.is_approved else (0.5 if result.needs_escalation else 0.0)
+            reason = "governance_deliberation"
             votes = [
-                {
-                    "persona": getattr(v, "persona_name", getattr(v, "name", "unknown")),
-                    "vote": getattr(v, "vote", None),
-                    "confidence": getattr(v, "confidence", None),
-                }
-                for v in (getattr(result, "votes", None) or [])
+                {"lens": v.lens, "vote": v.verdict, "reason": v.reason}
+                for v in result.lenses
             ]
         except Exception as exc:
-            logger.warning("Council deliberation fallback: %s", exc)
+            logger.warning("Director governance fallback: %s", exc)
             # Governance infrastructure failure is never an approval signal.
             # Low/trivial actions have already been handled by the explicit
-            # low-risk branch above; every action reaching Council fails closed.
+            # low-risk branch above; every action reaching this point fails closed.
             approved = False
             confidence = 0.0
-            reason = f"council_unavailable_fail_closed:{type(exc).__name__}"
+            reason = f"governance_unavailable_fail_closed:{type(exc).__name__}"
 
-        # Council is advisory evidence. It never mints or approves authority.
+        # Governance is advisory evidence. It never mints or approves authority.
         # Medium/high actions therefore remain blocked until the Director
         # issues its own explicit decision through the governed path.
         decision = decision_gate.issue(
@@ -746,7 +726,7 @@ class SynapseMatrix:
             metadata={
                 "confidence": confidence,
                 "advisory_only": True,
-                "council_verdict": "approved" if approved else "not_approved",
+                "governance_verdict": "approved" if approved else "not_approved",
             },
         )
         return {
@@ -757,7 +737,7 @@ class SynapseMatrix:
             "confidence": confidence,
         }
 
-    async def _on_council_decided(self, payload: Dict[str, Any] = None, **kwargs) -> None:
+    async def _on_governance_decided(self, payload: Dict[str, Any] = None, **kwargs) -> None:
         payload = _unwrap_event(payload, kwargs)
         self._stats["events_seen"] += 1
         approved = payload.get("approved")
@@ -767,13 +747,13 @@ class SynapseMatrix:
             # the original record for diagnosis while marking the propagation
             # invalid and fail closed.
             logger.error(
-                "Invalid council.decided approval state id=%s approved=%r ws=%s",
+                "Invalid governance.decided approval state id=%s approved=%r ws=%s",
                 payload.get("decision_id"), approved, self._ws(payload),
             )
             payload = {**payload, "approved": False, "approval_state": "invalid_missing_or_non_boolean"}
 
         logger.info(
-            "Synapse council.decided id=%s approved=%s ws=%s",
+            "Synapse governance.decided id=%s approved=%s ws=%s",
             payload.get("decision_id"),
             payload.get("approved"),
             self._ws(payload),
@@ -885,16 +865,6 @@ class SynapseMatrix:
             workspace_id=self._ws(payload),
             correlation_id=self._corr(payload),
         )
-
-
-def _proposal_supports_workspace() -> bool:
-    try:
-        from council.models import Proposal
-        import inspect
-        sig = inspect.signature(Proposal)
-        return "workspace_id" in sig.parameters
-    except Exception:
-        return False
 
 
 # Module singleton for lifecycle

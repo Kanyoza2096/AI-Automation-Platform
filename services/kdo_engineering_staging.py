@@ -60,7 +60,7 @@ def preflight_staging_receipt_schema(db: Any) -> dict[str, Any]:
         "blockers": blockers,
         "limitations": [
             "zero_row_select_does_not_prove_tenant_row_visibility",
-            "live_council_and_action_kernel_lifecycle_not_executed",
+            "live_governance_and_action_kernel_lifecycle_not_executed",
         ],
     }
 

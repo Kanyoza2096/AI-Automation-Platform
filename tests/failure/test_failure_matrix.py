@@ -52,7 +52,7 @@ async def test_outbox_failure_does_not_simulate_success():
         gate.return_value = decision
         with patch("domain.publishing.canonical_pipeline._guardian_evaluate", new=AsyncMock(return_value={"status": "allow"})), \
              patch("domain.publishing.canonical_pipeline._metabolism_check", new=AsyncMock(return_value={"status": "ok"})), \
-             patch("domain.publishing.canonical_pipeline._council_deliberate", new=AsyncMock(return_value={"status": "skipped"})), \
+             patch("domain.publishing.canonical_pipeline._director_deliberate", new=AsyncMock(return_value={"status": "skipped"})), \
              patch("core.publish_outbox.publish_outbox") as obx:
             obx.enqueue.side_effect = RuntimeError("db down")
             result = await run_canonical_publish(

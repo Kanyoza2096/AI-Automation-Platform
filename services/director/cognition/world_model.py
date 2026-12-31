@@ -37,7 +37,6 @@ _STATUS_SEVERITY = {
 # passing a different non_blocking_sources collection to build_world_model().
 DEFAULT_NON_BLOCKING_OBSERVER_SOURCES = frozenset({
     "website_integration_events",
-    "card_renderer",
     "plugin_registry",
 })
 

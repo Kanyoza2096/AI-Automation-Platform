@@ -1,7 +1,7 @@
 """Staging readiness and end-to-end governance regression tests.
 
 These tests use deterministic fixtures; they do not claim to exercise live
-staging credentials, production RLS, or a deployed Council service.
+staging credentials, production RLS, or a deployed governance service.
 """
 from types import SimpleNamespace
 
@@ -12,7 +12,7 @@ from services.action_kernel import ActionContract, ActionKernel
 from services.governed_decision_binding import resolve_or_mint_director_decision
 from services.kdo_engineering_staging import preflight_staging_receipt_schema, validate_staging_scope
 from services.kdo_engineering_governed_actions import (
-    GovernedEngineeringActionError, execute_council_governed_engineering_action,
+    GovernedEngineeringActionError, execute_governed_engineering_action,
 )
 
 TASK = {"tenant_id": "tenant-staging", "workspace_id": "workspace-staging", "task_id": "task-staging"}
@@ -97,7 +97,7 @@ def test_staging_preflight_is_read_only_and_checks_both_receipt_tables():
     assert result["read_only"] is True
     assert result["checks"]["action_outbox"]["columns_checked"] == 7
     assert result["checks"]["external_execution_ledger"]["columns_checked"] == 6
-    assert "live_council_and_action_kernel_lifecycle_not_executed" in result["limitations"]
+    assert "live_governance_and_action_kernel_lifecycle_not_executed" in result["limitations"]
 
 
 def test_staging_preflight_fails_closed_when_one_table_is_unavailable():
@@ -148,24 +148,24 @@ async def test_full_governed_lifecycle_executes_once_and_verifies_receipt():
                 and scope["decision_id"].startswith("dec_")
                 and bool(receipt["execution_id"]) and bool(receipt["intent_id"]))
 
-    result = await execute_council_governed_engineering_action(
+    result = await execute_governed_engineering_action(
         task=TASK, action_type="engineering_staging_probe", parameters=parameters,
         agent_id="staging-agent", tool_name="staging-probe", objective="Validate staging integration",
         action_kernel=kernel, director_decision_id=director_decision.decision_id,
         director_approved_by="staging-reviewer",
-        council_deliberate=approve, receipt_verifier=verify,
+        governance_deliberate=approve, receipt_verifier=verify,
         idempotency_key=idempotency_key,
     )
     assert result["status"] == "succeeded", result
     assert result["receipt_verified"] is True
-    assert result["council_decision_id"] == "stage-decision-1"
+    assert result["governance_decision_id"] == "stage-decision-1"
     assert result["decision_id"] != "stage-decision-1"
-    replay = await execute_council_governed_engineering_action(
+    replay = await execute_governed_engineering_action(
         task=TASK, action_type="engineering_staging_probe", parameters=parameters,
         agent_id="staging-agent", tool_name="staging-probe", objective="Retry the same staging request",
         action_kernel=kernel, director_decision_id=director_decision.decision_id,
         director_approved_by="staging-reviewer",
-        council_deliberate=approve, receipt_verifier=verify,
+        governance_deliberate=approve, receipt_verifier=verify,
         idempotency_key=idempotency_key,
     )
     assert replay["status"] == "succeeded"
@@ -183,10 +183,10 @@ async def test_denial_does_not_invoke_action_handler():
         return {"status": "succeeded", "provider_object_id": "should-not-exist"}
     kernel.register(ActionContract(action_type="engineering_staging_probe", handler=handler))
     with pytest.raises(GovernedEngineeringActionError, match="director_authorization_required"):
-        await execute_council_governed_engineering_action(
+        await execute_governed_engineering_action(
             task=TASK, action_type="engineering_staging_probe", parameters={},
             agent_id="staging-agent", tool_name="staging-probe", objective="Denial test",
-            action_kernel=kernel, council_deliberate=lambda **kwargs: decision(False),
+            action_kernel=kernel, governance_deliberate=lambda **kwargs: decision(False),
             receipt_verifier=lambda scope, receipt: True,
         )
     assert calls == []
@@ -207,12 +207,12 @@ async def test_uncertain_handler_outcome_never_becomes_verified_success():
     director_decision = _director_decision(
         kernel, parameters=parameters, action_type="engineering_staging_probe",
     )
-    result = await execute_council_governed_engineering_action(
+    result = await execute_governed_engineering_action(
         task=TASK, action_type="engineering_staging_probe", parameters=parameters,
         agent_id="staging-agent", tool_name="staging-probe", objective="Recovery test",
         action_kernel=kernel, director_decision_id=director_decision.decision_id,
         director_approved_by="staging-reviewer",
-        council_deliberate=lambda **kwargs: decision(),
+        governance_deliberate=lambda **kwargs: decision(),
         receipt_verifier=lambda scope, receipt: True,
     )
     assert result["status"] == "uncertain"

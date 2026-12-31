@@ -2,7 +2,7 @@
 
 The quality pipeline has a synchronous policy callback. This adapter bridges that
 callback to the async Director-authorized Action Kernel workflow without
-accepting caller-supplied decisions. Council deliberation is not required and is
+accepting caller-supplied decisions. governance deliberation is not required and is
 not invoked here. It records a durable authorization action before the pipeline
 performs its separately bounded operation. The receipt proves authorization only;
 the operation's own result/evidence must still be collected independently.
@@ -21,7 +21,7 @@ from typing import Any
 
 from services.action_kernel import ActionContract
 from services.kdo_engineering_governed_actions import (
-    execute_council_governed_engineering_action,
+    execute_governed_engineering_action,
 )
 from services.kdo_engineering_receipts import build_durable_action_receipt_verifier
 
@@ -48,10 +48,10 @@ def _valid_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-class CouncilActionKernelWorkerAuthorizer:
+class ActionKernelWorkerAuthorizer:
     """Authorize each worker operation through the Director-authorized Action Kernel.
 
-    The class name is retained for compatibility. Council deliberation is not
+    The class name is retained for compatibility. governance deliberation is not
     part of this path. This adapter deliberately refuses an in-memory Action
     Kernel. The supplied kernel must use the same authoritative database that
     stores action_outbox and external_execution_ledger.
@@ -77,7 +77,7 @@ class CouncilActionKernelWorkerAuthorizer:
         if metadata is None:
             def authorize_handler(parameters: Mapping[str, Any], _intent: Any) -> dict[str, Any]:
                 # Revalidate the exact active lease inside Action Kernel execution,
-                # after Council deliberation and immediately before recording approval.
+                # after governance deliberation and immediately before recording approval.
                 bound = self._execution_context.get()
                 if not bound:
                     raise GovernedWorkerAuthorizationError("worker_execution_context_missing")
@@ -302,7 +302,7 @@ class CouncilActionKernelWorkerAuthorizer:
                 },
             )
             with self._lock:
-                result = asyncio.run(execute_council_governed_engineering_action(
+                result = asyncio.run(execute_governed_engineering_action(
                     task=safe_task,
                     action_type=ACTION_TYPE,
                     parameters=parameters,
@@ -327,8 +327,8 @@ class CouncilActionKernelWorkerAuthorizer:
         )
 
 
-def build_council_action_kernel_worker_authorizer(
+def build_action_kernel_worker_authorizer(
     action_kernel: Any, *, event_store: Any = None,
-) -> CouncilActionKernelWorkerAuthorizer:
+) -> ActionKernelWorkerAuthorizer:
     """Construct the production worker authorizer; fails if durable governance is absent."""
-    return CouncilActionKernelWorkerAuthorizer(action_kernel, event_store=event_store)
+    return ActionKernelWorkerAuthorizer(action_kernel, event_store=event_store)

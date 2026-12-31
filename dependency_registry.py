@@ -58,8 +58,6 @@ v16.1 CHANGES (preserved):
   - ADDED: AutonomousLoop registration (from core)
 
 V1.6 CHANGES (preserved):
-  - ADDED: CouncilOrchestrator registration so the canonical publish
-    pipeline (domain.publishing.canonical_pipeline._council_deliberate)
     can resolve it.
 """
 
@@ -234,10 +232,10 @@ def _bind_condition_engine(c: ServiceContainer) -> None:
             brand_id = plan.brand_id
             params = plan.parameters or {}
 
-            # Council gate
+            # Director governance gate
             try:
-                from council.integration import deliberate_action
-                council_decision = await deliberate_action(
+                from services.director.deliberation import deliberate_action
+                governance_decision = await deliberate_action(
                     action_name=action,
                     source_engine="condition_engine",
                     description=getattr(plan, "reason", None) or f"Execute {action}",
@@ -246,26 +244,27 @@ def _bind_condition_engine(c: ServiceContainer) -> None:
                         if action in {"run_experiment", "increase_similar_content"}
                         else "content_creation"
                     ),
-                    metadata={"brand_id": brand_id},
+                    metadata={"brand_id": brand_id, "workspace_id": params.get("workspace_id", "")},
                     action_params=params,
+                    workspace_id=str(params.get("workspace_id") or ""),
                 )
-                if council_decision.is_blocked:
+                if governance_decision.is_blocked:
                     return {
                         "success": False,
                         "blocked": True,
-                        "reason": council_decision.reason,
-                        "council": council_decision.to_dict(),
+                        "reason": governance_decision.reason,
+                        "governance": governance_decision.to_dict(),
                     }
-                if council_decision.needs_escalation:
+                if governance_decision.needs_escalation:
                     return {
                         "success": False,
                         "escalated": True,
-                        "reason": council_decision.reason,
-                        "council": council_decision.to_dict(),
+                        "reason": governance_decision.reason,
+                        "governance": governance_decision.to_dict(),
                     }
             except Exception as exc:
-                logger.error("Condition Engine Council gate failed closed: %s", exc)
-                return {"success": False, "error": "council_gate_unavailable"}
+                logger.error("Condition Engine governance gate failed closed: %s", exc)
+                return {"success": False, "error": "governance_gate_unavailable"}
 
             try:
                 if action == "increase_similar_content":
@@ -395,12 +394,12 @@ def _bind_director(c: ServiceContainer) -> None:
             except Exception as exc:
                 logger.warning("Scheduler publish path failed: %s", exc)
                 err = str(exc)
-                if any(tok in err for tok in ("CouncilDecision", "dissent", "decision_id", "AttributeError")):
+                if any(tok in err for tok in ("GovernanceResult", "dissent", "decision_id", "AttributeError")):
                     return {
                         "ok": False,
                         "service": "brand_scheduler",
                         "error": err,
-                        "note": "publish_path_aborted_council_or_decision_error",
+                        "note": "publish_path_aborted_governance_or_decision_error",
                     }
 
             topic = params.get("topic")
@@ -863,25 +862,22 @@ def _register_intelligence_layer(c: ServiceContainer, bindings: list[BindingMeta
         )
     )
 
-    # ✅ V1.6 — Register CouncilOrchestrator so the canonical publish pipeline
-    # can resolve it in `_council_deliberate`.
+    # Register the Director governance authority so callers resolve a single
+    # decision plane instead of constructing their own.
     try:
-        from council.orchestration.council_orchestrator import CouncilOrchestrator
-        _council_orchestrator = CouncilOrchestrator()
-        c.register_instance(CouncilOrchestrator, _council_orchestrator)
-        logger.info(
-            "✅ CouncilOrchestrator registered (version=%s, personas=%d)",
-            _council_orchestrator.VERSION,
-            len(_council_orchestrator._personas),
-        )
+        from services.director.deliberation import DirectorGovernance
+
+        _governance = DirectorGovernance()
+        c.register_instance(DirectorGovernance, _governance)
+        logger.info("Director governance registered (lenses=%s)", _governance.members)
     except Exception as exc:
-        logger.warning("CouncilOrchestrator registration failed: %s", exc)
+        logger.warning("Director governance registration failed: %s", exc)
     bindings.append(
         BindingMetadata(
-            "CouncilOrchestrator",
+            "DirectorGovernance",
             ServiceCriticality.REQUIRED,
             has_fallback=False,
-            description="Weighted-vote deliberation engine (12 personas)",
+            description="Risk-tiered governance decision plane (specialist lenses)",
         )
     )
 

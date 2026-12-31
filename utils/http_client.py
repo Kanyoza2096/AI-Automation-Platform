@@ -36,6 +36,7 @@ import logging
 import threading
 import time
 from typing import Optional
+from core.ssrf_guard import guard_outbound_url
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -143,6 +144,7 @@ class HttpClient:
         backoff_base: float = 1.0,
         circuit_breaker_threshold: int = 10,
         circuit_breaker_ttl: float = 30.0,
+        allow_private_hosts: bool = False,
     ):
         self.name             = name
         self.base_url         = base_url.rstrip("/")
@@ -150,6 +152,7 @@ class HttpClient:
         self._max_retries     = max_retries
         self._backoff_base    = backoff_base
         self._cb              = _CircuitBreaker(circuit_breaker_threshold, circuit_breaker_ttl)
+        self._allow_private_hosts = allow_private_hosts
 
         self._session = requests.Session()
         if default_headers:
@@ -202,6 +205,7 @@ class HttpClient:
         return f"{self.base_url}/{url.lstrip('/')}" if self.base_url else url
 
     def _request(self, method: str, url: str, **kwargs) -> requests.Response:
+        guard_outbound_url(self._resolve(url), allow_private_hosts=self._allow_private_hosts)
         full_url = self._resolve(url)
         timeout  = kwargs.pop("timeout", self._default_timeout)
         last_exc: Optional[Exception] = None
@@ -315,6 +319,7 @@ class AsyncHttpClient:
         default_headers: Optional[dict] = None,
         max_retries: int = 2,
         backoff_base: float = 0.5,
+        allow_private_hosts: bool = False,
     ):
         self.name = name
         self.base_url = (base_url or "").rstrip("/")
@@ -322,6 +327,7 @@ class AsyncHttpClient:
         self.default_headers = default_headers or {}
         self._max_retries = max_retries
         self._backoff_base = backoff_base
+        self._allow_private_hosts = allow_private_hosts
         self._client = None
 
     def _url(self, path: str) -> str:
@@ -340,6 +346,7 @@ class AsyncHttpClient:
         return self._client
 
     async def request(self, method: str, url: str, **kwargs):
+        guard_outbound_url(self._url(url), allow_private_hosts=self._allow_private_hosts)
         import asyncio
         import httpx
 

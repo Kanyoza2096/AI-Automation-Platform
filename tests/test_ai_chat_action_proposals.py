@@ -88,7 +88,7 @@ def test_content_handoff_only_stages_a_topic_candidate():
 
 def test_read_only_engines_never_receive_mutation_proposals():
     gateway = FakeGateway(_proposal())
-    for engine in ("general", "council", "ai_brain"):
+    for engine in ("general", "governance", "ai_brain"):
         result = asyncio.run(build_chat_action_proposal(
             gateway, workspace_id="ws-1", engine=engine,
             message="Please run a scan",

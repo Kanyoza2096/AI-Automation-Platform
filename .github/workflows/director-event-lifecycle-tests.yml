@@ -132,9 +132,9 @@ on:
       - "tests/test_health_monitor_observability.py"
       - "services/condition_engine/core.py"
       - "services/condition_engine/utils.py"
-      - "council/integration/condition_engine_integration.py"
+      - "services/director/deliberation/authority.py"
       - "tests/test_condition_engine_event_context.py"
-      - "tests/test_condition_engine_council_approval_fence.py"
+      - "tests/test_condition_engine_governance_approval_fence.py"
       - "api/engine_handoff_evidence.py"
       - "api/routers/ai_chat.py"
       - "tests/test_engine_handoff_evidence.py"
@@ -214,7 +214,7 @@ jobs:
             tests/security/test_shared_event_bus_safety.py \
             tests/services/test_director_event_delivery.py \
             tests/test_condition_engine_event_context.py \
-            tests/test_condition_engine_council_approval_fence.py \
+            tests/test_condition_engine_governance_approval_fence.py \
             tests/test_health_monitor_observability.py \
             tests/test_director_strategic_context.py \
             tests/test_director_strategic_planning.py \

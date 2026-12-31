@@ -15,7 +15,7 @@ import pytest
 from services.action_kernel import ActionContract, ActionKernel, build_default_action_kernel
 from services.kdo_engineering_worker_authorization import (
     ACTION_TYPE,
-    CouncilActionKernelWorkerAuthorizer,
+    ActionKernelWorkerAuthorizer,
 )
 from services.sector_brand_schedule_execution import (
     BRAND_UPDATE_POSTING_SCHEDULE,
@@ -109,7 +109,7 @@ def test_brand_schedule_contract_declares_decision_action():
 
 def test_engineering_worker_contract_declares_decision_action():
     kernel = ActionKernel(_FakeDurableDB(), allow_in_memory=False)
-    CouncilActionKernelWorkerAuthorizer(kernel)
+    ActionKernelWorkerAuthorizer(kernel)
     metadata = kernel.get_contract_metadata(ACTION_TYPE)
     assert metadata["inline_with_decision"] is True
     assert metadata["decision_action"] == ACTION_TYPE

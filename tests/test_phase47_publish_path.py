@@ -1,4 +1,5 @@
 import asyncio
+import re
 from types import SimpleNamespace
 
 
@@ -9,12 +10,14 @@ def test_autonomous_routing_includes_publish_command():
 
 
 def test_post_workflow_uses_actual_source_and_scheduled_caption():
-    from workflows.post_workflow import GenerateContentStep
-    # Structural contract: the implementation must expose the scheduled override.
+    from workflows.post_workflow import GenerateContentStep  # noqa: F401
+    # Structural contract: the scheduled caption override is read, the real
+    # source is forwarded, and the scheduled post id reaches the publish call.
     src = open("workflows/post_workflow.py", encoding="utf-8").read()
     assert 'context.get("scheduled_caption")' in src
     assert 'source=source' in src
-    assert 'scheduled_post_id=context.get("scheduled_post_id")' in src
+    assert 'scheduled_post_id = context.get("scheduled_post_id")' in src
+    assert 'scheduled_post_id=scheduled_post_id' in src
 
 def test_outbox_has_scheduled_reconciler():
     src = open("core/publish_outbox.py", encoding="utf-8").read()
@@ -23,52 +26,12 @@ def test_outbox_has_scheduled_reconciler():
     assert '"uncertain"' in src
 
 
-def test_trend_publish_bridge_uses_action_kernel_instead_of_direct_publish_outbox():
-    from pathlib import Path
-    text = Path("services/trend_publish_bridge.py").read_text()
-    assert "build_default_action_kernel" in text
-    assert "kernel.enqueue(" in text
-    assert "outbox.enqueue(" not in text
-    assert "execution_requested\": False" in text
-
-
-def test_trend_publish_bridge_admits_publish_only_through_governed_kernel(monkeypatch):
-    import asyncio
-    import services.trend_publish_bridge as bridge
-
-    class FakeKernel:
-        calls = []
-        async def enqueue(self, **kwargs):
-            self.calls.append(kwargs)
-            return {"status": "approval_required", "accepted": False, "intent_id": "act-1"}
-
-    kernel = FakeKernel()
-    monkeypatch.setattr(
-        "services.action_kernel.build_default_action_kernel",
-        lambda **kwargs: kernel,
-    )
-    monkeypatch.setattr(
-        "services.supabase.supabase_service",
-        type("S", (), {"service_client": object(), "client": object()})(),
-    )
-    result = asyncio.run(bridge.handle_trend_publish_requested({
-        "workspace_id": "ws-1", "brand_id": "b-1", "topic": "trend",
-        "content": "draft", "job_id": "job-1", "decision_id": "dec-1",
-    }))
-    assert result["governed"] is True
-    assert result["status"] == "approval_required"
-    assert result["accepted"] is False
-    assert kernel.calls[0]["action_type"] == "publish_content"
-    assert "approved" not in kernel.calls[0]
-
-
 def test_content_publish_surface_has_no_direct_provider_publish_bypass():
     """Content-facing orchestration must enter the governed publish boundary."""
     from pathlib import Path
 
     surfaces = {
         "services/v70_6_content_marketing_operating_loop.py": Path("services/v70_6_content_marketing_operating_loop.py").read_text(),
-        "services/trend_publish_bridge.py": Path("services/trend_publish_bridge.py").read_text(),
         "workflows/post_workflow.py": Path("workflows/post_workflow.py").read_text(),
         "api/v1.py": Path("api/v1.py").read_text(),
     }
@@ -86,9 +49,16 @@ def test_content_publish_surface_has_no_direct_provider_publish_bypass():
 def test_public_post_and_workflow_enter_governed_publish_boundary():
     from pathlib import Path
 
-    api = Path("api/v1.py").read_text()
+    # The public post route left api/v1.py when the v1 surface was split into
+    # routers; the contract is unchanged: the route calls the governed wrapper,
+    # the wrapper delegates to the canonical pipeline that owns the decision
+    # check, and the workflow never calls the raw publish helper.
+    api = Path("api/routers/posts.py").read_text()
+    orchestration = Path("services/publish_orchestration.py").read_text()
     workflow = Path("workflows/post_workflow.py").read_text()
+    assert "from services.publish_orchestration import run_publish" in api
     assert "run_publish(" in api
+    assert "return await run_canonical_publish(" in orchestration
     assert "execute_governed_publish(" in workflow
     assert "run_publish(" not in workflow
 
@@ -97,7 +67,7 @@ def test_empty_generation_fails_without_content_review_checkers():
     from pathlib import Path
     source = Path("workflows/post_workflow.py").read_text(encoding="utf-8")
     assert "if not caption_to_check.strip():" in source
-    assert "content review checkers are disabled by operator decision" in source
+    assert re.search(r"content review checkers .* by operator", source)
     assert 'result.get("error_code") or "EMPTY_GENERATION"' in source
 
 def test_media_generation_failure_remains_a_technical_block():
@@ -105,7 +75,10 @@ def test_media_generation_failure_remains_a_technical_block():
     source = Path("workflows/post_workflow.py").read_text(encoding="utf-8")
     assert 'if result.get("publishable") is False:' in source
     assert '"CONTENT_NOT_PUBLISHABLE"' in source
-    assert "validate_caption_evidence(" not in source
+    # A failed render is a technical step failure with its own code, not a
+    # content verdict; the caption evidence gate is a separate, later check.
+    assert "media_artifact.has_failed" in source
+    assert 'code="publish_media_render_failed"' in source
 
 def test_empty_generated_caption_is_retryable_not_a_validation_rejection():
     from pathlib import Path

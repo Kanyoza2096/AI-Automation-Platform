@@ -118,7 +118,7 @@ def evaluate_workflow_admission(
 
     # Execute mode means "eligible to enter the existing governed engine", not
     # "approved to perform the side effect". High/critical still require the
-    # existing human/Council path and are never silently auto-approved here.
+    # existing human/governance path and are never silently auto-approved here.
     risk_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
     if risk_order.get(risk, 99) >= 2 or approval_reason in check_reasons:
         return WorkflowAdmissionDecision(
@@ -168,7 +168,7 @@ def assert_no_parallel_execution_path(metadata: Mapping[str, Any]) -> None:
     forbidden = {
         "provider_execute", "direct_provider_call", "connector_execute",
         "external_api_call", "bypass_action_kernel", "bypass_decision_gate",
-        "bypass_council", "shell_command", "raw_url_execution",
+        "bypass_council", "bypass_governance", "shell_command", "raw_url_execution",
     }
     found = sorted(k for k in metadata if str(k).lower() in forbidden)
     if found:

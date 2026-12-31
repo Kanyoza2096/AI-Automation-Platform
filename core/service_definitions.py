@@ -93,12 +93,6 @@ def _resolve_condition_engine(container):
 define_service("condition_engine", _resolve_condition_engine, critical=True)
 
 
-def _resolve_render_queue(container):
-    from core.render_queue import get_render_queue_if_initialized
-    return get_render_queue_if_initialized()
-
-define_service("render_queue", _resolve_render_queue, critical=False)
-
 
 def _resolve_task_queue(container):
     from workers.task_queue import TaskQueue
@@ -176,12 +170,6 @@ def _resolve_autonomous_content(container):
 
 define_service("autonomous_content", _resolve_autonomous_content, critical=False)
 
-
-def _resolve_card_renderer(container):
-    from services.rendering.engine import card_renderer
-    return card_renderer
-
-define_service("card_renderer", _resolve_card_renderer, critical=False)
 
 
 def _resolve_image_engine(container):

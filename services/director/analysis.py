@@ -106,11 +106,9 @@ class SystemTopology:
             "task_queue": (Sector.INFRA, 4),
             "job_service": (Sector.INFRA, 4),
             "plugin_registry": (Sector.INFRA, 3),
-            "render_queue": (Sector.CONTENT, 3),
             "event_recorder": (Sector.INFRA, 2),
             "ai_orchestrator": (Sector.HEALTH, 4),
             "content_engine": (Sector.CONTENT, 4),
-            "card_renderer": (Sector.CONTENT, 3),
             "meta_engine": (Sector.HEALTH, 4),
             "condition_engine": (Sector.LEARNING, 4),
             "director": (Sector.SELF, 5),
@@ -1091,7 +1089,6 @@ class FunctionObserver:
 
 ENGINE_REGISTRY = [
     ("services.content_engine", "content_engine", "content_engine", Sector.CONTENT),
-    ("services.card_renderer", "card_renderer", "card_renderer", Sector.CONTENT),
     ("services.condition_engine", "autonomous_engine", "condition_engine", Sector.LEARNING),
     ("services.email_service", "email_service", "email_service", Sector.CLIENTS),
     ("services.engagement_tracker", "engagement_tracker", "engagement_tracker", Sector.GROWTH),
@@ -1103,7 +1100,6 @@ ENGINE_REGISTRY = [
     ("services.job_stats_service", "get_job_stats_service", "job_stats_service", Sector.INFRA),
     ("plugins.base", "PluginRegistry", "plugin_registry", Sector.INFRA),
     ("core.event_bus", "EventBus", "event_bus", Sector.INFRA),
-    ("core.render_queue", "get_render_queue", "render_queue", Sector.CONTENT),
     ("services.image_engine", "generate_best_image", "image_engine", Sector.CONTENT),
     ("services.prompt_builder", "prompt_builder", "prompt_builder", Sector.CONTENT),
     ("services.health_monitor_service", "HealthMonitorService", "health_monitor", Sector.HEALTH),

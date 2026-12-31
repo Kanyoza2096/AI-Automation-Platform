@@ -22,7 +22,7 @@ def test_collaboration_engine_selection_rejects_unapproved_engines():
 def test_collaboration_engine_selection_rejects_more_than_four_engines():
     with pytest.raises(HTTPException) as exc:
         _normalize_collaboration_engines(
-            ["guardian", "ai_brain", "council", "content", "guardian"]
+            ["guardian", "ai_brain", "governance", "content", "guardian"]
         )
     assert exc.value.status_code == 422
 

@@ -12,8 +12,8 @@ from enum import Enum
 from typing import FrozenSet, Iterable, Mapping
 from uuid import uuid4
 
-from council.policies.action_policy import ActionClass, ActionPolicy
-from council.policies.autonomy_policy import AutonomyLevel, AutonomyPolicy
+from core.policies.action_policy import ActionClass, ActionPolicy
+from core.policies.autonomy_policy import AutonomyLevel, AutonomyPolicy
 from services.business_integration_platform import AutonomyMode, ConnectionState, ConnectorContract, IntegrationConnection
 from services.v69_connector_activation_registry import ConnectorRegistryRecord, RegistryState
 from services.v69_integration_evidence import EvidenceSink, emit
@@ -22,7 +22,9 @@ from services.v69_integration_evidence import EvidenceSink, emit
 class ApprovalLevel(str, Enum):
     NONE = "none"
     SUGGESTION = "suggestion"
-    COUNCIL = "council"
+    # Serialized value is historical: approvals persisted before the Council
+    # retirement keep resolving.
+    GOVERNANCE = "council"
     HUMAN = "human"
     FORBIDDEN = "forbidden"
 
@@ -36,7 +38,7 @@ class PolicyBlock(str, Enum):
     CERTIFICATION_MISSING = "certification_missing"
     POLICY_DENIED = "policy_denied"
     HUMAN_APPROVAL_REQUIRED = "human_approval_required"
-    COUNCIL_APPROVAL_REQUIRED = "council_approval_required"
+    GOVERNANCE_APPROVAL_REQUIRED = "governance_approval_required"
     AUTONOMY_INSUFFICIENT = "autonomy_insufficient"
     IRREVERSIBLE_ACTION = "irreversible_action"
     HIGH_RISK_ACTION = "high_risk_action"
@@ -49,7 +51,7 @@ class IntegrationPolicy:
     workspace_id: str
     allowed_actions: FrozenSet[str] = frozenset()
     denied_actions: FrozenSet[str] = frozenset()
-    council_actions: FrozenSet[str] = frozenset()
+    governance_actions: FrozenSet[str] = frozenset()
     human_actions: FrozenSet[str] = frozenset()
     forbidden_actions: FrozenSet[str] = frozenset()
     allow_autonomous_low_risk: bool = True
@@ -58,7 +60,7 @@ class IntegrationPolicy:
     def __post_init__(self) -> None:
         if not self.workspace_id.strip():
             raise ValueError(PolicyBlock.TENANT_MISMATCH.value)
-        overlap = (self.denied_actions | self.council_actions | self.human_actions | self.forbidden_actions) & self.allowed_actions
+        overlap = (self.denied_actions | self.governance_actions | self.human_actions | self.forbidden_actions) & self.allowed_actions
         if overlap:
             raise ValueError("policy_action_overlap")
 
@@ -141,15 +143,15 @@ class IntegrationPolicyPlane:
             level = self._base_level(risk, autonomy)
             if action in self.policy.human_actions:
                 level = self._max_level(level, ApprovalLevel.HUMAN)
-            elif action in self.policy.council_actions:
-                level = self._max_level(level, ApprovalLevel.COUNCIL)
+            elif action in self.policy.governance_actions:
+                level = self._max_level(level, ApprovalLevel.GOVERNANCE)
 
         # Never allow policy configuration to lower the platform's risk floor.
         if risk in {ActionClass.CRITICAL, ActionClass.IRREVERSIBLE}:
             level = ApprovalLevel.HUMAN if risk != ActionClass.IRREVERSIBLE else ApprovalLevel.FORBIDDEN if autonomy == AutonomyLevel.FORBIDDEN else ApprovalLevel.HUMAN
             reasons.append(PolicyBlock.IRREVERSIBLE_ACTION.value if risk == ActionClass.IRREVERSIBLE else PolicyBlock.HIGH_RISK_ACTION.value)
         elif risk == ActionClass.HIGH_RISK:
-            level = self._max_level(level, ApprovalLevel.HUMAN if autonomy == AutonomyLevel.HUMAN_APPROVAL else ApprovalLevel.COUNCIL)
+            level = self._max_level(level, ApprovalLevel.HUMAN if autonomy == AutonomyLevel.HUMAN_APPROVAL else ApprovalLevel.GOVERNANCE)
             reasons.append(PolicyBlock.HIGH_RISK_ACTION.value)
 
         if autonomy == AutonomyLevel.FORBIDDEN:
@@ -159,8 +161,8 @@ class IntegrationPolicyPlane:
             level = self._max_level(level, ApprovalLevel.HUMAN)
             reasons.append(PolicyBlock.HUMAN_APPROVAL_REQUIRED.value)
         elif autonomy == AutonomyLevel.COUNCIL_APPROVAL:
-            level = self._max_level(level, ApprovalLevel.COUNCIL)
-            reasons.append(PolicyBlock.COUNCIL_APPROVAL_REQUIRED.value)
+            level = self._max_level(level, ApprovalLevel.GOVERNANCE)
+            reasons.append(PolicyBlock.GOVERNANCE_APPROVAL_REQUIRED.value)
 
         # EXECUTE mode never bypasses required approval. Observe/suggest cannot execute.
         if self.connection.autonomy_mode != AutonomyMode.EXECUTE and level in {ApprovalLevel.NONE, ApprovalLevel.SUGGESTION}:
@@ -194,12 +196,12 @@ class IntegrationPolicyPlane:
         if autonomy == AutonomyLevel.HUMAN_APPROVAL:
             return ApprovalLevel.HUMAN
         if autonomy == AutonomyLevel.COUNCIL_APPROVAL:
-            return ApprovalLevel.COUNCIL
+            return ApprovalLevel.GOVERNANCE
         return ApprovalLevel.FORBIDDEN
 
     @staticmethod
     def _max_level(a: ApprovalLevel, b: ApprovalLevel) -> ApprovalLevel:
-        order = {ApprovalLevel.NONE: 0, ApprovalLevel.SUGGESTION: 1, ApprovalLevel.COUNCIL: 2, ApprovalLevel.HUMAN: 3, ApprovalLevel.FORBIDDEN: 4}
+        order = {ApprovalLevel.NONE: 0, ApprovalLevel.SUGGESTION: 1, ApprovalLevel.GOVERNANCE: 2, ApprovalLevel.HUMAN: 3, ApprovalLevel.FORBIDDEN: 4}
         return a if order[a] >= order[b] else b
 
 

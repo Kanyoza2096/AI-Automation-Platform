@@ -616,16 +616,21 @@ def test_main_composes_verifier_after_boot_and_before_yield():
     assert install_at < yield_at
 
 
-def test_procfile_launches_only_the_main_web_process():
+def test_procfile_launches_web_and_one_automation_process():
+    """Approved topology: one service, two processes sharing its memory limit.
+
+    The budget is why this stays pinned: no third process may appear without an
+    explicit decision about the memory it would consume.
+    """
     lines = _procfile_lines()
     process_lines = [line for line in lines if line and not line.strip().startswith("#")]
     assert all(not line.startswith("verifier:") for line in process_lines)
     assert all(not line.startswith("worker:") for line in process_lines)
     assert all("services.verification.process_launcher" not in line for line in process_lines)
-    # Honcho must launch only the main KDO backend; optional engineering work
-    # is delegated externally rather than consuming this service's RAM.
-    assert len(process_lines) == 1
+    names = [line.split(":", 1)[0].strip() for line in process_lines]
+    assert names == ["web", "automation"], process_lines
     assert process_lines[0].startswith("web:")
+    assert "workers.automation_worker" in process_lines[1]
 
 
 def _capture_launch(monkeypatch):

@@ -502,7 +502,6 @@ A repeat index query against the same repository produced the exact path sets be
 - `api/routers/users.py`
 - `api/slo_routes.py`
 - `api/timeline_routes.py`
-- `core/api_auth.py`
 - `core/auth.py`
 - `core/event_provenance.py`
 - `core/nerve.py`

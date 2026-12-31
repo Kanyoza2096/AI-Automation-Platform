@@ -32,9 +32,8 @@ class DreamSystem:
     
     VERSION = "1.0.0"
     
-    def __init__(self, container=None, council=None, workspace_id: Optional[str] = None):
+    def __init__(self, container=None, workspace_id: Optional[str] = None):
         self._container = container
-        self._council = council
         self.workspace_id = str(workspace_id).strip() if workspace_id else None
         self._running = False
         self._dream_task: Optional[asyncio.Task] = None
@@ -101,8 +100,6 @@ class DreamSystem:
         insights = self._analyze_decisions(decisions)
         
         # Dream Phase 3: Update reliability
-        if self._council:
-            await self._update_council_reliability(insights)
         
         # Dream Phase 4: Generate tomorrow's insights
         self._insights.extend(insights)
@@ -113,7 +110,7 @@ class DreamSystem:
     async def _collect_today_decisions(self) -> List[Dict[str, Any]]:
         """Load only durable, independently verified business outcomes for this workspace.
 
-        Council memory and the in-process event bus are useful live projections,
+        Decision memory and the in-process event bus are useful live projections,
         but they are not restart-safe and may duplicate the same outcome. The
         append-only decision_outcomes table is the source of truth for learning.
         """
@@ -258,7 +255,7 @@ class DreamSystem:
         if approved_fail:
             insights.append({
                 "type": "false_approval",
-                "message": f"⚠️ {len(approved_fail)} approvals led to failures — Council may be too lenient",
+                "message": f"⚠️ {len(approved_fail)} approvals led to failures — governance may be too lenient",
                 "count": len(approved_fail),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
@@ -266,7 +263,7 @@ class DreamSystem:
         if rejected_success:
             insights.append({
                 "type": "false_rejection",
-                "message": f"⚠️ {len(rejected_success)} rejections blocked successful outcomes — Council may be too strict",
+                "message": f"⚠️ {len(rejected_success)} rejections blocked successful outcomes — governance may be too strict",
                 "count": len(rejected_success),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
@@ -274,90 +271,15 @@ class DreamSystem:
         if success_rate < 0.5 and total >= 5:
             insights.append({
                 "type": "poor_performance",
-                "message": f"🔴 Overall success rate below 50% — review Council thresholds",
+                "message": f"🔴 Overall success rate below 50% — review governance thresholds",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
         
         return insights
-    
-    async def _update_council_reliability(self, insights: List[Dict[str, Any]]) -> None:
-        """Update Council persona reliability and config thresholds from dream analysis."""
-        try:
-            success_rate = None
-            for insight in insights:
-                if insight.get("type") == "daily_summary":
-                    success_rate = insight.get("success_rate")
-                if insight.get("type") == "false_approval":
-                    logger.info("💭 Dream insight: Council may be too lenient — consider raising approval threshold")
-                elif insight.get("type") == "false_rejection":
-                    logger.info("💭 Dream insight: Council may be too strict — consider lowering rejection threshold")
 
-            # Push reliability into personas if they expose update_reliability
-            if self._council and success_rate is not None:
-                personas = getattr(self._council, "_personas", None) or getattr(self._council, "personas", None)
-                if isinstance(personas, dict):
-                    for persona in personas.values():
-                        if hasattr(persona, "update_reliability"):
-                            try:
-                                persona.update_reliability(float(success_rate))
-                            except Exception:
-                                pass
-                cfg = getattr(self._council, "config", None) or getattr(self._council, "_config", None)
-                if cfg is not None and success_rate is not None:
-                    # Nudge thresholds gently (bounded)
-                    if success_rate < 0.5 and hasattr(cfg, "approval_threshold"):
-                        cfg.approval_threshold = min(0.75, float(cfg.approval_threshold) + 0.02)
-                    elif success_rate > 0.8 and hasattr(cfg, "approval_threshold"):
-                        cfg.approval_threshold = max(0.45, float(cfg.approval_threshold) - 0.01)
-
-            # Publish dream.insight on the nerve for Director morning briefing
-            try:
-                from core.unified_bus import get_bus_sync
-                bus = get_bus_sync()
-                # A platform-level DreamSystem has no tenant authority.
-                # Only a workspace-owned DreamSystem may publish tenant events.
-                ws = getattr(self, "workspace_id", None)
-                if bus and insights and isinstance(ws, str) and ws.strip():
-                    await bus.publish(
-                        "dream.insight",
-                        {
-                            "workspace_id": ws,
-                            "insights": insights[-10:],
-                            "dream_count": self._dream_count,
-                        },
-                        source="dream_system",
-                        workspace_id=ws,
-                    )
-            except Exception:
-                pass
-        except Exception as exc:
-            logger.debug("Dream: Failed to update reliability: %s", exc)
-    
-    async def run_once(self) -> Dict[str, Any]:
-        """Force a single dream cycle (Director learning capability)."""
-        await self._dream()
-        return self.get_status()
-
-    def get_status(self) -> Dict[str, Any]:
-        """Get dream system status."""
-        return {
-            "version": self.VERSION,
-            "running": self._running,
-            "dream_count": self._dream_count,
-            "last_dream_time": self._last_dream_time.isoformat() if self._last_dream_time else None,
-            "insights_count": len(self._insights),
-            "recent_insights": self._insights[-5:],
-        }
-
-
-# Global dream system
-dream_system = DreamSystem()
-
-
-async def init_dream_system(container=None, council=None) -> DreamSystem:
+async def init_dream_system(container=None) -> DreamSystem:
     """Initialize dream system."""
     dream_system._container = container
-    dream_system._council = council
     await dream_system.start()
     return dream_system
 

@@ -6,7 +6,7 @@ from core.decision_gate import DecisionGate, DecisionSource
 from services.action_kernel import ActionContract, ActionKernel
 from services.kdo_engineering_governed_actions import (
     GovernedEngineeringActionError,
-    execute_council_governed_engineering_action,
+    execute_governed_engineering_action,
 )
 from services.kdo_engineering_team_events import TeamEventStore
 
@@ -30,7 +30,7 @@ class FakeKernel:
         return self.result
 
 
-def council_decision(*, approved=True, decision_id="council-decision-1"):
+def governance_decision(*, approved=True, decision_id="governance-decision-1"):
     return SimpleNamespace(is_approved=approved, is_blocked=not approved,
                            needs_escalation=False, decision_id=decision_id)
 
@@ -113,23 +113,23 @@ async def director_action(**overrides):
                 idempotency_key=kwargs.get("idempotency_key"),
             )
             kwargs["director_decision_id"] = bound.decision_id
-    return await execute_council_governed_engineering_action(**kwargs)
+    return await execute_governed_engineering_action(**kwargs)
 
 
 @pytest.mark.asyncio
-async def test_missing_director_authorization_fails_closed_before_council():
+async def test_missing_director_authorization_fails_closed_before_governance():
     kernel = FakeKernel(decision_gate=DecisionGate())
     called = []
 
     async def should_not_call(**kwargs):
         called.append(kwargs)
-        return council_decision()
+        return governance_decision()
 
     with pytest.raises(GovernedEngineeringActionError, match="director_authorization_required"):
-        await execute_council_governed_engineering_action(
+        await execute_governed_engineering_action(
             task=TASK, action_type="run_tests", parameters={}, agent_id="test-agent",
             tool_name="pytest", objective="Run tests", action_kernel=kernel,
-            council_deliberate=should_not_call,
+            governance_deliberate=should_not_call,
         )
     assert called == []
     assert kernel.calls == []
@@ -139,7 +139,7 @@ async def test_missing_director_authorization_fails_closed_before_council():
 async def test_caller_boolean_and_approver_string_do_not_mint_authority():
     kernel = FakeKernel(decision_gate=DecisionGate())
     with pytest.raises(GovernedEngineeringActionError, match="director_decision_id_required"):
-        await execute_council_governed_engineering_action(
+        await execute_governed_engineering_action(
             task=TASK,
             action_type="run_tests",
             parameters={},
@@ -240,43 +240,43 @@ async def test_director_approved_action_uses_director_decision_and_exact_scope()
 
 
 @pytest.mark.asyncio
-async def test_council_denial_is_advisory_and_does_not_block_director_authorization():
+async def test_governance_denial_is_advisory_and_does_not_block_director_authorization():
     kernel = FakeKernel(decision_gate=DecisionGate())
 
     async def deny(**kwargs):
-        return council_decision(approved=False)
+        return governance_decision(approved=False)
 
-    result = await director_action(action_kernel=kernel, council_deliberate=deny)
+    result = await director_action(action_kernel=kernel, governance_deliberate=deny)
     assert result["status"] == "succeeded"
-    assert result["council_decision_id"] == "council-decision-1"
-    assert result["council_advisory"]["approved"] is False
+    assert result["governance_decision_id"] == "governance-decision-1"
+    assert result["governance_advisory"]["approved"] is False
     assert len(kernel.calls) == 1
 
 
 @pytest.mark.asyncio
-async def test_council_exception_is_advisory_when_director_authorized():
+async def test_governance_exception_is_advisory_when_director_authorized():
     kernel = FakeKernel(decision_gate=DecisionGate())
 
     async def fail(**kwargs):
-        raise TimeoutError("council unavailable")
+        raise TimeoutError("governance unavailable")
 
-    result = await director_action(action_kernel=kernel, council_deliberate=fail)
+    result = await director_action(action_kernel=kernel, governance_deliberate=fail)
     assert result["status"] == "succeeded"
-    assert result["council_advisory"] == {"error": "TimeoutError"}
-    assert result["council_decision_id"] is None
+    assert result["governance_advisory"] == {"error": "TimeoutError"}
+    assert result["governance_decision_id"] is None
     assert len(kernel.calls) == 1
 
 
 @pytest.mark.asyncio
-async def test_council_is_not_invoked_by_default():
+async def test_governance_is_not_invoked_by_default():
     import services.kdo_engineering_governed_actions as bridge
 
     assert not hasattr(bridge, "_deliberate_action")
     kernel = FakeKernel(decision_gate=DecisionGate())
     result = await director_action(action_kernel=kernel)
     assert result["status"] == "succeeded"
-    assert result["council_decision_id"] is None
-    assert result["council_advisory"] is None
+    assert result["governance_decision_id"] is None
+    assert result["governance_advisory"] is None
     assert len(kernel.calls) == 1
 
 
@@ -330,13 +330,13 @@ def _governed_kernel(called):
 
 
 @pytest.mark.asyncio
-async def test_real_kernel_authorizes_director_decision_without_council():
+async def test_real_kernel_authorizes_director_decision_without_governance_advisory():
     called = []
     kernel, gate = _governed_kernel(called)
     result = await director_action(action_kernel=kernel)
     assert result["status"] == "succeeded"
     assert result["receipt_verified"] is True
-    assert result["council_decision_id"] is None
+    assert result["governance_decision_id"] is None
     assert len(called) == 1
     task_id, kernel_decision_id = called[0]
     assert task_id == "task-a"
@@ -349,36 +349,36 @@ async def test_real_kernel_authorizes_director_decision_without_council():
 
 
 @pytest.mark.asyncio
-async def test_real_kernel_authorizes_director_decision_with_council_audit():
+async def test_real_kernel_authorizes_director_decision_with_governance_audit():
     called = []
     kernel, gate = _governed_kernel(called)
     store = TeamEventStore()
     result = await director_action(
         action_kernel=kernel,
         event_store=store,
-        council_deliberate=lambda **kwargs: council_decision(),
+        governance_deliberate=lambda **kwargs: governance_decision(),
     )
     assert result["status"] == "succeeded"
     assert result["receipt_verified"] is True
     assert len(called) == 1
     task_id, kernel_decision_id = called[0]
     assert task_id == "task-a"
-    # Council remains advisory evidence, persisted beside—not inside—the
+    # Governance advice remains advisory evidence, persisted beside—not inside—the
     # Director authority record. The Action Kernel receives a real decision.
-    assert kernel_decision_id != "council-decision-1"
+    assert kernel_decision_id != "governance-decision-1"
     bound = gate.get(kernel_decision_id)
     assert bound is not None
     assert bound.action_name == "run_tests"
     assert bound.workspace_id == "workspace-a"
     assert bound.metadata["decision_binding"]["kind"] == "director_handoff"
-    assert "council_decision_id" not in bound.metadata
+    assert "governance_decision_id" not in bound.metadata
     events = store.list_events(task_id="task-a", tenant_id="tenant-a", workspace_id="workspace-a")
     approval = next(event for event in events if event["event_type"] == "governed_action_approved")
-    assert approval["payload"]["council_decision_id"] == "council-decision-1"
-    assert approval["payload"]["council_advisory"]["approved"] is True
+    assert approval["payload"]["governance_decision_id"] == "governance-decision-1"
+    assert approval["payload"]["governance_advisory"]["approved"] is True
     assert result["decision_id"] == kernel_decision_id
-    assert result["council_decision_id"] == "council-decision-1"
-    assert result["council_advisory"]["approved"] is True
+    assert result["governance_decision_id"] == "governance-decision-1"
+    assert result["governance_advisory"]["approved"] is True
 
 
 @pytest.mark.asyncio
@@ -461,7 +461,7 @@ def test_missing_task_scope_fails_before_any_boundary_is_called():
     kernel = FakeKernel(decision_gate=DecisionGate())
     with pytest.raises(GovernedEngineeringActionError, match="complete_task_scope_required"):
         import asyncio
-        asyncio.run(execute_council_governed_engineering_action(
+        asyncio.run(execute_governed_engineering_action(
             task={"workspace_id": "workspace-a", "task_id": "task-a"}, action_type="run_tests",
             parameters={}, agent_id="a", tool_name="pytest", objective="test", action_kernel=kernel,
         ))

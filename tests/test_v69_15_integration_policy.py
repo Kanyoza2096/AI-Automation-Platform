@@ -11,10 +11,10 @@ def fixture(action="publish", mode=AutonomyMode.EXECUTE):
     return c, conn, reg
 
 
-def test_publish_requires_council():
+def test_publish_requires_governance():
     c, conn, reg = fixture()
     d = IntegrationPolicyPlane("w1", conn, c, reg).evaluate("publish")
-    assert d.allowed_to_proceed and d.approval.level == ApprovalLevel.COUNCIL
+    assert d.allowed_to_proceed and d.approval.level == ApprovalLevel.GOVERNANCE
 
 
 def test_human_policy_can_only_tighten():
@@ -68,9 +68,9 @@ def test_wrong_tenant_rejected_at_construction():
 
 def test_policy_is_tightening_only():
     c, conn, reg = fixture()
-    p = IntegrationPolicy("w1", council_actions=frozenset({"publish"}))
+    p = IntegrationPolicy("w1", governance_actions=frozenset({"publish"}))
     d = IntegrationPolicyPlane("w1", conn, c, reg, p).evaluate("publish")
-    assert d.approval.level == ApprovalLevel.COUNCIL
+    assert d.approval.level == ApprovalLevel.GOVERNANCE
 
 
 def test_unknown_action_defaults_conservatively():
@@ -78,4 +78,4 @@ def test_unknown_action_defaults_conservatively():
     c = ConnectorContract("facebook", "meta", "1.0", {"custom_action"}, set(), {"custom_action"}, set(), {"custom_action": "medium"}, True, True, True)
     conn = IntegrationConnection("w1", "facebook", ConnectionState.EXECUTION_ENABLED, {"custom_action"}, AutonomyMode.EXECUTE, "c1")
     d = IntegrationPolicyPlane("w1", conn, c, reg).evaluate("custom_action")
-    assert d.approval.level == ApprovalLevel.COUNCIL
+    assert d.approval.level == ApprovalLevel.GOVERNANCE

@@ -152,6 +152,10 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
     Procfile, so its absence is reported as unverified rather than healthy.
     """
     env = os.environ if environ is None else environ
+    automation_health_path = env.get(
+        "KDO_AUTOMATION_HEALTH_EVIDENCE_FILE",
+        "/tmp/kdo-runtime-automation-health.json",
+    )
     action_outbox_path = env.get(
         "KDO_ACTION_OUTBOX_HEARTBEAT_FILE",
         "/tmp/kdo-runtime-heartbeat-action-outbox.json",
@@ -197,14 +201,19 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
             worker_id="action-outbox",
             display_name="Action Outbox Drainer",
             heartbeat_path=action_outbox_path,
-            expected_modes=("action-outbox",),
+            health_evidence_path=automation_health_path,
+            # `action-outbox` is the single-loop launcher; `automation` is the
+            # combined drainer + business-automation process in the Procfile.
+            expected_modes=("action-outbox", "automation"),
             freshness_threshold_seconds=30.0,
             enable_flag=None,
             required=False,
             required_when_enabled=True,
             remediation=(
-                "Launch `python -m workers.action_outbox` and verify a fresh "
-                "mode=action-outbox heartbeat. The default Procfile does not run it."
+                "The Procfile `automation` process runs it; verify a fresh "
+                "mode=automation heartbeat and healthy health evidence after a "
+                "successful durable outbox poll. A heartbeat alone is not proof "
+                "that action_outbox is being drained."
             ),
         ),
         WorkerSpec(

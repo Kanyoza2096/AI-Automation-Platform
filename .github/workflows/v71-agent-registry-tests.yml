@@ -11,7 +11,6 @@ on:
       - "services/v71_2_agent_capability_permissions.py"
       - "services/v71_19_agent_registry_postgres_repository.py"
       - "services/director/workload_identity_api.py"
-      - "services/director/workload_issuer_service.py"
       - "services/director_workload_identity_client.py"
       - "services/director/api.py"
       - "main.py"
@@ -42,7 +41,6 @@ on:
       - "services/v71_2_agent_capability_permissions.py"
       - "services/v71_19_agent_registry_postgres_repository.py"
       - "services/director/workload_identity_api.py"
-      - "services/director/workload_issuer_service.py"
       - "services/director_workload_identity_client.py"
       - "services/director/api.py"
       - "main.py"
@@ -106,7 +104,6 @@ jobs:
             core/director_workload_identity.py \
             core/director_workload_grant_resolver.py \
             services/director/workload_identity_api.py \
-            services/director/workload_issuer_service.py \
             services/director_workload_identity_client.py \
             services/director/api.py \
             services/business_onboarding.py \

@@ -489,10 +489,11 @@ except ImportError:
     HAS_TRACING = False
 
 try:
-    from council.integration import get_council
-    HAS_COUNCIL = True
+    from services.director.deliberation import get_director_governance
+    HAS_DIRECTOR_GOVERNANCE = True
 except ImportError:
-    HAS_COUNCIL = False
+    HAS_DIRECTOR_GOVERNANCE = False
+    logger.debug("Director governance not available — continuing without governance lenses")
 
 try:
     from core.unified_bus import get_unified_bus

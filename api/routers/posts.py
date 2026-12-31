@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Request, HTTPException
+from core.plugin_execution import resolve_plugin_workspace
 from typing import Optional
 from api.dependencies import *
 from api.v1_models import *
@@ -479,54 +480,15 @@ async def create_post(
                     logger.exception("Content generation failed")
                     return _err(f"content generation failed: {_ge}", 502)
 
-            # A low-risk authenticated Post action is itself a trusted user
-            # intent. Convert it into a normal DecisionGate record when the
-            # client has not supplied one; never auto-authorize elevated risk.
-            decision_id = body.decision_id
-            if not decision_id:
-                if body.risk_level not in ("trivial", "low"):
-                    return _err("decision_id is required for medium/high-risk publishing", 403)
-                try:
-                    from core.publish_authorization import issue_internal_publish_decision
-                    decision = issue_internal_publish_decision(
-                        workspace_id=workspace_id, source="manual",
-                        risk_level=body.risk_level, brand_id=body.brand_id,
-                        platform=(body.platforms or ["facebook"])[0],
-                    )
-                    decision_id = decision.decision_id
-                except Exception as exc:
-                    return _err(f"publish authorization failed: {exc}", 403)
-            else:
-                # ✅ V1.6 — Validate a caller-supplied decision_id.
-                if isinstance(decision_id, str) and decision_id.startswith("species_override:"):
-                    logger.warning(
-                        "species_override publish decision_id=%s workspace=%s risk=%s",
-                        decision_id, workspace_id, body.risk_level,
-                    )
-                else:
-                    try:
-                        from core.decision_gate import decision_gate
-                        _dec = decision_gate.get(decision_id)
-                    except Exception as exc:
-                        return _err(f"decision lookup failed: {exc}", 500)
-
-                    if _dec is None:
-                        return _err(f"unknown decision_id: {decision_id}", 400)
-                    if str(getattr(_dec, "workspace_id", "")) != str(workspace_id):
-                        return _err("decision_id does not belong to this workspace", 403)
-                    if str(getattr(_dec, "risk_level", "")).lower() != str(body.risk_level).lower():
-                        return _err(
-                            f"decision_id risk_level ({_dec.risk_level}) "
-                            f"does not match request ({body.risk_level})",
-                            400,
-                        )
-                    if not getattr(_dec, "approved", False):
-                        return _err("decision_id was not approved", 403)
-
             # POST /posts with scheduled_for is a durable scheduler intent, not
             # an immediate publish. The scheduler later creates the normal
             # automation job and drives the same canonical publish/outbox path.
             if body.scheduled_for:
+                if body.decision_id:
+                    return _err(
+                        "Scheduled posts receive a fresh Director decision at execution; omit decision_id",
+                        400,
+                    )
                 try:
                     from datetime import datetime as _dt
                     scheduled_for = _dt.fromisoformat(body.scheduled_for.replace("Z", "+00:00"))
@@ -557,7 +519,6 @@ async def create_post(
                         "scheduled_post_id": scheduled_id,
                         "scheduled_for": scheduled_for.isoformat(),
                         "brand_id": body.brand_id, "workspace_id": workspace_id,
-                        "decision_id": decision_id,
                         "ai_generated": _should_generate,
                     }, 202)
                 except ValueError as exc:
@@ -565,10 +526,77 @@ async def create_post(
                 except Exception as exc:
                     return _safe_err(exc, "POST /api/v1/posts schedule")
 
-            from services.publish_orchestration import run_publish
+            from services.publish_orchestration import (
+                build_publish_action_parameters,
+                run_publish,
+            )
             platforms = body.platforms or ["facebook"]
+            if body.decision_id and len(platforms) != 1:
+                return _err(
+                    "A caller-supplied decision_id can authorize exactly one platform per request",
+                    400,
+                )
+
+            # Supplied decisions are validated here and then revalidated by the
+            # Action Kernel against the exact publish payload. Low-risk manual
+            # requests receive a separate payload-bound decision per platform.
+            supplied_decision_id = body.decision_id
+            if supplied_decision_id:
+                if isinstance(supplied_decision_id, str) and supplied_decision_id.startswith("species_override:"):
+                    logger.warning(
+                        "species_override publish decision_id=%s workspace=%s risk=%s",
+                        supplied_decision_id, workspace_id, body.risk_level,
+                    )
+                else:
+                    try:
+                        from core.decision_gate import decision_gate
+                        _dec = decision_gate.get(supplied_decision_id)
+                    except Exception as exc:
+                        return _err(f"decision lookup failed: {exc}", 500)
+                    if _dec is None:
+                        return _err(f"unknown decision_id: {supplied_decision_id}", 400)
+                    if str(getattr(_dec, "workspace_id", "")) != str(workspace_id):
+                        return _err("decision_id does not belong to this workspace", 403)
+                    if str(getattr(_dec, "risk_level", "")).lower() != str(body.risk_level).lower():
+                        return _err(
+                            f"decision_id risk_level ({_dec.risk_level}) does not match request ({body.risk_level})",
+                            400,
+                        )
+                    if not getattr(_dec, "approved", False):
+                        return _err("decision_id was not approved", 403)
+            elif body.risk_level not in ("trivial", "low"):
+                return _err("decision_id is required for medium/high-risk publishing", 403)
+
             results = []
             for platform in platforms:
+                platform_decision_id = supplied_decision_id
+                if not platform_decision_id:
+                    try:
+                        action_parameters = build_publish_action_parameters(
+                            brand_id=body.brand_id,
+                            platform=str(platform or "facebook").strip().lower(),
+                            topic=body.topic or "",
+                            caption=body.caption or "",
+                            decision_id=None,
+                            scheduled_post_id=None,
+                            automation_job_id=None,
+                            image_url=None,
+                            image_bytes=None,
+                            dry_run=False,
+                            container=container,
+                        )
+                        from core.publish_authorization import issue_internal_publish_decision
+                        decision = issue_internal_publish_decision(
+                            workspace_id=workspace_id,
+                            source="manual",
+                            risk_level=body.risk_level,
+                            brand_id=body.brand_id,
+                            platform=platform,
+                            action_parameters=action_parameters,
+                        )
+                        platform_decision_id = decision.decision_id
+                    except Exception as exc:
+                        return _err(f"publish authorization failed: {exc}", 403)
                 result = await run_publish(
                     container=container,
                     workspace_id=workspace_id,
@@ -578,9 +606,10 @@ async def create_post(
                     caption=body.caption,
                     source="api_posts",
                     risk_level=body.risk_level,
-                    decision_id=decision_id,
+                    decision_id=platform_decision_id,
                     durable=True,
                     idempotency_key=body.idempotency_key,
+                    defer_image_generation=True,
                     scripture_context_audit=_scripture_context_audit,
                 )
                 results.append(result)

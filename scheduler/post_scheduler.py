@@ -32,7 +32,6 @@ from typing import Optional
 
 from config.settings import settings
 from services.content_engine import content_engine
-from services.news_scraper import news_scraper
 from services.facebook import facebook
 from services.gemini import gemini
 from services.growth import growth
@@ -81,11 +80,9 @@ class PostScheduler:
         self.workflow_factory = None
         self.last_post_time: Optional[datetime] = None
         self.min_interval = timedelta(minutes=90)
-        self.last_news_post_time: Optional[datetime] = None
         self.last_engagement_check: Optional[datetime] = None
         self.replied_comments: set = set()
         self.content_hours_utc = settings.content_posting_hours_utc
-        self.news_hours_utc = settings.news_posting_hours_utc
 
         self._fired_slots: set = set()
         self._job_queue: queue.Queue = queue.Queue(maxsize=MAX_JOB_QUEUE_SIZE)
@@ -124,8 +121,6 @@ class PostScheduler:
                     for row in result.data:
                         if row['key'] == 'last_post_time' and row['value']:
                             self.last_post_time = datetime.fromisoformat(row['value'])
-                        elif row['key'] == 'last_news_post_time' and row['value']:
-                            self.last_news_post_time = datetime.fromisoformat(row['value'])
                         elif row['key'] == 'last_engagement_check' and row['value']:
                             self.last_engagement_check = datetime.fromisoformat(row['value'])
                 return
@@ -140,8 +135,6 @@ class PostScheduler:
                 data = json.load(f)
             if data.get("last_post_time"):
                 self.last_post_time = datetime.fromisoformat(data["last_post_time"])
-            if data.get("last_news_post_time"):
-                self.last_news_post_time = datetime.fromisoformat(data["last_news_post_time"])
             today = datetime.now(timezone.utc).date()
             for entry in data.get("fired_slots", []):
                 try:
@@ -174,10 +167,8 @@ class PostScheduler:
             with self._lock:
                 slots_snapshot = list(self._fired_slots)
                 last_post = self.last_post_time
-                last_news = self.last_news_post_time
             data = {
                 "last_post_time": last_post.isoformat() if last_post else None,
-                "last_news_post_time": last_news.isoformat() if last_news else None,
                 "fired_slots": [[d.isoformat(), h, k] for d, h, k in slots_snapshot],
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
@@ -240,7 +231,6 @@ class PostScheduler:
                 t.join(timeout=timeout)
         gemini.close()
         facebook.close()
-        news_scraper.close()
 
     # ═══════════════════════════════════════════════════════════════════════
     # Watchdog
@@ -356,39 +346,13 @@ class PostScheduler:
         # or enqueue a legacy content job.
         self._hold_legacy_content("scheduled_producer")
 
-    def hold_legacy_news(self, entry_point: str) -> dict:
-        """Record a safe hold for news requests lacking a workspace-bound Director mission."""
-        result = {
-            "ok": False,
-            "held": True,
-            "reason_code": "director_news_intake_required",
-            "error": (
-                "Legacy news publication is held; submit a workspace-scoped "
-                "news request through Director intake"
-            ),
-        }
-        self._current_pipeline_status = {
-            "status": "held",
-            "current_step": "director_intake_required",
-            "progress": 0,
-            "topic": "",
-            "platforms": [],
-            "reason_code": result["reason_code"],
-            "entry_point": entry_point,
-        }
-        logger.debug(
-            "PostScheduler news held entry_point=%s reason=%s",
-            entry_point,
-            result["reason_code"],
-        )
-        return result
 
     def _enqueue_job(self, job_type: str, **kwargs):
         if job_type == "content":
             self._hold_legacy_content("queue_enqueue")
             return
         if job_type == "news":
-            self.hold_legacy_news("news_queue_enqueue")
+            logger.warning("Rejecting news job: the news capability is retired.")
             return
         try:
             self._job_queue.put((job_type, kwargs), timeout=10)
@@ -414,7 +378,7 @@ class PostScheduler:
                     # safe hold; never route it into the old workflow runner.
                     self._hold_legacy_content("queue_worker_drain")
                 elif job_type == "news":
-                    self._publish_news(kwargs.get("category"))
+                    logger.warning("Dropping queued news job: the news capability is retired.")
                 elif job_type == "engagement":
                     self._process_engagement()
             except Exception as e:
@@ -540,13 +504,6 @@ class PostScheduler:
         """Compatibility guard for callers of the former inner workflow runner."""
         self._hold_legacy_content("do_publish_content")
 
-    def _publish_news(self, category: str = None):
-        """Legacy news worker: hold until a workspace-scoped Director capability exists."""
-        return self.hold_legacy_news("scheduled_news_worker")
-
-    # ═══════════════════════════════════════════════════════════════════════
-    # Manual controls
-    # ═══════════════════════════════════════════════════════════════════════
 
     def force_post(self) -> bool:
         self._hold_legacy_content("force_post")
@@ -560,13 +517,7 @@ class PostScheduler:
         """Legacy direct-run compatibility endpoint; always returns a safe hold."""
         return self._hold_legacy_content("run_content_now")
 
-    def post_news_now(self) -> str:
-        result = self.hold_legacy_news("post_news_now")
-        return f"held: {result['error']}"
 
-    def force_news(self, category=None) -> bool:
-        self.hold_legacy_news("force_news")
-        return False
 
     def force_engagement(self) -> bool:
         try:
@@ -582,14 +533,12 @@ class PostScheduler:
     def get_config(self) -> dict:
         return {
             "content_hours_utc": list(self.content_hours_utc),
-            "news_hours_utc": list(self.news_hours_utc),
             "post_interval_hours": getattr(self, "post_interval_hours", None),
-            "news_interval_hours": getattr(self, "news_interval_hours", None),
             "enabled": getattr(self, "enabled", True),
         }
 
     def update_config(self, **kwargs) -> dict:
-        for hour_key in ("content_hours_utc", "news_hours_utc"):
+        for hour_key in ("content_hours_utc",):
             if hour_key in kwargs:
                 hours = kwargs[hour_key]
                 if not isinstance(hours, list) or not all(
@@ -597,7 +546,7 @@ class PostScheduler:
                 ):
                     raise ValueError(f"{hour_key} must be a list of integers in 0–23")
                 setattr(self, hour_key, sorted(set(hours)))
-        for key in ("post_interval_hours", "news_interval_hours", "enabled"):
+        for key in ("post_interval_hours", "enabled"):
             if key in kwargs:
                 setattr(self, key, kwargs[key])
         cfg = self.get_config()
@@ -613,10 +562,8 @@ class PostScheduler:
             )
         return {
             "last_post": str(self.last_post_time) if self.last_post_time else None,
-            "last_news_post": str(self.last_news_post_time) if self.last_news_post_time else None,
             "last_engagement": str(self.last_engagement_check) if self.last_engagement_check else None,
             "content_hours_utc": self.content_hours_utc,
-            "news_hours_utc": self.news_hours_utc,
             "posts_today": posts_today,
             "target_posts_per_day": len(self.content_hours_utc),
             "queue_size": self._job_queue.qsize(),

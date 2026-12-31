@@ -1,6 +1,6 @@
 """Fail-closed tool permission checks for engineering agents.
 
-This is a narrow policy guard, not a replacement for Council or Action Kernel.
+This is a narrow policy guard, not a replacement for Governance or Action Kernel.
 Production wiring must obtain grants from the authoritative policy service.
 """
 from __future__ import annotations

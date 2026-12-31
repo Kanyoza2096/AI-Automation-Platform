@@ -242,7 +242,7 @@ async def test_authenticated_organism_start_injects_only_workspace_bound_goal_st
     organism = Organism(OrganismConfig(workspace_id="workspace-a"))
     runtime = organism.runtime
     runtime.recovery_status = "restored"
-    organism._council = object()
+    organism._governance = object()
     organism._memory = object()
 
     await organism.start()
@@ -269,7 +269,7 @@ async def test_organism_starts_but_keeps_goal_store_disabled_when_migration_is_m
     organism = Organism(OrganismConfig(workspace_id="workspace-a"))
     runtime = organism.runtime
     runtime.recovery_status = "restored"
-    organism._council = object()
+    organism._governance = object()
     organism._memory = object()
 
     await organism.start()

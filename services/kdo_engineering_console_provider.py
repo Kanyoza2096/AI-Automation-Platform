@@ -698,7 +698,7 @@ class PostgresEngineeringConsoleProvider:
             "governed_plan_review": True,
             "governed_build_admission": self._build_admission is not None,
             "build_admission_configuration_error": self._build_admission_error is not None,
-            "build_admission_requires_council": True,
+            "build_admission_requires_governance": True,
             "build_admission_requires_receipt_verification": True,
             "dynamic_agent_planning": self._plan_generator is not None,
             "sandbox_execution": sandbox_execution,
@@ -738,7 +738,7 @@ class PostgresEngineeringConsoleProvider:
                     "Build admission was requested by configuration but its dependencies did not initialize; admission remains fail-closed."
                 ]),
                 *sandbox_limitations,
-                "Build/test execution remains separate from Council admission and still requires an approved, receipt-verified job before a worker may claim it.",
+                "Build/test execution remains separate from governance admission and still requires an approved, receipt-verified job before a worker may claim it.",
                 *([] if self._github is not None and self._github_workspace_id == workspace_id else [
                     "GitHub repository selection is unavailable for this workspace; a workspace-bound GitHub connection is required."
                 ]),
@@ -852,7 +852,7 @@ class PostgresEngineeringConsoleProvider:
                 except Exception: pass
 
     async def admit_build(self, *, task_id: str, workspace_id: str, user_id: str) -> dict[str, Any]:
-        """Request one Council + Action Kernel admission; never execute the queued job."""
+        """Request one Governance + Action Kernel admission; never execute the queued job."""
         if self._build_admission is None:
             raise EngineeringConsoleProviderError(
                 "governed_build_admission_disabled_or_unavailable"

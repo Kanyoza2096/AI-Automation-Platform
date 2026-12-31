@@ -4,7 +4,7 @@ Phase C — Organism (one living company per workspace).
 Species services (Meta infra, Reflex law, worker heartbeats) stay global.
 Everything that thinks *as a tenant* is scoped here:
 
-  - DemocracyEngine (Council) with persona set + config
+  - Director governance lenses (risk-tiered specialist checks)
   - MemorySystem
   - DreamSystem (workspace timezone quiet hours)
   - Pulse thresholds (activity expectations)
@@ -28,29 +28,20 @@ from typing import Any, Dict, List, Optional, Set
 logger = logging.getLogger("kanyoza.core.organism")
 
 
-# ── Persona catalogs by industry organ ────────────────────────────────────
+# ── Lens catalogs by industry organ ───────────────────────────────────────
 
-CORE_PERSONAS = [
-    "youth_advocate",
-    "business_owner",
-    "community_elder",
-    "data_analyst",
-    "risk_manager",
-    "trend_spotter",
-    "customer_voice",
-    "gut_feeling",
-    "mood_ring",
-    "rippler",
-    "affiliate_marketer",
-    "theologian",
+CORE_LENSES = [
+    "content_integrity",
+    "claim_safety",
+    "brand_scope",
 ]
 
-INDUSTRY_PERSONAS: Dict[str, List[str]] = {
-    "church_mis": ["theologian", "community_elder", "customer_voice"],
-    "hospital": ["risk_manager", "data_analyst", "customer_voice"],
-    "school_mis": ["community_elder", "youth_advocate", "data_analyst"],
-    "crm": ["business_owner", "customer_voice", "affiliate_marketer"],
-    "default": ["business_owner", "trend_spotter", "customer_voice"],
+INDUSTRY_LENSES: Dict[str, List[str]] = {
+    "church_mis": ["faith_doctrine"],
+    "hospital": ["claim_safety"],
+    "school_mis": ["content_integrity"],
+    "crm": ["brand_scope"],
+    "default": [],
 }
 
 
@@ -69,20 +60,21 @@ class OrganismConfig:
     plan: str = "free"  # free | pro | business
     timezone: str = "UTC"
     industry_organs: List[str] = field(default_factory=lambda: ["default"])
-    enabled_personas: Optional[List[str]] = None
+    enabled_lenses: Optional[List[str]] = None
     pulse: PulseThresholds = field(default_factory=PulseThresholds)
     director_authority: str = "suggest"  # suggest | notify | auto_low | auto_medium
     dream_hours_local: tuple = (1, 5)  # inclusive local hours for dreaming
     max_posts_per_day: int = 10
     metadata: Dict[str, Any] = field(default_factory=dict)
 
-    def resolve_personas(self) -> List[str]:
-        if self.enabled_personas:
-            return list(self.enabled_personas)
-        names: Set[str] = set(CORE_PERSONAS)  # canonical Council has 12 members
+    def resolve_lenses(self) -> List[str]:
+        """Lenses this workspace's industry organs add to the Director set."""
+        if self.enabled_lenses:
+            return list(self.enabled_lenses)
+        names: Set[str] = set(CORE_LENSES)
         for organ in self.industry_organs or ["default"]:
-            for p in INDUSTRY_PERSONAS.get(organ, INDUSTRY_PERSONAS["default"]):
-                names.add(p)
+            for lens in INDUSTRY_LENSES.get(organ, INDUSTRY_LENSES["default"]):
+                names.add(lens)
         return sorted(names)
 
 
@@ -90,7 +82,7 @@ class Organism:
     """
     One workspace's living company.
 
-    Lazy-builds Council/Memory/Dreams so birth is cheap.
+    Lazy-builds governance/memory/dreams so birth is cheap.
     """
 
     VERSION = "1.0.0"
@@ -115,7 +107,7 @@ class Organism:
         self._lifecycle_lock = asyncio.Lock()
 
         # Organs (lazy)
-        self._council = None
+        self._governance = None
         self._memory = None
         self._dreams = None
         self._director = None
@@ -205,14 +197,14 @@ class Organism:
 
             # Materialize the workspace organs before publishing the birth
             # transition. Runtime construction remains lazy for dormant tenants.
-            self.council
+            self.governance
             self.memory
             self._running = True
             logger.info(
-                "Organism born workspace=%s plan=%s personas=%s",
+                "Organism born workspace=%s plan=%s lenses=%s",
                 self.workspace_id,
                 self.config.plan,
-                self.config.resolve_personas(),
+                self.config.resolve_lenses(),
             )
             if self._event_bus:
                 try:
@@ -221,7 +213,7 @@ class Organism:
                         {
                             "workspace_id": self.workspace_id,
                             "plan": self.config.plan,
-                            "personas": self.config.resolve_personas(),
+                            "lenses": self.config.resolve_lenses(),
                             "industry_organs": self.config.industry_organs,
                         },
                         source="organism",
@@ -260,10 +252,10 @@ class Organism:
     # ── Organs ────────────────────────────────────────────────────────────
 
     @property
-    def council(self):
-        if self._council is None:
-            self._council = self._build_council()
-        return self._council
+    def governance(self):
+        if self._governance is None:
+            self._governance = self._build_governance()
+        return self._governance
 
     @property
     def memory(self):
@@ -290,7 +282,7 @@ class Organism:
                 from core.dreams import DreamSystem
                 self._dreams = DreamSystem(
                     container=self._container,
-                    council=self.council,
+                    governance=self.governance,
                     workspace_id=self.workspace_id,
                 )
                 self._dreams.dream_hours = self.config.dream_hours_local  # type: ignore[attr-defined]
@@ -319,49 +311,21 @@ class Organism:
         """Attach a Director instance (species may share code, state is per-ws)."""
         self._director = director
 
-    def _build_council(self):
+    def _build_governance(self):
         try:
-            from council.engine import DemocracyEngine
-            from council.config import DemocracyConfig
+            from services.director.deliberation import DirectorGovernance
 
-            cfg = DemocracyConfig()
-            # Plan-based metabolism for council depth
-            if self.config.plan == "free":
-                cfg.tier_2_persona_count = 3
-                cfg.tier_3_persona_count = 5
-                cfg.fail_open_on_low_risk = True
-            elif self.config.plan == "pro":
-                cfg.tier_2_persona_count = 5
-                cfg.tier_3_persona_count = 8
-            else:  # business
-                cfg.tier_2_persona_count = 5
-                cfg.tier_3_persona_count = 12
-
-            # High risk always fail-closed at species law
-            cfg.fail_closed_on_high_risk = True
-
-            engine = DemocracyEngine(config=cfg, workspace_id=self.workspace_id)
-            # The root Council is the canonical 12-member governance body.
-            # Workspace persona settings describe contextual participation;
-            # they must not mutate/remove members from the authoritative
-            # Council itself. DecisionRouter/tier policy controls who votes.
+            governance = DirectorGovernance()
             logger.info(
-                "Organism %s: canonical Council=%s members=%d configured_personas=%s",
+                "Organism %s: Director governance lenses=%s industry_lenses=%s",
                 self.workspace_id,
-                engine.__class__.__module__,
-                len(getattr(engine, "_personas", {}) or {}),
-                self.config.resolve_personas(),
+                governance.members,
+                self.config.resolve_lenses(),
             )
-            return engine
+            return governance
         except Exception as exc:
-            logger.warning(
-                "Organism %s: Council build failed: %s",
-                self.workspace_id,
-                exc,
-            )
+            logger.warning("Organism %s: governance build failed: %s", self.workspace_id, exc)
             return None
-
-    # ── Metabolism / plan limits ──────────────────────────────────────────
 
     def director_may_auto(self, risk_level: str) -> bool:
         risk = (risk_level or "medium").lower()
@@ -394,7 +358,7 @@ class Organism:
             "health": status,
             "born_at": self.born_at.isoformat(),
             "last_active_at": self.last_active_at.isoformat(),
-            "personas": self.config.resolve_personas(),
+            "lenses": self.config.resolve_lenses(),
             "industry_organs": self.config.industry_organs,
             "director_authority": self.config.director_authority,
             "pulse_thresholds": {
@@ -402,7 +366,7 @@ class Organism:
                 "director_tasks_hours": self.config.pulse.director_tasks,
             },
             "stats": dict(self.stats),
-            "has_council": self._council is not None,
+            "has_governance": self._governance is not None,
             "has_memory": self._memory is not None,
             "has_dreams": self._dreams is not None,
             "has_director": self._director is not None,
@@ -464,11 +428,11 @@ class OrganismRegistry:
                 timezone = timezone or wc.timezone
                 industry_organs = industry_organs or list(wc.industry_organs)
                 director_authority = director_authority or wc.director_authority
-                enabled_personas = kwargs.pop("enabled_personas", None) or list(wc.enabled_personas)
+                enabled_lenses = kwargs.pop("enabled_lenses", None) or list(wc.enabled_lenses)
                 dream_hours = kwargs.pop("dream_hours_local", None) or wc.dream_hours
                 pulse_posts = wc.pulse_posts_hours
             except Exception:
-                enabled_personas = kwargs.pop("enabled_personas", None)
+                enabled_lenses = kwargs.pop("enabled_lenses", None)
                 dream_hours = kwargs.pop("dream_hours_local", None) or (1, 5)
                 pulse_posts = 24.0
 
@@ -479,7 +443,7 @@ class OrganismRegistry:
                 timezone=timezone,
                 industry_organs=industry_organs or ["default"],
                 director_authority=auth,
-                enabled_personas=enabled_personas,
+                enabled_lenses=enabled_lenses,
                 dream_hours_local=tuple(dream_hours) if dream_hours else (1, 5),
                 max_posts_per_day=_max_posts_for_plan(plan),
                 pulse=PulseThresholds(posts=float(pulse_posts)),

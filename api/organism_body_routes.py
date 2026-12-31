@@ -53,7 +53,7 @@ VITALS_EVENTS = {
 MIND_EVENTS = {
     "condition.changed", "brand_health_updated", "engagement_data",
     "director.proposal", "director.briefing", "action.proposed",
-    "publish_request", "council.decided", "intelligent_decision",
+    "publish_request", "council.decided", "governance.decided", "intelligent_decision",
 }
 HANDS_EVENTS = {
     "post.published", "post_published",
@@ -439,7 +439,10 @@ async def organism_mind(
     ws = _resolve_workspace(request, workspace_id)
     bus = _get_bus()
     events = _filter_events(bus, MIND_EVENTS, ws, limit=limit)
-    decisions = [e for e in events if e["event_name"] in ("council.decided", "intelligent_decision")]
+    decisions = [
+        e for e in events
+        if e["event_name"] in ("council.decided", "governance.decided", "intelligent_decision")
+    ]
     proposals = [e for e in events if e["event_name"] in ("director.proposal", "director.briefing", "action.proposed")]
     conditions = [e for e in events if e["event_name"] in ("condition.changed", "brand_health_updated", "engagement_data")]
 

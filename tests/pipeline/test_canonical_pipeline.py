@@ -24,5 +24,5 @@ async def test_pipeline_stage_order():
     stages = [s["stage"] for s in result["trace"]]
     assert stages.index("content") < stages.index("guardian")
     assert stages.index("guardian") < stages.index("metabolism")
-    assert stages.index("metabolism") < stages.index("council")
-    assert stages.index("council") < stages.index("director")
+    assert stages.index("metabolism") < stages.index("governance")
+    assert stages.index("governance") < stages.index("director")

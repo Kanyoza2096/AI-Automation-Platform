@@ -38,7 +38,7 @@ RETAINED FROM V4.0.1:
     - Confidence calibration
     - Automated experiments with auto-deployment
     - UCB strategy selection
-    - Community Council integration
+    - Director governance integration
     - Event bus integration
     - Supabase persistence
     - Goal tracking
@@ -66,15 +66,20 @@ logger = logging.getLogger("kanyoza.condition_engine")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# COUNCIL INTEGRATION
+# DIRECTOR GOVERNANCE INTEGRATION
 # ═══════════════════════════════════════════════════════════════════════════
 
 try:
-    from council.integration import get_council
-    HAS_COUNCIL = True
+    from services.director.deliberation import get_director_governance
+    from services.director.deliberation.models import (
+        GovernanceDecision,
+        GovernanceProposal,
+        RiskLevel,
+    )
+    HAS_DIRECTOR_GOVERNANCE = True
 except ImportError:
-    HAS_COUNCIL = False
-    logger.debug("Council not available — continuing without community oversight")
+    HAS_DIRECTOR_GOVERNANCE = False
+    logger.debug("Director governance not available — recommendations require approval")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -211,10 +216,9 @@ class AutonomousConditionEngine:
         # v5.1 — Context learning
         self.context_learner = ContextLearner(self.config)
         
-        # Council
-        self.council = get_council() if HAS_COUNCIL else None
-        if self.council:
-            logger.info("ConditionEngine v%s — Council activated (%d members)", self.VERSION, len(self.council.members))
+        self.governance = get_director_governance() if HAS_DIRECTOR_GOVERNANCE else None
+        if self.governance:
+            logger.info("ConditionEngine v%s — Director governance lenses (%d)", self.VERSION, len(self.governance.members))
         
         self._register_default_strategies()
         logger.info("Autonomous Condition Engine v%s — Enhanced Learning Edition", self.VERSION)
@@ -520,9 +524,9 @@ class AutonomousConditionEngine:
                     decision.requires_approval = True
                     decision.reason += f" (escalated: low success rate for context)"
             
-            # Council vote
-            if self.council and decision.recommended_action:
-                self._run_council_vote(observation, decision, baselines["engagement"])
+            # Director governance review
+            if self.governance and decision.recommended_action:
+                self._run_governance_review(observation, decision, baselines["engagement"])
             
             self._decisions[decision.id] = decision
             self._persist_decision(decision)
@@ -824,39 +828,64 @@ class AutonomousConditionEngine:
         )
     
     # ═══════════════════════════════════════════════════════════════════════
-    # COUNCIL VOTING
+    # DIRECTOR GOVERNANCE REVIEW
     # ═══════════════════════════════════════════════════════════════════════
-    
-    def _run_council_vote(self, observation: Observation, decision: Decision, baseline: Baseline) -> Dict[str, Any]:
-        """Run council vote on decision."""
-        if not self.council:
-            return {"decision": "APPROVED", "reason": "No council"}
-        
-        brand_context = {"industry": observation.metadata.get("industry", "general"), "brand_id": observation.brand_id}
-        proposal = {
-            "topic": observation.topic or "general",
-            "content": decision.reason,
-            "hour": observation.posting_hour or datetime.now().hour,
-            "day": datetime.now().strftime("%A").lower(),
-            "engagement_ratio": baseline.ratio(observation.engagement) if baseline else 1.0,
+
+    def _run_governance_review(self, observation: Observation, decision: Decision, baseline: Baseline) -> Dict[str, Any]:
+        """Ask the Director for a governance decision on this recommendation.
+
+        A blocked decision cancels the recommendation; an escalation or an
+        unavailable governance decision forces approval instead of executing.
+        """
+        if not self.governance:
+            decision.requires_approval = True
+            return {"decision": "NEEDS_REVISION", "reason": "Director governance unavailable", "approve_ratio": 0.0}
+
+        metadata = {
+            "brand_id": observation.brand_id,
+            "workspace_id": str(observation.metadata.get("workspace_id", "") or ""),
+            "industry": observation.metadata.get("industry", "general"),
+            "engagement_ratio": baseline.ratio(observation.engagement) if baseline else 0.0,
             "sample_count": baseline.sample_count if baseline else 0,
-            "has_cta": observation.has_cta or "call" in decision.reason.lower(),
+            "has_cta": observation.has_cta or "call" in (decision.reason or "").lower(),
             "system_health": 80,
             "topic_source": "condition_engine",
         }
-        
-        vote_result = self.council.vote_on(brand_context, proposal)
-        
-        if vote_result["decision"] == "REJECTED":
+        proposal = GovernanceProposal(
+            action_name=decision.recommended_action or "condition_engine.recommendation",
+            source_engine="condition_engine",
+            proposal_type="content_creation",
+            description=decision.reason or "",
+            metadata=metadata,
+            workspace_id=metadata["workspace_id"],
+            risk_level=RiskLevel.parse(decision.risk, default=RiskLevel.MEDIUM),
+        )
+        result = self.governance.decide(proposal)
+
+        if result.decision in (GovernanceDecision.BLOCKED, GovernanceDecision.REJECTED):
             decision.recommended_action = None
-            decision.reason = f"Cancelled by council: {vote_result['reason']}"
-        elif vote_result["decision"] == "NEEDS_REVISION":
+            decision.reason = f"Cancelled by Director governance: {result.reason}"
+            outcome = "REJECTED"
+        elif result.decision in (
+            GovernanceDecision.ESCALATED,
+            GovernanceDecision.NEEDS_REVISION,
+            GovernanceDecision.UNAVAILABLE,
+        ):
             decision.requires_approval = True
-            decision.reason += f" (Council: {vote_result['approve_ratio']:.0%} approval)"
-        
-        logger.info("Council vote for %s: %s (%.0f%% approval)", decision.id, vote_result["decision"], vote_result["approve_ratio"] * 100)
-        return vote_result
-    
+            decision.reason += f" (Director governance: {result.decision.value})"
+            outcome = "NEEDS_REVISION"
+        else:
+            outcome = "APPROVED"
+
+        logger.info("Director governance for %s: %s (%s)", decision.id, outcome, result.risk_level.value)
+        return {
+            "decision": outcome,
+            "reason": result.reason,
+            "approve_ratio": 1.0 if outcome == "APPROVED" else 0.0,
+            "risk_level": result.risk_level.value,
+            "governance": result.to_dict(),
+        }
+
     # ═══════════════════════════════════════════════════════════════════════
     # ACTION PLANNING
     # ═══════════════════════════════════════════════════════════════════════
