@@ -10,8 +10,8 @@ from pathlib import Path
 # broad public __init__ surface and pulls unrelated runtime dependencies.
 _MODULE_PATH = Path(__file__).resolve().parents[2] / "services" / "director" / "health_briefing.py"
 _SPEC = importlib.util.spec_from_file_location("director_health_briefing_under_test", _MODULE_PATH)
-_MODULE = importlib.util.module_from_spec(_SPEC)
 assert _SPEC is not None and _SPEC.loader is not None
+_MODULE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MODULE)
 generate_health_briefing = _MODULE.generate_health_briefing
 
@@ -50,7 +50,7 @@ class _CapturingGateway:
         return _Result()
 
 
-def test_briefing_timeout_does_not_cancel_executor_style_provider_task(caplog, monkeypatch):
+def test_briefing_timeout_shields_provider_task_and_observes_late_result(caplog, monkeypatch):
     # Production enforces a five-second minimum. Shorten only the wait in
     # this isolated unit test so the timeout path is deterministic and fast.
     original_wait_for = asyncio.wait_for
