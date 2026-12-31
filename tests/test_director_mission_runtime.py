@@ -2697,8 +2697,10 @@ async def test_execute_agent_cancellation_before_running_transition_releases_cap
             return True
 
     capacity_store = CapacityStore()
-    registry.set_capacity_store(capacity_store)
     runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    # Runtime construction attaches the mission store by default; install the
+    # explicit capacity fake afterward so the test observes lease release.
+    registry.set_capacity_store(capacity_store)
 
     await runtime.spawn_agent(
         mission_id=store.mission_id,
