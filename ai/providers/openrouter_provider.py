@@ -10,7 +10,7 @@ import logging
 import os
 import time
 
-from ai.provider import AIProvider, AIRequest, AIResponse, ProviderCapability
+from ai.provider import AIProvider, AIRequest, AIResponse, ProviderCapability, remaining_request_timeout
 
 logger = logging.getLogger("kanyoza.ai.openrouter")
 
@@ -64,7 +64,7 @@ class OpenRouterProvider(AIProvider):
                 "max_tokens": max(1, min(int(request.max_tokens or 1024), 4096)),
                 "temperature": request.temperature,
             }
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(timeout=remaining_request_timeout(request, self.timeout)) as client:
                 response = client.post(
                     f"{self.base_url}/chat/completions",
                     headers={
