@@ -18,3 +18,10 @@ from domain.publishing.canonical_pipeline import _effective_publish_risk_level
 )
 def test_publish_risk_is_floored_by_the_registered_action_contract(declared, expected):
     assert _effective_publish_risk_level(declared) == expected
+
+def test_low_declared_risk_still_requires_director_governance_for_publish():
+    from domain.publishing.canonical_pipeline import _governance_required_for
+
+    effective_risk = _effective_publish_risk_level("low")
+    assert effective_risk == "high"
+    assert _governance_required_for(effective_risk, False) is True
