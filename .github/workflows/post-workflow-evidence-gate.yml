@@ -22,6 +22,14 @@ on:
       - "scripts/run_staging_semantic_shadow_eval.py"
       - "dependency_registry.py"
       - "api/routers/posts.py"
+      - "services/action_kernel.py"
+      - "services/publish_orchestration.py"
+      - "domain/publishing/canonical_pipeline.py"
+      - "domain/publishing/action_handler.py"
+      - "tests/test_action_kernel_contract_risk_binding.py"
+      - "tests/test_posts_publish_authorization_binding.py"
+      - "tests/test_canonical_publish_risk_floor.py"
+      - "tests/test_director_governance_publish_gate.py"
       - "docs/NEW_NATURE_CLAIM_TO_SOURCE_GATE.md"
       - "services/pipeline/pipeline.py"
       - "tests/test_content_pipeline_semantic_gate.py"
@@ -90,3 +98,7 @@ jobs:
           tests/test_knowledge_base_retrieval.py
           tests/test_knowledge_repository_fail_closed.py
           tests/test_knowledge_repository_workspace_scope.py
+          tests/test_action_kernel_contract_risk_binding.py
+          tests/test_posts_publish_authorization_binding.py
+          tests/test_canonical_publish_risk_floor.py
+          tests/test_director_governance_publish_gate.py
