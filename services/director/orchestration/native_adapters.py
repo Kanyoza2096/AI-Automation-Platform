@@ -16,6 +16,10 @@ class ContentIntelligenceMissionAdapter:
     capabilities = frozenset({"research.analyze"})
     max_concurrency = 2
     timeout_seconds = 75.0
+    # Content Intelligence can spend up to 65s across its ordered AI provider
+    # fallbacks. This is a single shared gateway deadline, not 65s per provider.
+    llm_timeout_seconds = 65.0
+    route_budget_seconds = llm_timeout_seconds
 
     def __init__(self, engine: Any = None) -> None:
         if engine is None:
@@ -54,6 +58,7 @@ class ContentIntelligenceMissionAdapter:
             max_results=max_results,
             fetch_top=fetch_top,
             workspace_id=context.workspace_id,
+            llm_timeout_seconds=self.llm_timeout_seconds,
         )
         payload = result.to_dict() if hasattr(result, "to_dict") else asdict(result)
         evidence = []
