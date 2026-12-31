@@ -2672,6 +2672,72 @@ async def test_runtime_plans_and_adds_dynamic_swarm_waves_with_remaining_capacit
     assert [event["event_type"] for event in store.events] == ["agent.spawned", "agent.spawned"]
 
 @pytest.mark.asyncio
+async def test_execute_agent_cancellation_before_running_transition_releases_capacity_lease(monkeypatch):
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter(
+        "content_intelligence",
+        "Three evidence-backed findings were collected.",
+    )
+    registry.register(researcher)
+
+    class CapacityStore:
+        def __init__(self):
+            self.released = []
+
+        async def reserve_engine_capacity(self, **kwargs):
+            return {
+                "acquired": True,
+                "lease_id": "capacity-lease-cancel-test",
+                "lease_token": "capacity-token-cancel-test",
+            }
+
+        async def release_engine_capacity(self, *, lease_id, lease_token):
+            self.released.append((lease_id, lease_token))
+            return True
+
+    capacity_store = CapacityStore()
+    registry.set_capacity_store(capacity_store)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-cancel",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-cancel",
+        correlation_id="corr-swarm-cancel",
+    )
+
+    async def cancel_running_transition(**kwargs):
+        assert kwargs["status"] == "running"
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(runtime, "update_agent_status", cancel_running_transition)
+
+    with pytest.raises(asyncio.CancelledError):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-cancel",
+            objective="Research the admitted mission topic.",
+            inputs={"topic": "Malawi SME digital adoption"},
+            idempotency_prefix="swarm-agent-run-cancel",
+            correlation_id="corr-swarm-cancel",
+        )
+
+    assert capacity_store.released == [
+        ("capacity-lease-cancel-test", "capacity-token-cancel-test")
+    ]
+    assert researcher.calls == []
+    assert store.row["state_snapshot"]["agents"]["swarm-researcher-cancel"]["status"] == "spawned"
+
+
+@pytest.mark.asyncio
 async def test_registered_swarm_agent_invokes_native_adapter_and_persists_advisory_contribution():
     store = MemoryMissionStore()
     registry = AdapterRegistry()
