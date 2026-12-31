@@ -53,7 +53,7 @@ def test_critical_contract_requires_digest_even_when_caller_labels_medium():
         )
 
 
-def test_medium_contract_keeps_existing_low_caller_behavior():
+def test_medium_contract_does_not_require_high_risk_digest():
     kernel, contract = _kernel_and_contract("medium")
 
     kernel._require_durable_decision(
@@ -62,6 +62,6 @@ def test_medium_contract_keeps_existing_low_caller_behavior():
         action_type="publish_content",
         workspace_id="ws-a",
         parameters={"caption": "original"},
-        risk_level="low",
+        risk_level="medium",
         fresh=False,
     )
