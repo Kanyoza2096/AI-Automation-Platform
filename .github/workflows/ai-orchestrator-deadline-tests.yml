@@ -10,6 +10,7 @@ on:
       - "services/gemini.py"
       - "services/huggingface.py"
       - "tests/test_ai_orchestrator_deadline.py"
+      - "tests/test_llm_gateway_truncation_fallback.py"
       - ".github/workflows/ai-orchestrator-deadline-tests.yml"
 
 jobs:
@@ -25,4 +26,4 @@ jobs:
       - name: Run deadline regression tests
         env:
           PYTHONPATH: .
-        run: python -m pytest -q tests/test_ai_orchestrator_deadline.py
+        run: python -m pytest -q tests/test_ai_orchestrator_deadline.py tests/test_llm_gateway_truncation_fallback.py
