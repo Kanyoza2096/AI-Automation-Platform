@@ -9,6 +9,8 @@ on:
       - "ai/providers/**"
       - "services/gemini.py"
       - "services/huggingface.py"
+      - "services/connectors/**"
+      - "tests/test_ai_provider_fabric.py"
       - "tests/test_ai_orchestrator_deadline.py"
       - "tests/test_llm_gateway_truncation_fallback.py"
       - ".github/workflows/ai-orchestrator-deadline-tests.yml"
