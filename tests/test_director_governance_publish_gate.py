@@ -128,7 +128,8 @@ def test_pipeline_still_fails_closed_on_unavailable_governance():
     source = (ROOT / "domain" / "publishing" / "canonical_pipeline.py").read_text()
     assert 'if c["status"] == "unavailable" and _require_governance:' in source
     assert '_fail("governance_unavailable"' in source
-    assert 'governance_risk_level = "high"' in source
+    assert "risk_level = _effective_publish_risk_level(risk_level)" in source
+    assert "governance_risk_level = risk_level" in source
     assert "MANUAL_AUTHORIZED_SOURCES" not in source
     assert "_skip_governance_for_source" not in source
 
