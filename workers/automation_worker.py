@@ -187,6 +187,18 @@ async def _outbox_loop(db, stopping: asyncio.Event, state: _State, *, outbox_wor
         return
 
     worker = outbox_worker if outbox_worker is not None else worker_from_env(db)
+
+    def _report_cycle(result=None, error=None) -> None:
+        if error is None:
+            # A successful claim RPC (including an empty queue) proves the
+            # durable worker loop is operational. A heartbeat alone does not.
+            state.set("healthy")
+        else:
+            state.set("degraded", f"action_outbox_poll_failed:{type(error).__name__}")
+
+    # ActionOutboxWorker invokes this only after a completed poll cycle. Until
+    # the first success, readiness correctly remains degraded/running.
+    worker.on_cycle = _report_cycle
     state.set("running")
     logger.info("action outbox drainer started pid=%d", os.getpid())
     await worker.run(stopping)
@@ -215,6 +227,9 @@ async def build_tasks(
         ),
     ]
     if business_loop_enabled():
+        # This file reports Action Outbox health only. Keep business-loop
+        # restarts from overwriting the drainer's successful-poll evidence.
+        business_state = _State()
         if business_runner is None:
             from services.business_automation_worker import run as run_business_automation
 
@@ -226,7 +241,7 @@ async def build_tasks(
                     "business-automation",
                     lambda: business_runner(stopping, interval_seconds=interval),
                     stopping,
-                    current,
+                    business_state,
                 ),
                 name="business-automation",
             )
