@@ -195,6 +195,9 @@ async def _outbox_loop(db, stopping: asyncio.Event, state: _State, *, outbox_wor
             state.set("healthy")
         else:
             state.set("degraded", f"action_outbox_poll_failed:{type(error).__name__}")
+        # Refresh the evidence timestamp on every poll, not only on status
+        # transitions, so an actively polling worker cannot become stale.
+        state.dirty = True
 
     # ActionOutboxWorker invokes this only after a completed poll cycle. Until
     # the first success, readiness correctly remains degraded/running.
