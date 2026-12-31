@@ -211,8 +211,9 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
             required_when_enabled=True,
             remediation=(
                 "The Procfile `automation` process runs it; verify a fresh "
-                "mode=automation heartbeat and a running/degraded health evidence "
-                "file. Without that process nothing drains action_outbox."
+                "mode=automation heartbeat and healthy health evidence after a "
+                "successful durable outbox poll. A heartbeat alone is not proof "
+                "that action_outbox is being drained."
             ),
         ),
         WorkerSpec(
