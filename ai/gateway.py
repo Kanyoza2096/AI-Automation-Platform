@@ -1099,6 +1099,18 @@ class LLMGateway:
                     provider_name, str(close_exc)[:200],
                 )
 
+            # A provider may return after a socket/read timeout has consumed
+            # more than the shared wall-clock budget. A late success is not a
+            # valid completion and must not be accepted or trigger another route.
+            if time.monotonic() >= deadline:
+                last_error = "ai_fabric_overall_deadline_exceeded"
+                logger.warning(
+                    "AI fabric: provider returned after overall deadline "
+                    "(correlation_id=%s provider=%s attempted=%s)",
+                    correlation_id, provider_name, attempted,
+                )
+                break
+
             status = getattr(receipt, "status", "failed")
             raw_output = getattr(receipt, "raw_output", "") or ""
             finish_reason = self._extract_finish_reason(receipt)
