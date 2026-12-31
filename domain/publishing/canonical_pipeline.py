@@ -141,17 +141,6 @@ def _canonical_connector_status(raw: Any) -> str:
 
 GOVERNANCE_REQUIRED_RISK_LEVELS = frozenset({"medium", "high", "critical"})
 
-MANUAL_AUTHORIZED_SOURCES = frozenset({
-    "manual",
-    "scheduled",
-    "outbox",
-    "dead_letter_retry",
-    "public_worker",
-    "api",
-    "workflow",
-})
-
-
 def _governance_required_for(risk_level: str, explicit_require: bool) -> bool:
     if explicit_require:
         return True
