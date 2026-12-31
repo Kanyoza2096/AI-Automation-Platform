@@ -136,6 +136,27 @@ def test_route_requirement_above_wave_deadline_is_blocked():
     assert decision.route_limited_agent_ids == ("slow",)
 
 
+def test_shared_route_budget_overrides_additive_provider_chain():
+    class Adapter:
+        timeout_seconds = 75.0
+        route_budget_seconds = 65.0
+        route_chain = (
+            {"provider": "nvidia_nim", "timeout_seconds": 90.0},
+            {"provider": "cloudflare_ai", "timeout_seconds": 30.0},
+        )
+
+    class Registry:
+        def get(self, engine_id):
+            assert engine_id == "content_intelligence"
+            return Adapter()
+
+    class Runtime:
+        adapters = Registry()
+
+    assert worker_loop._adapter_route_requirement(Adapter()) == 65.0
+    assert worker_loop._agent_route_budget(Runtime(), "content_intelligence") == (65.0, 75.0)
+
+
 def test_route_requirement_equal_to_deadline_is_permitted():
     decision = _gate(
         (WaveAgent("exact", capability="content.draft_text", required_seconds=120.0),),
