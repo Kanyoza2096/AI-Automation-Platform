@@ -380,10 +380,7 @@ async def run_canonical_publish(
             image_bytes,
         )
 
-    # ── Governance requirement decision ─────────────────────────────────
-    _source_lower = str(source or "").strip().lower()
-    _skip_governance_for_source = _source_lower in MANUAL_AUTHORIZED_SOURCES
-
+    # Source is provenance metadata only; it never bypasses governance.
     content = {
         "topic": topic or "",
         "caption": caption or "",
@@ -462,17 +459,17 @@ async def run_canonical_publish(
             trace,
         )
 
-    # ── Director governance ─────────────────────────────────────────────────────────
-    _require_governance = (
-        _governance_required_for(risk_level, require_governance)
-        and not _skip_governance_for_source
+    # Publishing is a HIGH-risk action by contract, regardless of the
+    # caller's declared tier or trigger source. Director deliberation is
+    # therefore required on every canonical publish path. Its verdict remains
+    # advisory; the DecisionGate and Action Kernel retain execution authority.
+    governance_risk_level = "high"
+    _require_governance = _governance_required_for(
+        governance_risk_level, require_governance
     )
-    if _skip_governance_for_source and _governance_required_for(risk_level, require_governance):
-        logger.info(
-            "Pipeline: governance skipped — source=%s is authorized by its entry point",
-            source,
-        )
-    c = await _director_deliberate(ws, content, require=_require_governance, risk_level=risk_level)
+    c = await _director_deliberate(
+        ws, content, require=_require_governance, risk_level=governance_risk_level
+    )
     trace.mark(
         "governance",
         c["status"],
