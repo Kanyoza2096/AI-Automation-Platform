@@ -97,7 +97,15 @@ class OpenRouterAIAdapter:
                              structured_output=None, usage=None, correlation_id=correlation_id,
                              request_fingerprint=fingerprint, error="OPENROUTER_API_KEY not configured")
         try:
-            response = self.client.post(f"{self.base_url}/chat/completions", headers=headers, json=body, timeout=self.timeout)
+            request_timeout = self.timeout if timeout is None else min(self.timeout, float(timeout))
+            if request_timeout <= 0:
+                raise ValueError("openrouter_request_timeout_must_be_positive")
+            response = self.client.post(
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=body,
+                timeout=request_timeout,
+            )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             return AIReceipt(status="uncertain", provider=self.provider, model=selected, raw_output="",
                              structured_output=None, usage=None, correlation_id=correlation_id,
