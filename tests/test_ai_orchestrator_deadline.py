@@ -22,11 +22,11 @@ class SlowFailingProvider(AIProvider):
         return True
 
     def _execute(self, request):
-        # Simulate a provider implementation consuming its own bounded request
-        # window and returning a failed response after the shared deadline.
+        # Simulate a provider returning a nominal success after the shared
+        # deadline. The orchestrator must reject the late result.
         remaining = remaining_request_timeout(request, 1.0)
         time.sleep(min(remaining + 0.01, 0.05))
-        return ""
+        return "late success"
 
 
 class MustNotStartProvider(AIProvider):
