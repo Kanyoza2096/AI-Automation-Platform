@@ -2,9 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
+from pathlib import Path
 
-from services.director.health_briefing import generate_health_briefing
+# Load the focused module directly: importing services.director executes its
+# broad public __init__ surface and pulls unrelated runtime dependencies.
+_MODULE_PATH = Path(__file__).resolve().parents[2] / "services" / "director" / "health_briefing.py"
+_SPEC = importlib.util.spec_from_file_location("director_health_briefing_under_test", _MODULE_PATH)
+_MODULE = importlib.util.module_from_spec(_SPEC)
+assert _SPEC is not None and _SPEC.loader is not None
+_SPEC.loader.exec_module(_MODULE)
+generate_health_briefing = _MODULE.generate_health_briefing
 
 
 class _Result:
