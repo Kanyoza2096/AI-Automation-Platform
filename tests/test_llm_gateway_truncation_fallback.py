@@ -35,7 +35,7 @@ def _receipt(provider, model, finish_reason, raw_output='{"ok": true}'):
 
 
 class StructuredOutputFallbackTests(unittest.TestCase):
-    def _run(self, receipts):
+    def _run(self, receipts, capability="structured_json"):
         routes = [
             SimpleNamespace(provider="gemini", model="gemini-2.5-flash"),
             SimpleNamespace(provider="cloudflare_ai", model="@cf/test-model"),
@@ -64,7 +64,7 @@ class StructuredOutputFallbackTests(unittest.TestCase):
                 "return a JSON object",
                 temperature=0.0,
                 max_tokens=128,
-                capability="structured_json",
+                capability=capability,
                 workspace_id="test-workspace",
             )
 
@@ -88,7 +88,7 @@ class StructuredOutputFallbackTests(unittest.TestCase):
     def test_non_structured_truncation_is_not_reclassified_here(self):
         result = self._run([
             _receipt("gemini", "gemini-2.5-flash", "length"),
-        ])
+        ], capability="chat")
         # Chat/text callers may legitimately accept bounded partial output.
         self.assertTrue(result.ok)
         self.assertEqual(result.finish_reason, "length")
