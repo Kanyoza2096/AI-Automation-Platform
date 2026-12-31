@@ -653,7 +653,12 @@ class ActionKernel:
             raise
         except Exception as exc:
             raise DecisionGateError("Decision gate unavailable") from exc
-        if str(risk_level or "").lower() in {"high", "critical"}:
+        # The registered contract is authoritative for the action's minimum
+        # risk. A caller-controlled intent/row label may raise that floor, but
+        # must never lower it and thereby disable payload-digest binding.
+        contract_risk = str(getattr(contract, "risk_level", "") or "").strip().lower()
+        caller_risk = str(risk_level or "").strip().lower()
+        if contract_risk in {"high", "critical"} or caller_risk in {"high", "critical"}:
             meta = getattr(decision, "metadata", {}) or {}
             # A high/critical action may only be authorized by a decision whose
             # digest is bound to the exact canonical payload. There is no
