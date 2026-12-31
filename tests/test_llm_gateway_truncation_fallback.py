@@ -4,6 +4,7 @@ import os
 import sys
 import types
 import unittest
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -90,6 +91,61 @@ class StructuredOutputFallbackTests(unittest.TestCase):
         # Chat/text callers may legitimately accept bounded partial output.
         self.assertTrue(result.ok)
         self.assertEqual(result.finish_reason, "length")
+
+    def test_shared_deadline_stops_before_starting_fallback_route(self):
+        routes = [
+            SimpleNamespace(provider="gemini", model="gemini-2.5-flash"),
+            SimpleNamespace(provider="cloudflare_ai", model="@cf/test-model"),
+        ]
+        route_module = types.ModuleType("services.ai_policy")
+        route_module.select_ai_route = lambda task: tuple(routes)
+        route_module.classify_ai_workload = lambda base_task, **kwargs: base_task
+        registry_module = types.ModuleType("services.connectors.ai_registry")
+        created = []
+        received_timeouts = []
+
+        class SlowAdapter(_Adapter):
+            def analyze(self, **kwargs):
+                received_timeouts.append(kwargs.get("timeout"))
+                time.sleep(0.03)
+                return SimpleNamespace(
+                    status="failed", provider="gemini", model="gemini-2.5-flash",
+                    finish_reason=None, raw_output="", structured_output=None,
+                    error="simulated_timeout",
+                )
+
+        def create_adapter(provider, **kwargs):
+            created.append(provider)
+            return SlowAdapter(None)
+
+        registry_module.create_ai_provider_adapter = create_adapter
+        env = {
+            "GEMINI_API_KEY": "test-key",
+            "CLOUDFLARE_ACCOUNT_ID": "test-account",
+            "CLOUDFLARE_API_TOKEN": "test-token",
+        }
+        with patch.dict(os.environ, env), patch.dict(
+            sys.modules,
+            {
+                "services.ai_policy": route_module,
+                "services.connectors.ai_registry": registry_module,
+            },
+        ):
+            result = LLMGateway()._call_ai_fabric(
+                "bounded request",
+                temperature=0.0,
+                max_tokens=64,
+                capability="chat",
+                workspace_id="test-workspace",
+                overall_timeout=0.01,
+            )
+
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason, "ai_fabric_overall_deadline_exceeded")
+        self.assertEqual(created, ["gemini"])
+        self.assertEqual(len(received_timeouts), 1)
+        self.assertGreater(received_timeouts[0], 0)
+        self.assertLessEqual(received_timeouts[0], 0.01)
 
 
 if __name__ == "__main__":
