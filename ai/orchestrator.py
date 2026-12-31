@@ -139,6 +139,8 @@ class AIOrchestrator:
                     start = time.monotonic()
                     response = provider.execute(request)
                     elapsed_ms = int((time.monotonic() - start) * 1000)
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("ai_request_deadline_exceeded")
 
                     if response.success:
                         self._emit_decision(
