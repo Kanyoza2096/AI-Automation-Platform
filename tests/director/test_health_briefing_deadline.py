@@ -50,12 +50,21 @@ class _CapturingGateway:
         return _Result()
 
 
-def test_briefing_timeout_does_not_cancel_executor_style_provider_task(caplog):
+def test_briefing_timeout_does_not_cancel_executor_style_provider_task(caplog, monkeypatch):
+    # Production enforces a five-second minimum. Shorten only the wait in
+    # this isolated unit test so the timeout path is deterministic and fast.
+    original_wait_for = asyncio.wait_for
+
+    async def short_wait_for(awaitable, timeout):
+        return await original_wait_for(awaitable, timeout=0.005)
+
+    monkeypatch.setattr(_MODULE.asyncio, "wait_for", short_wait_for)
+
     async def run():
         brief = await generate_health_briefing(
             {"api": "ok"},
             gateway=_SlowGateway(),
-            timeout_seconds=0.005,
+            timeout_seconds=5.0,
         )
         # The caller receives a deterministic fallback at its own deadline.
         assert brief["mode"] == "deterministic_fallback"
@@ -109,5 +118,5 @@ def test_prompt_uses_available_job_status_evidence():
 
     assert brief["mode"] == "llm"
     assert "If job status_counts are supplied" in gateway.prompt
-    assert "historical comparison is unavailable" in gateway.prompt
+    assert "Historical comparison is unavailable" in gateway.prompt
     assert "job database failure records are unavailable" not in gateway.prompt
