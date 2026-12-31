@@ -263,7 +263,7 @@ class GeminiService:
         ]]
 
     def _call(self, prompt: str, temperature: float, max_tokens: int,
-              thinking_budget: Optional[int] = None) -> str:
+              thinking_budget: Optional[int] = None, timeout: Optional[float] = None) -> str:
         """
         Call Gemini.  thinking_budget=0 disables the reasoning phase on
         gemini-2.5-* thinking models so the full maxOutputTokens budget is
@@ -286,7 +286,7 @@ class GeminiService:
         t0      = time.monotonic()
         _ok     = False
         try:
-            response = self._session.post(url, json=payload)
+            response = self._session.post(url, json=payload, timeout=timeout or _REQUEST_TIMEOUT)
 
             if response.status_code == 429:
                 self._last_rate_limit_time = time.time()
