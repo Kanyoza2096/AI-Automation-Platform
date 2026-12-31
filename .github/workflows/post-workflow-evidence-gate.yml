@@ -30,6 +30,10 @@ on:
       - "tests/test_posts_publish_authorization_binding.py"
       - "tests/test_canonical_publish_risk_floor.py"
       - "tests/test_director_governance_publish_gate.py"
+      - "workers/automation_worker.py"
+      - "services/action_outbox_worker.py"
+      - "services/operational_readiness.py"
+      - "tests/test_action_outbox_health_callback.py"
       - "docs/NEW_NATURE_CLAIM_TO_SOURCE_GATE.md"
       - "services/pipeline/pipeline.py"
       - "tests/test_content_pipeline_semantic_gate.py"
@@ -102,3 +106,4 @@ jobs:
           tests/test_posts_publish_authorization_binding.py
           tests/test_canonical_publish_risk_floor.py
           tests/test_director_governance_publish_gate.py
+          tests/test_action_outbox_health_callback.py
