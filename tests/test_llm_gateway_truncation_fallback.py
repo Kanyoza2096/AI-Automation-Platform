@@ -110,9 +110,9 @@ class StructuredOutputFallbackTests(unittest.TestCase):
                 received_timeouts.append(kwargs.get("timeout"))
                 time.sleep(0.03)
                 return SimpleNamespace(
-                    status="failed", provider="gemini", model="gemini-2.5-flash",
-                    finish_reason=None, raw_output="", structured_output=None,
-                    error="simulated_timeout",
+                    status="succeeded", provider="gemini", model="gemini-2.5-flash",
+                    finish_reason="stop", raw_output='{"ok": true}',
+                    structured_output={"ok": True}, error=None,
                 )
 
         def create_adapter(provider, **kwargs):
