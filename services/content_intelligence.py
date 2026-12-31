@@ -60,7 +60,8 @@ class ContentIntelligenceEngine:
         self.llm = llm_gateway
 
     async def analyze(self, topic: str, *, context: str = "", max_results: int = 8,
-                      fetch_top: int = 4, workspace_id: str = "platform") -> IntelligenceResult:
+                      fetch_top: int = 4, workspace_id: str = "platform",
+                      llm_timeout_seconds: float | None = None) -> IntelligenceResult:
         topic = (topic or "").strip()
         if not topic:
             raise ValueError("topic is required")
@@ -133,9 +134,16 @@ Evidence:
 """
         llm = self.llm or get_llm_gateway()
         try:
-            response = await llm.complete_async(prompt, workspace_id=workspace_id or "platform",
-                                                capability="chat", temperature=0.2, max_tokens=1800,
-                                                caller="content_intelligence")
+            request_kwargs = {
+                "workspace_id": workspace_id or "platform",
+                "capability": "chat",
+                "temperature": 0.2,
+                "max_tokens": 1800,
+                "caller": "content_intelligence",
+            }
+            if llm_timeout_seconds is not None:
+                request_kwargs["overall_timeout"] = llm_timeout_seconds
+            response = await llm.complete_async(prompt, **request_kwargs)
             if response.ok and response.text:
                 data = parse_structured_json(response.text) or {}
                 mode = getattr(response.mode, "value", str(response.mode))

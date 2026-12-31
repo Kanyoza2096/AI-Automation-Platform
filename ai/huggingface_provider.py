@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from ai.provider import AIProvider, AIRequest, ProviderCapability
+from ai.provider import AIProvider, AIRequest, ProviderCapability, remaining_request_timeout
 
 if TYPE_CHECKING:
     from services.huggingface import HuggingFaceService
@@ -47,7 +47,7 @@ class HuggingFaceProvider(AIProvider):
 
     def _execute(self, request: AIRequest) -> str:
         try:
-            return self._svc.chat(request.prompt)
+            return self._svc.chat(request.prompt, timeout=remaining_request_timeout(request, 30.0))
         except Exception as exc:
             logger.warning("HuggingFaceProvider._execute failed: %s", exc)
             return ""

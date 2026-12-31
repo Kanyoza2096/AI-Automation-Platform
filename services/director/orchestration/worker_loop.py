@@ -187,6 +187,17 @@ def _adapter_route_requirement(adapter: Any) -> float | None:
     Returns ``None`` when no usable budget is declared, in which case the wave
     cannot make a route decision and leaves it to the adapter's own guard.
     """
+    # A gateway with one shared absolute deadline must declare that total
+    # budget directly. Summing its per-provider maximums would overstate the
+    # required time because every fallback consumes the same remaining budget.
+    shared_budget = getattr(adapter, "route_budget_seconds", None)
+    if shared_budget is not None:
+        try:
+            number = float(shared_budget)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) and number > 0 else None
+
     chain = getattr(adapter, "route_chain", None)
     if chain:
         total = 0.0

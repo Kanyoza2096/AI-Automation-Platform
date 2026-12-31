@@ -825,8 +825,20 @@ class LLMGateway:
         required_keys: Optional[List[str]] = None,
         correlation_id: Optional[str] = None,
         provider_timeout: Optional[float] = None,
+        overall_timeout: Optional[float] = None,
     ) -> IntelligenceResult:
         start = time.monotonic()
+        try:
+            total_budget = float(
+                overall_timeout
+                if overall_timeout is not None
+                else os.getenv("KDO_AI_FABRIC_REQUEST_TIMEOUT", "135")
+            )
+        except (TypeError, ValueError):
+            total_budget = 135.0
+        if not (0 < total_budget < float("inf")):
+            total_budget = 135.0
+        deadline = start + total_budget
         correlation_id = _bounded_correlation_id(correlation_id)
 
         try:
@@ -897,6 +909,14 @@ class LLMGateway:
         attempted: list[str] = []
 
         for route in routes:
+            remaining_budget = deadline - time.monotonic()
+            if remaining_budget <= 0:
+                last_error = "ai_fabric_overall_deadline_exceeded"
+                logger.warning(
+                    "AI fabric: overall deadline exhausted before next route "
+                    "(correlation_id=%s attempted=%s)", correlation_id, attempted,
+                )
+                break
             provider_name = route.provider
             selected_model = route.model
             attempted.append(f"{provider_name}:{selected_model}")
@@ -970,6 +990,16 @@ class LLMGateway:
                 continue
 
             try:
+                configured_timeout = float(kwargs.get("timeout", remaining_budget))
+                if not (0 < configured_timeout < float("inf")):
+                    raise ValueError("provider_timeout_invalid")
+                route_timeout = min(configured_timeout, remaining_budget)
+                kwargs["timeout"] = route_timeout
+            except (TypeError, ValueError):
+                last_error = f"{provider_name}_timeout_configuration_invalid"
+                continue
+
+            try:
                 adapter = create_ai_provider_adapter(provider_name, **kwargs)
             except Exception as exc:
                 last_error = (
@@ -997,6 +1027,7 @@ class LLMGateway:
                     # forwarded. Previously dropped silently.
                     temperature=temperature,
                     max_output_tokens=max_tokens,
+                    timeout=route_timeout,
                     **(
                         {"response_schema": response_schema}
                         if provider_name == "gemini" and response_schema
@@ -1017,6 +1048,7 @@ class LLMGateway:
                         correlation_id=correlation_id,
                         model=kwargs.get("model", selected_model),
                         structured=capability in ("structured_json", "structured"),
+                        timeout=route_timeout,
                     )
                 except Exception as inner_exc:
                     last_error = (
@@ -1066,6 +1098,18 @@ class LLMGateway:
                     "AI fabric: adapter close raised for %s (ignored): %s",
                     provider_name, str(close_exc)[:200],
                 )
+
+            # A provider may return after a socket/read timeout has consumed
+            # more than the shared wall-clock budget. A late success is not a
+            # valid completion and must not be accepted or trigger another route.
+            if time.monotonic() >= deadline:
+                last_error = "ai_fabric_overall_deadline_exceeded"
+                logger.warning(
+                    "AI fabric: provider returned after overall deadline "
+                    "(correlation_id=%s provider=%s attempted=%s)",
+                    correlation_id, provider_name, attempted,
+                )
+                break
 
             status = getattr(receipt, "status", "failed")
             raw_output = getattr(receipt, "raw_output", "") or ""
@@ -1401,6 +1445,7 @@ class LLMGateway:
         required_keys: Optional[List[str]] = None,
         correlation_id: Optional[str] = None,
         provider_timeout: Optional[float] = None,
+        overall_timeout: Optional[float] = None,
     ) -> IntelligenceResult:
         """
         Synchronous completion. Never raises for provider failure.
@@ -1489,6 +1534,7 @@ class LLMGateway:
                 required_keys=required_keys,
                 correlation_id=correlation_id,
                 provider_timeout=provider_timeout,
+                overall_timeout=overall_timeout,
             )
         else:
             result = self._call_orchestrator(
@@ -1531,6 +1577,7 @@ class LLMGateway:
         response_schema: Optional[Dict[str, Any]] = None,
         correlation_id: Optional[str] = None,
         provider_timeout: Optional[float] = None,
+        overall_timeout: Optional[float] = None,
     ) -> IntelligenceResult:
         """
         Request structured JSON. Critical engines should use this, not free prose.
@@ -1570,6 +1617,7 @@ class LLMGateway:
             required_keys=required_keys,
             correlation_id=correlation_id,
             provider_timeout=provider_timeout,
+            overall_timeout=overall_timeout,
         )
         if not result.ok:
             return result

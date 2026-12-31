@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
@@ -41,6 +42,23 @@ class AIResponse:
     @property
     def success(self) -> bool:
         return bool(self.text) and not self.error
+
+
+def remaining_request_timeout(request: AIRequest, default_seconds: float) -> float:
+    """Return remaining shared provider-chain budget for this request."""
+    try:
+        default = float(default_seconds)
+    except (TypeError, ValueError):
+        raise ValueError("provider_timeout_invalid") from None
+    if not math.isfinite(default) or default <= 0:
+        raise ValueError("provider_timeout_must_be_positive")
+    deadline = (request.metadata or {}).get("_kdo_deadline_monotonic")
+    if deadline is None:
+        return default
+    remaining = float(deadline) - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("ai_request_deadline_exceeded")
+    return min(default, remaining)
 
 
 class AIProvider(ABC):

@@ -166,6 +166,7 @@ class CloudflareAIAdapter:
         model: Optional[str] = None,
         correlation_id: str,
         structured: bool = False,
+        timeout: Optional[float] = None,
         temperature: Optional[float] = None,
         max_output_tokens: Optional[int] = None,
     ) -> AIReceipt:
@@ -201,7 +202,7 @@ class CloudflareAIAdapter:
                 f"{self.base_url}/chat/completions",
                 headers=self._headers(),
                 json=body,
-                timeout=self.timeout,
+                timeout=min(self.timeout, float(timeout)) if timeout is not None else self.timeout,
             )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             return AIReceipt(

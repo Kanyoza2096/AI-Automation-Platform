@@ -95,6 +95,7 @@ def test_content_intelligence_adapter_invokes_native_engine_with_workspace_and_e
     assert engine.call[0] == "Malawi SME market"
     assert "Selected topic: Malawi SME lending reliability." in engine.call[1]["context"]
     assert engine.call[1]["workspace_id"] == "workspace-1"
+    assert engine.call[1]["llm_timeout_seconds"] == 65.0
     assert engine.call[1]["max_results"] == 6
     assert engine.call[1]["fetch_top"] == 3
     assert result.status == "completed"

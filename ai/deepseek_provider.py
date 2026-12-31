@@ -8,7 +8,7 @@ from typing import Optional
 
 import httpx
 
-from ai.provider import AIProvider, AIRequest, ProviderCapability
+from ai.provider import AIProvider, AIRequest, ProviderCapability, remaining_request_timeout
 
 logger = logging.getLogger("kanyoza.ai.deepseek")
 
@@ -45,7 +45,7 @@ class DeepSeekProvider(AIProvider):
         if not self._api_key:
             return ""
         try:
-            with httpx.Client(timeout=45.0) as client:
+            with httpx.Client(timeout=remaining_request_timeout(request, 45.0)) as client:
                 response = client.post(
                     f"{self._base_url}/chat/completions",
                     headers={

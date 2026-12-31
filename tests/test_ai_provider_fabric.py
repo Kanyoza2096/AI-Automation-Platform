@@ -1095,6 +1095,28 @@ def test_director_mission_state_machine_pauses_at_budget_ceiling_and_preserves_d
             correlation_id="corr-dissent-test",
         ))
 
+def test_openrouter_adapter_applies_per_request_deadline_to_injected_client(monkeypatch):
+    from services.connectors.openrouter_ai_adapter import OpenRouterAIAdapter
+
+    observed = {}
+
+    def handler(request):
+        observed["timeout"] = request.extensions.get("timeout", {})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "bounded"}}]})
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    adapter = OpenRouterAIAdapter(client=client(handler), timeout=25.0)
+    receipt = adapter.analyze(
+        user_prompt="hello",
+        correlation_id="or-deadline",
+        timeout=0.2,
+    )
+
+    assert receipt.status == "succeeded"
+    assert observed["timeout"]
+    assert all(value <= 0.2 for value in observed["timeout"].values())
+
+
 def test_openrouter_adapter_supports_structured_json_and_free_only_routing(monkeypatch):
     from services.connectors.openrouter_ai_adapter import OpenRouterAIAdapter
     observed = {}

@@ -1360,7 +1360,11 @@ class MissionOrchestrationRuntime:
                 director_id=director_id,
                 claim=True,
             )
-        except Exception:
+        except BaseException:
+            # Cancellation can arrive after the durable capacity lease is
+            # acquired but before the agent is durably marked running. The
+            # adapter registry owns release only after invoke() begins; until
+            # then this boundary must release both reservations explicitly.
             await self.adapters.release_capacity(capacity_lease)
             self._release_resource_lease(resource_lease)
             raise

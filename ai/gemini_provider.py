@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from ai.provider import AIProvider, AIRequest, AIResponse, ProviderCapability
+from ai.provider import AIProvider, AIRequest, AIResponse, ProviderCapability, remaining_request_timeout
 
 if TYPE_CHECKING:
     from services.gemini import GeminiService
@@ -52,6 +52,7 @@ class GeminiProvider(AIProvider):
                 temperature=request.temperature,
                 max_tokens=request.max_tokens,
                 thinking_budget=request.thinking_budget,
+                timeout=remaining_request_timeout(request, 45.0),
             )
         except Exception as exc:
             logger.warning("GeminiProvider._execute failed: %s", exc)

@@ -38,7 +38,7 @@ class HuggingFaceService:
     def is_configured(self) -> bool:
         return bool(self.token)
 
-    def chat(self, prompt: str) -> Optional[str]:
+    def chat(self, prompt: str, timeout: float = 30) -> Optional[str]:
         """Generate a chat response using Mistral (free fallback)."""
         if not self.is_configured:
             return None
@@ -53,7 +53,7 @@ class HuggingFaceService:
                     "return_full_text": False,
                 }
             }
-            response = _http.post(url, headers=self.headers, json=payload, timeout=30)
+            response = _http.post(url, headers=self.headers, json=payload, timeout=timeout)
 
             if response.status_code == 200:
                 result = response.json()

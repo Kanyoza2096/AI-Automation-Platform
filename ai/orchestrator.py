@@ -100,6 +100,16 @@ class AIOrchestrator:
         max_retries: int = 2,
         timeout_s: float = _DEFAULT_REQUEST_TIMEOUT_S,
     ) -> AIResponse:
+        try:
+            budget = float(timeout_s)
+        except (TypeError, ValueError):
+            raise ValueError("ai_request_timeout_invalid") from None
+        if not (0 < budget < float("inf")):
+            raise ValueError("ai_request_timeout_must_be_positive")
+        deadline = time.monotonic() + budget
+        request.metadata = dict(request.metadata or {})
+        request.metadata["_kdo_deadline_monotonic"] = deadline
+
         with self._lock:
             candidates = [p for p in self._providers if self._eligible(p, request.capability)]
 
@@ -115,10 +125,22 @@ class AIOrchestrator:
 
         for provider in ranked:
             for attempt in range(1, max_retries + 1):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._emit_decision(
+                        request_id=request.id, capability=request.capability.value,
+                        chosen_provider=provider.name,
+                        cost_estimate=getattr(provider, 'cost_per_1k_tokens', 0),
+                        latency_ms=0, attempt_count=attempt - 1,
+                        success=False, error="Overall request deadline exceeded",
+                    )
+                    raise TimeoutError("ai_request_deadline_exceeded")
                 try:
                     start = time.monotonic()
                     response = provider.execute(request)
                     elapsed_ms = int((time.monotonic() - start) * 1000)
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("ai_request_deadline_exceeded")
 
                     if response.success:
                         self._emit_decision(
@@ -134,6 +156,16 @@ class AIOrchestrator:
                         "AIOrchestrator: %s raised %s (attempt %d/%d)",
                         provider.name, type(exc).__name__, attempt, max_retries,
                     )
+
+            if deadline - time.monotonic() <= 0:
+                self._emit_decision(
+                    request_id=request.id, capability=request.capability.value,
+                    chosen_provider=provider.name,
+                    cost_estimate=getattr(provider, 'cost_per_1k_tokens', 0),
+                    latency_ms=0, attempt_count=max_retries,
+                    success=False, error="Overall request deadline exceeded",
+                )
+                raise TimeoutError("ai_request_deadline_exceeded")
 
             with self._lock:
                 self._cooldowns[provider.name] = time.monotonic() + _FAILOVER_COOLDOWN_S
