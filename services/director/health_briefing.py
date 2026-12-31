@@ -10,10 +10,44 @@ import asyncio
 import html
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
 log = logging.getLogger("kanyoza.director.health_briefing")
+
+# The gateway may try a 90s NVIDIA route followed by a 30s fallback.
+# Keep the report deadline above that known chain instead of abandoning it at 22s.
+_DEFAULT_BRIEFING_TIMEOUT_SECONDS = 135.0
+
+
+def _observe_late_briefing_result(task: asyncio.Task) -> None:
+    """Record a provider result that completes after the caller deadline.
+
+    The gateway uses executor-backed synchronous clients; cancelling the
+    awaiting coroutine cannot stop an in-flight HTTP request. Consume and log
+    the eventual metadata so late completion is visible and never becomes an
+    unhandled task exception. Response text is deliberately not logged.
+    """
+    try:
+        result = task.result()
+    except asyncio.CancelledError:
+        log.warning("Director health briefing provider task cancelled after caller timeout")
+        return
+    except Exception as exc:
+        log.warning("Director health briefing provider task failed after caller timeout: %s", type(exc).__name__)
+        return
+    log.warning(
+        "Director health briefing provider completed after caller deadline "
+        "(ok=%s provider=%s model=%s latency_ms=%s reason=%s finish_reason=%s attempted=%s)",
+        bool(getattr(result, "ok", False)),
+        str(getattr(result, "provider", "") or "")[:60],
+        str(getattr(result, "model", "") or "")[:100],
+        getattr(result, "latency_ms", None),
+        str(getattr(result, "reason", "") or "")[:120],
+        str(getattr(result, "finish_reason", "") or "")[:40],
+        list(getattr(result, "attempted", []) or [])[:8],
+    )
 
 _SCHEMA = {
     "type": "object",
@@ -97,10 +131,16 @@ async def generate_health_briefing(
     diagnostics: Mapping[str, Any] | None = None,
     *,
     gateway: Any = None,
-    timeout_seconds: float = 22.0,
+    timeout_seconds: float | None = None,
 ) -> dict:
     """Generate a validated Director brief; never invent missing telemetry."""
     source = _bounded_input(service_states, diagnostics or {})
+    if timeout_seconds is None:
+        try:
+            timeout_seconds = float(os.getenv("DIRECTOR_HEALTH_BRIEFING_TIMEOUT_SECONDS", str(_DEFAULT_BRIEFING_TIMEOUT_SECONDS)))
+        except (TypeError, ValueError):
+            timeout_seconds = _DEFAULT_BRIEFING_TIMEOUT_SECONDS
+    timeout_seconds = max(5.0, min(float(timeout_seconds), 180.0))
     if gateway is None:
         try:
             from ai.gateway import get_llm_gateway
@@ -137,7 +177,14 @@ async def generate_health_briefing(
                 caller="director",
                 response_schema=_SCHEMA,
             )
-            result = await asyncio.wait_for(call, timeout=max(1.0, timeout_seconds))
+            provider_task = asyncio.create_task(call)
+            try:
+                result = await asyncio.wait_for(asyncio.shield(provider_task), timeout=timeout_seconds)
+            except asyncio.TimeoutError:
+                # Shielding is intentional: executor-backed provider requests cannot
+                # be force-cancelled. Observe their bounded, eventual completion.
+                provider_task.add_done_callback(_observe_late_briefing_result)
+                raise
             data = getattr(result, "data", None)
             if getattr(result, "ok", False) and isinstance(data, dict):
                 valid_services = set(source["service_states"])
@@ -209,7 +256,12 @@ async def generate_health_briefing(
         "trends": [],
         "limitations": [
             "Historical comparison is unavailable in this report.",
-            "Persisted job failure records and queue backlog were not supplied to the briefing.",
+            (
+                "Job status counts were supplied, but detailed persisted failure records "
+                "and queue-age/backlog evidence are unavailable."
+                if source["job_database_failure_records_available"]
+                else "Persisted job failure records and queue backlog were not supplied to the briefing."
+            ),
             "No root cause or customer impact is asserted without supporting evidence.",
         ],
         "evidence": source["evidence"],
