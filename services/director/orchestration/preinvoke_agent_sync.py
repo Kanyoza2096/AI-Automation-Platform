@@ -45,48 +45,34 @@ async def synchronize_preinvoke_failed_agents(
     agent and can create a fresh identity for any still-unfinished task.
     """
     store = getattr(runtime, "store", None)
-    list_waves = getattr(store, "list_worker_waves", None)
-    get_wave = getattr(store, "get_worker_wave", None)
+    list_failed = getattr(store, "list_preinvoke_failed_worker_wave_agents", None)
     updater = getattr(runtime, "update_agent_status", None)
-    if not callable(list_waves) or not callable(get_wave) or not callable(updater):
+    if not callable(list_failed) or not callable(updater):
         raise RuntimeError("preinvoke_worker_wave_sync_store_contract_unavailable")
 
-    waves = await list_waves(
+    receipts = await list_failed(
         workspace_id=workspace_id,
         mission_id=mission_id,
-        limit=100,
+        limit_waves=30,
+        limit_agents=100,
     )
-    if not isinstance(waves, list):
-        raise RuntimeError("preinvoke_worker_wave_sync_wave_list_invalid")
+    if not isinstance(receipts, list):
+        raise RuntimeError("preinvoke_worker_wave_sync_receipt_list_invalid")
 
     synced: list[str] = []
-    for wave_summary in waves:
-        if not isinstance(wave_summary, Mapping):
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
             continue
-        wave_id = str(wave_summary.get("wave_id") or "").strip()
-        if not wave_id:
+        wave_id = str(receipt.get("wave_id") or "").strip()
+        agent_id = str(receipt.get("agent_id") or "").strip()
+        stop_reason = str(receipt.get("stop_reason") or "").strip()
+        if (
+            not wave_id
+            or not agent_id
+            or str(receipt.get("status") or "").strip().lower() != "failed"
+            or not _is_proven_preinvoke_skip(stop_reason)
+        ):
             continue
-        detail = await get_wave(
-            workspace_id=workspace_id,
-            mission_id=mission_id,
-            wave_id=wave_id,
-        )
-        if not isinstance(detail, Mapping):
-            continue
-        agents = detail.get("agents") or []
-        if not isinstance(agents, list):
-            continue
-        for receipt in agents:
-            if not isinstance(receipt, Mapping):
-                continue
-            agent_id = str(receipt.get("agent_id") or "").strip()
-            stop_reason = str(receipt.get("stop_reason") or "").strip()
-            if (
-                not agent_id
-                or str(receipt.get("status") or "").strip().lower() != "failed"
-                or not _is_proven_preinvoke_skip(stop_reason)
-            ):
-                continue
             snapshot = await runtime.load_snapshot(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
