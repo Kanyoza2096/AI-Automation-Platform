@@ -382,7 +382,7 @@ def test_partition_bounds_unavailable_research_to_one_retry():
 def test_partition_retries_proven_preinvoke_skip_with_one_fresh_identity():
     from services.director.orchestration.swarm_planning import partition_existing_candidates
 
-    original = candidate("draft-agent", "task-draft", "content_drafting", "content.draft_text")
+    original = candidate("draft-agent", "task-draft", "content_drafting", "content.draft_text", tokens=800)
     existing_agents = {
         "draft-agent": {
             "task_id": "task-draft",
@@ -404,8 +404,8 @@ def test_partition_retries_proven_preinvoke_skip_with_one_fresh_identity():
 def test_partition_reuses_preinvoke_retry_on_replay_without_duplicate_spawn():
     from services.director.orchestration.swarm_planning import partition_existing_candidates
 
-    original = candidate("draft-agent", "task-draft", "content_drafting", "content.draft_text")
-    retry = candidate("draft-agent-retry1", "task-draft", "content_drafting", "content.draft_text")
+    original = candidate("draft-agent", "task-draft", "content_drafting", "content.draft_text", tokens=800)
+    retry = candidate("draft-agent-retry1", "task-draft", "content_drafting", "content.draft_text", tokens=800)
     existing_agents = {
         "draft-agent": {
             "task_id": "task-draft",
@@ -435,7 +435,7 @@ def test_partition_reuses_preinvoke_retry_on_replay_without_duplicate_spawn():
 def test_partition_never_retries_unknown_outcomes_or_exhausted_preinvoke_retry():
     from services.director.orchestration.swarm_planning import partition_existing_candidates
 
-    original = candidate("draft-agent", "task-draft", "content_drafting", "content.draft_text")
+    original = candidate("draft-agent", "task-draft", "content_drafting", "content.draft_text", tokens=800)
     unknown = {
         "draft-agent": {
             "task_id": "task-draft",
