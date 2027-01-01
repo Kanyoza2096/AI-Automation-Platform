@@ -1133,9 +1133,9 @@ class _Rpc:
 
 
 def test_scheduler_to_inbox_preserves_identity_lease_and_idempotent_intake(
-    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     wired, monkeypatch
 ):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     shim = wired
     with psycopg.connect(DSN) as conn:
         post_id, scheduled_for = _seed_due_post(conn)
