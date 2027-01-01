@@ -1,14 +1,13 @@
-"""Regression tests for the Director-only content publishing cutover.
+"""Regression tests for the selectable routine BrandScheduler / Director routes.
 
-Manual and scheduled content must never reach a legacy publish workflow. When
-an operator disables the global content route, every entry point enters an
-explicit safe hold: no lock acquisition, workflow start, queue creation or
-publisher call. The scheduler's legacy direct-publish fence is unconditional.
+The default route is the established BrandScheduler workflow. Director mission
+routing remains an explicit opt-in, and a separate global publishing switch
+holds both routes.
 """
 
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -32,11 +31,13 @@ def _scheduler(brand_id=BRAND_ID, status="active", workspace_id="workspace-a"):
 
 
 def _enable_director_routing(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", raising=False)
 
 
 def _disable_director_routing(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
 
 
@@ -149,7 +150,7 @@ def test_disabled_trigger_manual_holds_without_creating_a_job(monkeypatch):
     result = scheduler.trigger_manual()
 
     assert result["ok"] is False
-    assert result["reason_code"] == "content_routing_disabled_globally"
+    assert result["reason_code"] == "director_content_routing_disabled"
     scheduler._job_service.create_manual_job.assert_not_called()
     scheduler._job_service.create.assert_not_called()
 
@@ -224,7 +225,8 @@ def _request(workspace_id="workspace-a"):
     return SimpleNamespace(
         state=SimpleNamespace(
             request_context=SimpleNamespace(workspace_id=workspace_id),
-        )
+        ),
+        headers={"Idempotency-Key": "request-key-1"},
     )
 
 
@@ -232,7 +234,7 @@ def _assert_held(response):
     assert response.status_code == 409
     payload = json.loads(response.body)
     assert payload["ok"] is False
-    assert "content_routing_disabled_globally" in payload["error"]
+    assert "disabled" in payload["error"].lower()
 
 
 @pytest.mark.asyncio
@@ -269,3 +271,113 @@ async def test_bot_post_endpoint_holds_when_disabled(monkeypatch):
     )
 
     _assert_held(response)
+
+
+def test_routine_publishing_defaults_to_brand_scheduler(monkeypatch):
+    monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
+    from services.content_routing import content_publishing_route
+
+    assert content_publishing_route() == "brand_scheduler"
+
+
+def test_default_manual_route_persists_one_durable_job(monkeypatch):
+    monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
+    scheduler = _scheduler()
+    job = SimpleNamespace(status="queued", job_id="manual-job-1")
+    scheduler._job_service = Mock()
+    scheduler._job_service.create_manual_job.return_value = job
+
+    result = scheduler.trigger_manual(idempotency_key="same-request")
+
+    assert result["ok"] is True
+    assert result["queued"] is True
+    assert result["job_id"] == "manual-job-1"
+    scheduler._job_service.create_manual_job.assert_called_once()
+    kwargs = scheduler._job_service.create_manual_job.call_args.kwargs
+    assert kwargs["brand_id"] == BRAND_ID
+    assert kwargs["workspace_id"] == "workspace-a"
+    assert kwargs["idempotency_key"] == "same-request"
+
+
+def test_default_manual_workflow_reaches_brand_scheduler_lock(monkeypatch):
+    monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
+    scheduler = _scheduler()
+    scheduler._distributed_lock.acquire.return_value = False
+
+    assert scheduler._trigger_workflow(source="manual") is False
+    scheduler._distributed_lock.acquire.assert_called_once_with(require_distributed=True)
+
+
+class _FakePublishingContainer(_FakeContainer):
+    def __init__(self, brand, profile, manager):
+        super().__init__(brand, profile)
+        from scheduler.brand_scheduler import BrandSchedulerManager
+        self._map[BrandSchedulerManager] = manager
+
+    def try_resolve(self, cls):
+        return self._map.get(cls)
+
+    def resolve(self, cls):
+        return self._map[cls]
+
+
+@pytest.mark.asyncio
+async def test_workflow_trigger_uses_brand_scheduler_by_default(monkeypatch):
+    monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
+    from api.routers.workflows import workflow_trigger
+
+    manager = SimpleNamespace(
+        set_container=Mock(),
+        trigger_for_brand=AsyncMock(return_value={
+            "ok": True, "queued": True, "status": "QUEUED", "job_id": "manual-job-2",
+        }),
+    )
+    container = _FakePublishingContainer(
+        _brand(), SimpleNamespace(name="profile", workspace_id="workspace-a"), manager
+    )
+    response = await workflow_trigger(
+        request=_request(),
+        body={"brand_id": BRAND_ID},
+        container=container,
+        _auth=SimpleNamespace(workspace_id="workspace-a"),
+    )
+
+    payload = json.loads(response.body)
+    assert response.status_code == 202
+    assert payload["ok"] is True
+    assert payload["publishing_route"] == "brand_scheduler"
+    manager.set_container.assert_called_once_with(container)
+    manager.trigger_for_brand.assert_awaited_once_with(
+        BRAND_ID, idempotency_key="request-key-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_bot_post_uses_brand_scheduler_by_default(monkeypatch):
+    monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
+    from api.routers.bot_control import force_post
+
+    manager = SimpleNamespace(
+        set_container=Mock(),
+        trigger_for_brand=AsyncMock(return_value={
+            "ok": True, "queued": True, "status": "QUEUED", "job_id": "manual-job-3",
+        }),
+    )
+    container = _FakePublishingContainer(
+        _brand(), SimpleNamespace(name="profile", workspace_id="workspace-a"), manager
+    )
+    response = await force_post(
+        request=_request(),
+        body={"brand_id": BRAND_ID},
+        container=container,
+        _auth=SimpleNamespace(workspace_id="workspace-a"),
+    )
+
+    payload = json.loads(response.body)
+    assert response.status_code == 202
+    assert payload["ok"] is True
+    assert payload["publishing_route"] == "brand_scheduler"
+    manager.set_container.assert_called_once_with(container)
+    manager.trigger_for_brand.assert_awaited_once_with(
+        BRAND_ID, idempotency_key="request-key-1"
+    )
