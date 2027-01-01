@@ -1149,10 +1149,14 @@ class DirectorWorkloadClient:
                         "external_actions_permitted": False,
                         "canonical_task_state_changed": False,
                     }
-                stop_reason = (
-                    "already_completed" if round_index == 0
-                    else "no_additional_specialists_recommended"
-                )
+                if incomplete_tasks:
+                    blocked_task_ids = incomplete_tasks
+                    stop_reason = "no_additional_specialists_recommended"
+                else:
+                    stop_reason = (
+                        "already_completed" if round_index == 0
+                        else "no_additional_specialists_recommended"
+                    )
                 break
 
             agents_by_task: dict[str, list[str]] = {task: [] for task in ordered_tasks}
@@ -1333,6 +1337,8 @@ class DirectorWorkloadClient:
             dispatch_status = "reconciliation_required"
         elif stop_reason == "active_agents_pending_completion":
             dispatch_status = "blocked_active_agents"
+        elif blocked_task_ids and not waves:
+            dispatch_status = "blocked_no_active_specialist"
         elif waves:
             dispatch_status = "dispatched"
         else:
@@ -1348,7 +1354,10 @@ class DirectorWorkloadClient:
             "stop_reason": stop_reason,
             "blocked_reason": (
                 stop_reason
-                if stop_reason == "active_agents_pending_completion"
+                if stop_reason in {
+                    "active_agents_pending_completion",
+                    "no_additional_specialists_recommended",
+                }
                 else reconciliation["blocked_reason"]
             ),
             "blocked_task_ids": blocked_task_ids,
