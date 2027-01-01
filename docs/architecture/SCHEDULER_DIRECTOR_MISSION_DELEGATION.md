@@ -1,5 +1,7 @@
 # Scheduler-to-Director Mission Delegation
 
+> **Route status:** This document specifies the optional Director mission route. Routine scheduled and manual posts now use the BrandScheduler workflow by default. Select this mission route with `KDO_CONTENT_PUBLISHING_ROUTE=director`; the shared kill switch is `KDO_CONTENT_PUBLISHING_ENABLED=false`. The legacy Director routing flag is not the global publishing kill switch.
+
 ## Architecture boundary
 
 The Scheduler decides **when** a scheduled content slot is due. It creates a durable, tenant-scoped request and does not own content generation, images, quality checks, or publishing. Director decides what proposal is justified and which registered advisory specialists may contribute. Swarm Runtime remains the bounded execution substrate after a separate, valid mission admission. Governance and the Action Kernel remain the only path to consequential external actions.
