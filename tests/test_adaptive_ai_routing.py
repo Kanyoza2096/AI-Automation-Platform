@@ -45,6 +45,7 @@ def test_director_caller_selects_nemotron_without_a_second_model_call():
     assert task == "director_synthesis"
     assert _models(task) == [
         ("nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+        ("nvidia_nim", "poolside/laguna-xs-2.1"),
         ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
 
@@ -379,3 +380,78 @@ def test_operator_provider_verification_bounds_slow_provider_and_preserves_other
         "gateway_exception:TimeoutError"
     )
     assert payload["checks"]["director_synthesis"]["status"] == "primary_verified"
+
+
+def test_director_structured_output_falls_back_to_laguna_before_cloudflare(monkeypatch):
+    from types import SimpleNamespace
+    from ai.gateway import LLMGateway
+
+    attempted_models = []
+
+    class FakeAdapter:
+        def __init__(self, model):
+            self.model = model
+
+        def analyze(self, **kwargs):
+            attempted_models.append(self.model)
+            if self.model == "nvidia/nemotron-3.5-super-vl-120b-a12b":
+                return SimpleNamespace(
+                    status="succeeded",
+                    provider="nvidia_nim",
+                    model=self.model,
+                    raw_output='{"ok":',
+                    structured_output=None,
+                    usage=None,
+                    correlation_id=kwargs["correlation_id"],
+                    request_fingerprint="director-truncated-primary",
+                    finish_reason="length",
+                    error=None,
+                )
+            return SimpleNamespace(
+                status="succeeded",
+                provider="nvidia_nim",
+                model=self.model,
+                raw_output='{"ok":true}',
+                structured_output={"ok": True},
+                usage=None,
+                correlation_id=kwargs["correlation_id"],
+                request_fingerprint="director-laguna-fallback",
+                finish_reason="stop",
+                error=None,
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nvapi-test")
+    monkeypatch.setattr(
+        "services.connectors.ai_registry.create_ai_provider_adapter",
+        lambda provider, **kwargs: FakeAdapter(kwargs["model"]),
+    )
+
+    result = LLMGateway().complete(
+        "Assess this bounded Director task and return the required JSON.",
+        caller="director",
+        capability="structured_json",
+        max_tokens=256,
+        required_keys=["ok"],
+        response_schema={
+            "type": "object",
+            "required": ["ok"],
+            "properties": {"ok": {"type": "boolean"}},
+            "additionalProperties": False,
+        },
+    )
+
+    assert result.ok is True
+    assert result.provider == "nvidia_nim"
+    assert result.model == "poolside/laguna-xs-2.1"
+    assert result.data == {"ok": True}
+    assert attempted_models == [
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "poolside/laguna-xs-2.1",
+    ]
+    assert result.attempted == [
+        "nvidia_nim:nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia_nim:poolside/laguna-xs-2.1",
+    ]

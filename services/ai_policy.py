@@ -2,8 +2,8 @@
 
 The AI Brain selects a model from workload intent and bounded complexity
 signals. Routine classification and short structured work prefer Laguna;
-complex synthesis and substantial generation prefer Nemotron. Cloudflare
-Workers AI remains the cross-provider fallback. Routing is deterministic and
+complex synthesis and substantial generation prefer Nemotron, with Laguna
+as an in-provider fallback before Cloudflare. Routing is deterministic and
 does not spend an LLM call to choose another LLM.
 
 Provider outputs remain advisory evidence: KDO validation, authorization,
@@ -50,6 +50,7 @@ _CONTENT_ROUTES = (
 )
 _COMPLEX_REASONING_ROUTES = (
     _NVIDIA_NEMOTRON,
+    _NVIDIA_LAGUNA,
     _CLOUDFLARE_CONTENT,
 )
 _SOFTWARE_ENGINEERING_ROUTES = (
