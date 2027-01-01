@@ -71,6 +71,7 @@ def _job(**overrides):
 
 
 def _enable_routing(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", raising=False)
 
