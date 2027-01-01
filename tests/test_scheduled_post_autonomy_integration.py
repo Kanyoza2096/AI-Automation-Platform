@@ -1133,6 +1133,7 @@ class _Rpc:
 
 
 def test_scheduler_to_inbox_preserves_identity_lease_and_idempotent_intake(
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     wired, monkeypatch
 ):
     shim = wired
