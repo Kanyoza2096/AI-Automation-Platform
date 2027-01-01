@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
+import uuid
 
 import pytest
 
@@ -646,7 +647,11 @@ def test_routine_scheduled_posts_reuse_one_workspace_scoped_source_job(monkeypat
     assert create_args["workspace_id"] == "workspace-a"
     assert create_args["brand_id"] == "brand-a"
     assert create_args["source_record_id"] == "scheduled-post-a"
-    assert create_args["job_id"] == "scheduled-job-a"
+    expected_suffix = uuid.uuid5(
+        uuid.NAMESPACE_URL,
+        "kdo|workspace-a|brand-a|scheduled-post|scheduled-post-a",
+    ).hex[:20]
+    assert create_args["job_id"] == f"pub_scheduled_post_{expected_suffix}"
     scheduler._trigger_workflow.assert_called_once()
     assert scheduler._trigger_workflow.call_args.kwargs["existing_job"] is job
     assert scheduler._trigger_workflow.call_args.kwargs["scheduled_post_id"] == "scheduled-post-a"
