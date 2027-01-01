@@ -1016,9 +1016,22 @@ class DirectorWorkloadClient:
         )
         assessments = [assessment]
         waves: list[dict[str, Any]] = []
-        dispatched_agent_ids: set[str] = set()
         stop_reason = "follow_up_limit_reached"
         blocked_task_ids: list[str] = []
+
+        def request_follow_up_assessment(next_round_index: int) -> dict[str, Any]:
+            """Ask the Director for a fresh, bounded roster using durable findings."""
+            follow_up_body: dict[str, Any] = {
+                "task_ids": ordered_tasks,
+                "idempotency_prefix": f"swf_{digest[:8]}_f{next_round_index}",
+                "correlation_id": correlation[:128],
+            }
+            if adaptive_roster:
+                follow_up_body["adaptive_roster"] = True
+            return self._authorized_post(
+                self._endpoint(f"/missions/{mission}/orchestration/swarm/assess"),
+                follow_up_body,
+            )
 
         # Initial roster plus at most two model-led follow-up assessments.
         # The Director endpoint enforces the mission's persisted specialist
@@ -1089,8 +1102,7 @@ class DirectorWorkloadClient:
             # explicit operation and is not performed by scheduled dispatch.
             agents = [
                 item for item in reported_agents
-                if item not in dispatched_agent_ids
-                or (
+                if (
                     isinstance(agent_records.get(item), Mapping)
                     and str(agent_records[item].get("status") or "").strip().lower() == "spawned"
                 )
@@ -1099,6 +1111,14 @@ class DirectorWorkloadClient:
                 incomplete_tasks = [
                     task for task in ordered_tasks if task not in completed_task_ids
                 ]
+                # A prior wave may have completed or failed an agent. Never
+                # submit that same reserved identity again. Re-enter Director
+                # once per bounded follow-up round so it can assess the
+                # durable findings and, where justified, create a fresh agent.
+                if incomplete_tasks and agent_records and round_index < self.MAX_FOLLOW_UP_ASSESSMENTS:
+                    assessment = request_follow_up_assessment(round_index + 1)
+                    assessments.append(assessment)
+                    continue
                 if round_index == 0 and incomplete_tasks:
                     blocked_reason = "director_workload_assessment_spawned_no_specialists"
                     blocked_reconciliation = _worker_wave_reconciliation(
@@ -1127,10 +1147,14 @@ class DirectorWorkloadClient:
                         "external_actions_permitted": False,
                         "canonical_task_state_changed": False,
                     }
-                stop_reason = (
-                    "already_completed" if round_index == 0
-                    else "no_additional_specialists_recommended"
-                )
+                if incomplete_tasks:
+                    blocked_task_ids = incomplete_tasks
+                    stop_reason = "no_additional_specialists_recommended"
+                else:
+                    stop_reason = (
+                        "already_completed" if round_index == 0
+                        else "no_additional_specialists_recommended"
+                    )
                 break
 
             agents_by_task: dict[str, list[str]] = {task: [] for task in ordered_tasks}
@@ -1199,7 +1223,6 @@ class DirectorWorkloadClient:
                         },
                     )
                     waves.append(wave)
-                    dispatched_agent_ids.update(batch)
 
             round_waves = waves[round_wave_start:]
             uncertain_wave = any(
@@ -1253,17 +1276,7 @@ class DirectorWorkloadClient:
             # Re-enter Director with the durable findings from the just-finished
             # wave. Omitting candidate_assignments invokes model assessment over
             # the persisted mission, adapter catalogue and existing agent results.
-            follow_up_body = {
-                "task_ids": ordered_tasks,
-                "idempotency_prefix": f"swf_{digest[:8]}_f{round_index + 1}",
-                "correlation_id": correlation[:128],
-            }
-            if adaptive_roster:
-                follow_up_body["adaptive_roster"] = True
-            assessment = self._authorized_post(
-                self._endpoint(f"/missions/{mission}/orchestration/swarm/assess"),
-                follow_up_body,
-            )
+            assessment = request_follow_up_assessment(round_index + 1)
             assessments.append(assessment)
 
         reconciliation = _worker_wave_reconciliation(
@@ -1321,6 +1334,8 @@ class DirectorWorkloadClient:
             dispatch_status = "reconciliation_required"
         elif stop_reason == "active_agents_pending_completion":
             dispatch_status = "blocked_active_agents"
+        elif blocked_task_ids and not waves:
+            dispatch_status = "blocked_no_active_specialist"
         elif waves:
             dispatch_status = "dispatched"
         else:
@@ -1336,7 +1351,10 @@ class DirectorWorkloadClient:
             "stop_reason": stop_reason,
             "blocked_reason": (
                 stop_reason
-                if stop_reason == "active_agents_pending_completion"
+                if stop_reason in {
+                    "active_agents_pending_completion",
+                    "no_additional_specialists_recommended",
+                }
                 else reconciliation["blocked_reason"]
             ),
             "blocked_task_ids": blocked_task_ids,
