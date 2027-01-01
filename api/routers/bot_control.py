@@ -98,14 +98,6 @@ async def force_post(
         )
         route = content_publishing_route()
 
-        route_decision = evaluate_brand_content_eligibility(
-            brand,
-            workspace_id=workspace_id,
-            entry_point="api.bot.post",
-            phase="intake",
-        )
-        record_content_route_decision(route_decision)
-
         if not content_publishing_enabled() or route == "invalid":
             return _err(
                 "Content publishing is disabled or its selected route is invalid; no publishing job was created",
@@ -113,6 +105,13 @@ async def force_post(
             )
 
         if route == "director":
+            route_decision = evaluate_brand_content_eligibility(
+                brand,
+                workspace_id=workspace_id,
+                entry_point="api.bot.post",
+                phase="intake",
+            )
+            record_content_route_decision(route_decision)
             if not director_content_routing_enabled():
                 return _err("Director content routing is disabled", 409)
             if not route_decision.eligible:
