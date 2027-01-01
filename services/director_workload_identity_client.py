@@ -1016,7 +1016,6 @@ class DirectorWorkloadClient:
         )
         assessments = [assessment]
         waves: list[dict[str, Any]] = []
-        dispatched_agent_ids: set[str] = set()
         stop_reason = "follow_up_limit_reached"
         blocked_task_ids: list[str] = []
 
@@ -1224,7 +1223,6 @@ class DirectorWorkloadClient:
                         },
                     )
                     waves.append(wave)
-                    dispatched_agent_ids.update(batch)
 
             round_waves = waves[round_wave_start:]
             uncertain_wave = any(
