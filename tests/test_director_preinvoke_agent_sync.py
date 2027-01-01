@@ -9,24 +9,26 @@ from services.director.orchestration.preinvoke_agent_sync import (
 
 class FakeStore:
     def __init__(self, waves):
-        self.waves = waves
-        self.details = {
-            item["wave_id"]: item for item in waves
-        }
-
-    async def list_worker_waves(self, *, workspace_id, mission_id, limit):
-        assert workspace_id == "workspace-a"
-        assert mission_id == "mission-a"
-        assert limit == 100
-        return [
-            {key: value for key, value in row.items() if key != "agents"}
-            for row in self.waves
+        self.receipts = [
+            {"wave_id": wave["wave_id"], **agent}
+            for wave in waves
+            for agent in wave.get("agents", [])
         ]
+        self.query_args = None
 
-    async def get_worker_wave(self, *, workspace_id, mission_id, wave_id):
-        assert workspace_id == "workspace-a"
-        assert mission_id == "mission-a"
-        return self.details[wave_id]
+    async def list_preinvoke_failed_worker_wave_agents(
+        self, *, workspace_id, mission_id, limit_waves, limit_agents
+    ):
+        self.query_args = {
+            "workspace_id": workspace_id,
+            "mission_id": mission_id,
+            "limit_waves": limit_waves,
+            "limit_agents": limit_agents,
+        }
+        return [
+            item for item in self.receipts
+            if item.get("status") == "failed"
+        ]
 
 
 class FakeRuntime:
@@ -109,6 +111,12 @@ async def test_sync_terminalizes_only_proven_preinvoke_skips():
     assert all(item["status"] == "failed" for item in runtime.updates)
     assert all(item["director_id"] == "director-agent-a" for item in runtime.updates)
     assert all(item["correlation_id"].startswith("worker-wave-sync:") for item in runtime.updates)
+    assert runtime.store.query_args == {
+        "workspace_id": "workspace-a",
+        "mission_id": "mission-a",
+        "limit_waves": 30,
+        "limit_agents": 100,
+    }
 
 
 @pytest.mark.asyncio
@@ -143,7 +151,7 @@ async def test_sync_is_idempotent_and_does_not_rewrite_failed_agents():
 @pytest.mark.asyncio
 async def test_sync_fails_closed_when_durable_wave_store_is_unavailable():
     runtime = FakeRuntime({"agent-a": {"status": "spawned"}}, [])
-    runtime.store.list_worker_waves = None
+    runtime.store.list_preinvoke_failed_worker_wave_agents = None
 
     with pytest.raises(RuntimeError, match="preinvoke_worker_wave_sync_store_contract_unavailable"):
         await synchronize_preinvoke_failed_agents(
