@@ -1810,7 +1810,9 @@ def test_dispatch_mission_calls_publish_handoff_only_after_advisory_finalization
             "role": "Drafter", "priority": 1, "estimated_tokens": 100}],
         publish_handoff=True,
     )
-    assert order == ["assess", "worker-wave", "assess", "finalize", "publish-handoff"]
+    # The worker-wave receipt already identifies the completed agent and
+    # task, so no redundant follow-up assessment is needed before finalizing.
+    assert order == ["assess", "worker-wave", "finalize", "publish-handoff"]
     assert result["publish_handoff"]["status"] == "queued_for_publication"
     assert result["external_actions_permitted"] is False
 
