@@ -2648,10 +2648,12 @@ class BrandScheduler:
         resolved_source = str(source or "").strip().lower() or "scheduled"
         route = content_publishing_route()
         director_route = route == "director"
-        route_decision = _director_content_route_decision(
-            getattr(self, "brand", None),
-            entry_point=f"scheduler.{resolved_source}",
-        )
+        route_decision = None
+        if director_route:
+            route_decision = _director_content_route_decision(
+                getattr(self, "brand", None),
+                entry_point=f"scheduler.{resolved_source}",
+            )
         manual_request = resolved_source == "manual" or job_source == "manual"
 
         if not content_publishing_enabled() or route == "invalid":
@@ -3324,10 +3326,11 @@ class BrandScheduler:
     def trigger_manual(self, idempotency_key: Optional[str] = None) -> dict:
         """Create one durable manual job for the BrandScheduler workflow."""
         route = content_publishing_route()
-        _director_content_route_decision(
-            getattr(self, "brand", None),
-            entry_point="scheduler.manual_job_intake",
-        )
+        if route == "director":
+            _director_content_route_decision(
+                getattr(self, "brand", None),
+                entry_point="scheduler.manual_job_intake",
+            )
         if not content_publishing_enabled() or route == "invalid":
             return {
                 "ok": False,
