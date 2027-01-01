@@ -144,3 +144,33 @@ async def test_step_is_skipped_not_truncated_when_remaining_budget_is_short():
     assert executed.get("agent-a") is not None and executed["agent-a"] > 0
     assert skipped == {"agent-b": "wave_deadline_exhausted"}
     assert "agent-b" not in executed
+
+
+@pytest.mark.asyncio
+async def test_exact_requested_step_timeout_reserves_startup_margin():
+    service, registry, adapter = _service_and_registry()
+    # The draft skill's declared 120s timeout exactly matches the caller's
+    # requested budget. Planning/claim/setup time must not consume that floor.
+    plan = _single_agent_plan(service, budget_seconds=120)
+    assert plan.plan.critical_path_seconds >= 120
+    assert plan.effective_budget_seconds >= (
+        plan.plan.critical_path_seconds + 5.0
+    )
+    assert plan.budget_source == "plan_critical_path"
+
+    runtime = await _runtime_with_agent(WaveMemoryStore(), registry)
+    result = await run_spawned_wave(
+        runtime,
+        mission_id=MISSION,
+        workspace_id=WORKSPACE,
+        agent_ids=["agent-1"],
+        objectives={"agent-1": "draft the gospel post"},
+        inputs_by_agent={"agent-1": {"topic": "grace", "brand_id": "brand-1"}},
+        idempotency_prefix="wave-exact-budget-1",
+        correlation_id="corr-exact-budget",
+        timeout_seconds=120.0,
+        skill_wave_plan=plan,
+    )
+    assert result["wave_budget_seconds"] >= 125.0
+    assert result["results"][0]["status"] == "completed"
+    assert len(adapter.calls) == 1
