@@ -2703,13 +2703,13 @@ class BrandScheduler:
             return False
 
         if (
-            director_route
+            not manual_request
             and resolved_source in _SCHEDULED_CONTENT_SOURCES
             and (today is None or hour is None)
         ):
             hold = hold_decision(
                 reason_code="scheduled_slot_context_missing",
-                detail="Scheduled content requires a concrete slot date/hour for Director admission.",
+                detail="Scheduled content requires a concrete slot date/hour before workflow execution.",
                 entry_point=f"scheduler.{resolved_source}",
                 phase="scheduler",
                 workspace_id=workspace_id,
@@ -2718,7 +2718,7 @@ class BrandScheduler:
             )
             record_content_route_decision(hold)
             logger.error(
-                "[%s] Scheduled Director request held: no slot date/hour",
+                "[%s] Scheduled content held: no slot date/hour",
                 getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return False
