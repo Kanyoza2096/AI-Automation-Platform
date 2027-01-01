@@ -4,12 +4,9 @@ import ast
 from pathlib import Path
 
 
-def test_workflow_trigger_never_calls_the_legacy_scheduler_manager():
-    """The manual endpoint must not fall through to BrandSchedulerManager.
+def test_workflow_trigger_uses_selected_content_route_and_manager():
+    """Routine mode uses BrandScheduler; Director mode keeps durable mission intake."""
 
-    Manual content enters the shared Director intake (or holds); the legacy
-    ``trigger_for_brand`` path is never invoked from this endpoint.
-    """
     source_path = (
         Path(__file__).resolve().parents[1]
         / "api"
@@ -35,8 +32,13 @@ def test_workflow_trigger_never_calls_the_legacy_scheduler_manager():
         node.id for node in ast.walk(workflow_trigger) if isinstance(node, ast.Name)
     }
 
-    assert calls == []
-    assert "BrandSchedulerManager" not in names
+    assert len(calls) == 1
+    assert "BrandSchedulerManager" in names
+    assert "content_publishing_route" in names
+    assert "director" in {
+        node.value for node in ast.walk(workflow_trigger)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
 
 
 def test_director_manual_trigger_enqueues_without_inline_proposal_processing():
