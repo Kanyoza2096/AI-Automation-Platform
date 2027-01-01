@@ -52,6 +52,7 @@ class FakeRuntime:
         self.version = 1
         self.calls = []
         self.blocked_dependencies = set()
+        self.agent_status_calls = []
         self.store = FakeStore(replay=replay, claim=claim)
 
     @staticmethod
@@ -73,6 +74,15 @@ class FakeRuntime:
             task_ids=self.task_ids,
             version=self.version,
         )
+
+    async def update_agent_status(self, *, agent_id, status, reason, **kwargs):
+        self.agent_status_calls.append({
+            "agent_id": agent_id,
+            "status": status,
+            "reason": reason,
+            **kwargs,
+        })
+        self.statuses[agent_id] = status
 
     async def execute_agent(self, **kwargs):
         self.calls.append(kwargs)
@@ -277,3 +287,57 @@ async def test_worker_loop_timeout_is_persisted_as_unknown():
     )
     assert runtime.store.agent_results["a"] == "outcome_unknown"
     assert result["status"] == "needs_reconciliation"
+
+
+@pytest.mark.asyncio
+async def test_skill_deadline_skip_terminalizes_mission_agent_before_any_adapter_call():
+    runtime = FakeRuntime()
+    steps = {
+        "a": SimpleNamespace(
+            step_id="step-a",
+            skill_id="kdo.skill.test.fast",
+            skill_version="1.0.0",
+            depends_on=(),
+            timeout_seconds=0.01,
+        ),
+        "b": SimpleNamespace(
+            step_id="step-b",
+            skill_id="kdo.skill.test.slow",
+            skill_version="1.0.0",
+            depends_on=("step-a",),
+            timeout_seconds=10.0,
+        ),
+    }
+    plan = SimpleNamespace(
+        execution_guard=object(),
+        groups=(("a",), ("b",)),
+        step_by_agent=steps,
+    )
+
+    result = await run_spawned_wave(
+        runtime,
+        mission_id="m-preinvoke-skip",
+        workspace_id="w",
+        agent_ids=["a", "b"],
+        objectives={"a": "inspect", "b": "draft"},
+        idempotency_prefix="worker-run-preinvoke-skip",
+        correlation_id="correlation-preinvoke-skip",
+        timeout_seconds=0.2,
+        skill_wave_plan=plan,
+    )
+
+    assert [item["agent_id"] for item in runtime.calls] == ["a"]
+    assert runtime.statuses["a"] == "spawned"
+    assert runtime.statuses["b"] == "failed"
+    assert runtime.store.agent_results["b"] == "failed"
+    assert runtime.agent_status_calls == [{
+        "agent_id": "b",
+        "status": "failed",
+        "reason": "wave_deadline_exhausted",
+        "mission_id": "m-preinvoke-skip",
+        "workspace_id": "w",
+        "idempotency_key": runtime.agent_status_calls[0]["idempotency_key"],
+        "correlation_id": "correlation-preinvoke-skip",
+        "director_id": "director",
+    }]
+    assert result["results"][1]["adapter_invoked"] is False
