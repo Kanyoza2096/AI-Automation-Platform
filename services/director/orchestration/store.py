@@ -573,6 +573,63 @@ class MissionRuntimeStore:
         )
         return [dict(row) for row in (getattr(response, "data", None) or [])]
 
+    async def list_preinvoke_failed_worker_wave_agents(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: str,
+        limit_waves: int = 30,
+        limit_agents: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Read failed worker-agent receipts from recent terminal mission waves.
+
+        The wave IDs are first selected through the workspace+mission-scoped
+        parent table; the child query is then bounded to those exact IDs. This
+        avoids one HTTP request per wave during Director swarm assessment.
+        """
+        if not str(workspace_id or "").strip() or not str(mission_id or "").strip():
+            raise ValueError("preinvoke_worker_agent_list_scope_required")
+        if not 1 <= int(limit_waves) <= 50 or not 1 <= int(limit_agents) <= 200:
+            raise ValueError("preinvoke_worker_agent_list_limit_out_of_range")
+        wave_query = (
+            self._store.supabase.table("director_worker_waves")
+            .select("wave_id")
+            .eq("workspace_id", workspace_id)
+            .eq("mission_id", mission_id)
+            .in_("status", ["failed", "partial", "completed", "needs_reconciliation"])
+            .order("updated_at", desc=True)
+            .limit(int(limit_waves))
+        )
+        wave_response = await self._execute(
+            "list terminal scoped Director waves for pre-invocation sync",
+            lambda: wave_query.execute(),
+        )
+        wave_ids = [
+            str(row.get("wave_id") or "").strip()
+            for row in (getattr(wave_response, "data", None) or [])
+            if isinstance(row, Mapping) and str(row.get("wave_id") or "").strip()
+        ]
+        if not wave_ids:
+            return []
+        agent_query = (
+            self._store.supabase.table("director_worker_wave_agents")
+            .select("wave_id,mission_id,agent_id,status,result_summary,stop_reason,created_at,updated_at")
+            .eq("mission_id", mission_id)
+            .in_("wave_id", wave_ids)
+            .eq("status", "failed")
+            .order("created_at")
+            .limit(int(limit_agents))
+        )
+        agent_response = await self._execute(
+            "list failed Director worker-wave agents for pre-invocation sync",
+            lambda: agent_query.execute(),
+        )
+        return [
+            dict(row)
+            for row in (getattr(agent_response, "data", None) or [])
+            if isinstance(row, Mapping)
+        ]
+
     async def list_workspace_worker_waves(
         self, *, workspace_id: str, limit: int = 100,
     ) -> dict[str, Any]:
