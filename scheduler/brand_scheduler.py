@@ -1985,6 +1985,64 @@ class BrandScheduler:
                             self.brand.name, post_id, reset_exc,
                         )
                     return
+                stable_suffix = uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"kdo|{workspace_id}|{brand_id}|scheduled-post|{post_id}",
+                ).hex[:20]
+                source_job_id = f"pub_scheduled_post_{stable_suffix}"
+                automation_job = _job_call(
+                    self._job_service,
+                    "create_scheduled_post_job",
+                    brand_id=brand_id,
+                    workspace_id=workspace_id,
+                    source_record_id=str(post_id),
+                    slot_date=slot[0].isoformat(),
+                    slot_hour=int(slot[1]),
+                    timezone_name=self.timezone_name,
+                    job_id=source_job_id,
+                    platform=_brand_publish_platform(self.brand),
+                )
+                if (
+                    not automation_job
+                    or str(getattr(automation_job, "brand_id", "")) != brand_id
+                    or str(getattr(automation_job, "workspace_id", "")) != workspace_id
+                    or str(getattr(automation_job, "source", "")) != "scheduled"
+                ):
+                    logger.error(
+                        "[%s] Scheduled post %s has no matching durable automation job; retaining claim",
+                        self.brand.name, post_id,
+                    )
+                    return
+
+                raw_job_status = getattr(automation_job, "status", "")
+                job_status = (
+                    raw_job_status.value
+                    if hasattr(raw_job_status, "value")
+                    else str(raw_job_status)
+                )
+                if job_status == JobStatus.PUBLISHED.value:
+                    if not str(getattr(automation_job, "platform_post_id", "") or "").strip():
+                        logger.error(
+                            "[%s] Scheduled post %s has a PUBLISHED job without provider receipt; retaining claim",
+                            self.brand.name, post_id,
+                        )
+                        return
+                    supabase_service.client.table("scheduled_posts").update({
+                        "status": "published",
+                        "completed_at": datetime.now(timezone.utc).isoformat(),
+                    }).eq("id", post_id).eq("status", "processing").eq("lease_owner", worker_id).execute()
+                    return
+                if job_status not in {
+                    JobStatus.CREATED.value,
+                    JobStatus.QUEUED.value,
+                    JobStatus.RETRY_PENDING.value,
+                }:
+                    logger.warning(
+                        "[%s] Scheduled post %s has existing job status=%s; retaining source claim for reconciliation",
+                        self.brand.name, post_id, job_status,
+                    )
+                    return
+
                 accepted = self._trigger_workflow(
                     "scheduled",
                     today=slot[0],
@@ -1995,13 +2053,41 @@ class BrandScheduler:
                 )
                 if not accepted:
                     try:
-                        supabase_service.client.table("scheduled_posts").update({
-                            "status": "queued", "started_at": None,
-                            "lease_token": None, "lease_owner": None, "lease_expires_at": None,
-                        }).eq("id", post_id).eq("status", "processing").eq("lease_owner", worker_id).execute()
+                        latest_job = _job_call(
+                            self._job_service,
+                            "find_by_id",
+                            str(getattr(automation_job, "job_id", source_job_id)),
+                        )
+                        latest_status = getattr(
+                            getattr(latest_job, "status", None),
+                            "value",
+                            getattr(latest_job, "status", None),
+                        )
+                        latest_scope_matches = (
+                            latest_job is not None
+                            and str(getattr(latest_job, "brand_id", "")) == brand_id
+                            and str(getattr(latest_job, "workspace_id", "")) == workspace_id
+                        )
+                        if (
+                            latest_scope_matches
+                            and latest_status in {
+                                JobStatus.CREATED.value,
+                                JobStatus.QUEUED.value,
+                                JobStatus.RETRY_PENDING.value,
+                            }
+                        ):
+                            supabase_service.client.table("scheduled_posts").update({
+                                "status": "queued", "started_at": None,
+                                "lease_token": None, "lease_owner": None, "lease_expires_at": None,
+                            }).eq("id", post_id).eq("status", "processing").eq("lease_owner", worker_id).execute()
+                        else:
+                            logger.warning(
+                                "[%s] Scheduled post %s remains claimed: workflow state=%s requires reconciliation",
+                                self.brand.name, post_id, latest_status,
+                            )
                     except Exception as reset_exc:
                         logger.error(
-                            "[%s] Failed to release unaccepted scheduled post %s: %s",
+                            "[%s] Failed to reconcile unaccepted scheduled post %s: %s",
                             self.brand.name, post_id, reset_exc,
                         )
 
