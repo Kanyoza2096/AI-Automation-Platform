@@ -1,6 +1,6 @@
 # Scheduler-to-Director Mission Delegation
 
-> **Route status:** This document specifies the optional Director mission route. Routine scheduled and manual posts now use the BrandScheduler workflow by default. Select this mission route with `KDO_CONTENT_PUBLISHING_ROUTE=director`; the shared kill switch is `KDO_CONTENT_PUBLISHING_ENABLED=false`. The legacy Director routing flag is not the global publishing kill switch.
+> **Route status:** This document specifies the optional Director mission route. Routine scheduled and manual posts now use the BrandScheduler workflow by default. Select this mission route with `KDO_CONTENT_PUBLISHING_ROUTE=director`; the shared kill switch is `KDO_CONTENT_PUBLISHING_ENABLED=false`. The legacy Director routing flag remains a backward-compatible global hold when the new shared publishing flag is unset; explicitly set `KDO_CONTENT_PUBLISHING_ENABLED=true` to override that legacy hold for routine BrandScheduler mode.
 
 ## Architecture boundary
 
@@ -12,7 +12,7 @@ The implemented path now includes durable request intake, workspace-scoped plann
 
 1. The brand scheduler obtains or reuses the existing durable `automation_jobs` row for the scheduled slot.
 2. For every active brand in its owning workspace, and for scheduled slot sources (`scheduled`, `queued_retry`, `dead_letter_retry`), it creates the deterministic `kdo.director.scheduled-content-mission-request.v1` envelope. No brand-ID allowlist is consulted.
-3. The request event is persisted in the existing durable `events` table before the Scheduler acknowledges the slot. This sequence applies only when `KDO_CONTENT_PUBLISHING_ROUTE=director`. The Director-route flag `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false` disables this mission route; it does not disable or enable the routine BrandScheduler route. `KDO_CONTENT_PUBLISHING_ENABLED=false` is the shared publishing safe hold for both routes.
+3. The request event is persisted in the existing durable `events` table before the Scheduler acknowledges the slot. This sequence applies only when `KDO_CONTENT_PUBLISHING_ROUTE=director`. The Director-route flag `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false` disables this mission route. For backward compatibility, while `KDO_CONTENT_PUBLISHING_ENABLED` is unset it also preserves the former global safe hold. Setting the new shared flag to `true` explicitly enables the selected routine route; setting it to `false` holds both routes.
 4. EventConsumer validates the request and calls the service-role-only `record_director_scheduled_mission_request` RPC. This receipt is not mission admission.
 5. Director claims the received request with a bounded processing lease. A second consumer cannot process the same live claim concurrently; failed processing releases the lease, and abandoned claims become available after expiry.
 6. Director reads the brand through the exact `workspace_id + brand_id` scope and projects only approved editorial fields. Credentials, social-account tokens, and unrelated metadata are not passed to the planner.
