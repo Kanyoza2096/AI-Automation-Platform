@@ -294,14 +294,15 @@ def _build_new_nature_bible_study_categories(
                 f"{reference} — Bible passage study"
             )
 
-    # Restore the devotional strand without reactivating archived source text.
-    # The normal Scripture retrieval and citation validator remain mandatory.
-    categories["Devotional Reflections"] = [
-        f"Devotional reflection on {theme} in Scripture"
-        for theme in _NEW_NATURE_DEVOTIONAL_THEMES
-    ]
-
     categories = {name: topics for name, topics in categories.items() if topics}
+    if categories:
+        # Restore the devotional strand without reactivating archived source
+        # text. Require the active passage corpus first; normal Scripture
+        # retrieval and citation validation remain mandatory.
+        categories["Devotional Reflections"] = [
+            f"Devotional reflection on {theme} in Scripture"
+            for theme in _NEW_NATURE_DEVOTIONAL_THEMES
+        ]
     if not categories:
         logger.error(
             "New Nature TopicSelector: no eligible Bible-corpus passage topics; "
