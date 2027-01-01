@@ -58,8 +58,8 @@ The following remain retired or fenced:
 | Setting | Default | Effect |
 |---|---|---|
 | `KDO_CONTENT_PUBLISHING_ROUTE` | `brand_scheduler` | `brand_scheduler` selects the routine workflow; `director` selects mission intake; invalid values hold. |
-| `KDO_CONTENT_PUBLISHING_ENABLED` | `true` | Set to `false` to hold both routes. Invalid values fail closed. |
-| `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED` | existing Director setting | Controls Director mode only; it is not the global publishing kill switch. |
+| `KDO_CONTENT_PUBLISHING_ENABLED` | unset | Preferred shared kill switch. `false` holds both routes; invalid values fail closed. When unset, the old Director routing flag remains a backward-compatible global hold if set to `false`. Explicitly set this new variable to `true` to override that legacy hold for the selected routine route. |
+| `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED` | existing deployment value | Controls Director mode. Until `KDO_CONTENT_PUBLISHING_ENABLED` is explicitly set, a legacy `false` also preserves the former global safe hold. |
 
 Director mode continues to use durable mission intake, policy-based admission,
 registered advisory capabilities, bounded Swarm execution, and a separately
