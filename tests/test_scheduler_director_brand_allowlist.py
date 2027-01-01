@@ -49,7 +49,7 @@ def test_explicit_global_kill_switch_holds_every_brand(monkeypatch):
     )
 
     assert decision.eligible is False
-    assert decision.reason_code == "content_routing_disabled_globally"
+    assert decision.reason_code == "director_content_routing_disabled"
 
 
 def test_inactive_brand_is_held(monkeypatch):
