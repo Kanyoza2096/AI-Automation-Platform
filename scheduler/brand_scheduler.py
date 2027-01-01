@@ -1448,18 +1448,16 @@ class BrandScheduler:
         calls `today.isoformat()`.
         """
         route = content_publishing_route()
-        if (
-            not content_publishing_enabled()
-            or route == "invalid"
-            or (route == "director" and not director_content_routing_enabled())
-        ):
+        if not content_publishing_enabled() or route == "invalid":
+            logger.warning(
+                "[%s] Dead-letter retries held: publishing is disabled or route is invalid",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
+            return
+        if route == "director" and not director_content_routing_enabled():
             _director_content_route_decision(
                 getattr(self, "brand", None),
                 entry_point="scheduler.dead_letter_retry",
-            )
-            logger.warning(
-                "[%s] Publishing disabled or route invalid; dead-letter retries held",
-                getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return
         retryable = self._dead_letter_queue.pop_retryable(
@@ -1833,11 +1831,13 @@ class BrandScheduler:
 
     def _check_schedule(self) -> None:
         route = content_publishing_route()
-        if (
-            not content_publishing_enabled()
-            or route == "invalid"
-            or (route == "director" and not director_content_routing_enabled())
-        ):
+        if not content_publishing_enabled() or route == "invalid":
+            logger.warning(
+                "[%s] Schedule tick held: publishing is disabled or route is invalid",
+                self.brand.name,
+            )
+            return
+        if route == "director" and not director_content_routing_enabled():
             _director_content_route_decision(
                 self.brand,
                 entry_point="scheduler.schedule_tick",
@@ -2103,9 +2103,9 @@ class BrandScheduler:
         """Dispatch due scheduled_posts through the selected content route."""
         route = content_publishing_route()
         if not content_publishing_enabled() or route == "invalid":
-            _director_content_route_decision(
-                getattr(self, "brand", None),
-                entry_point="scheduler.scheduled_posts",
+            logger.warning(
+                "[%s] Scheduled-post intake held: publishing is disabled or route is invalid",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return
         if route == "brand_scheduler":
@@ -2736,11 +2736,6 @@ class BrandScheduler:
         route = content_publishing_route()
         director_route = route == "director"
         route_decision = None
-        if director_route:
-            route_decision = _director_content_route_decision(
-                getattr(self, "brand", None),
-                entry_point=f"scheduler.{resolved_source}",
-            )
         manual_request = resolved_source == "manual" or job_source == "manual"
 
         if not content_publishing_enabled() or route == "invalid":
@@ -2751,6 +2746,12 @@ class BrandScheduler:
                 route,
             )
             return False
+
+        if director_route:
+            route_decision = _director_content_route_decision(
+                getattr(self, "brand", None),
+                entry_point=f"scheduler.{resolved_source}",
+            )
 
         brand_id = str(getattr(getattr(self, "brand", None), "id", "") or "").strip()
         workspace_id = concrete_workspace_id(
@@ -3464,11 +3465,6 @@ class BrandScheduler:
     def trigger_manual(self, idempotency_key: Optional[str] = None) -> dict:
         """Create one durable manual job for the BrandScheduler workflow."""
         route = content_publishing_route()
-        if route == "director":
-            _director_content_route_decision(
-                getattr(self, "brand", None),
-                entry_point="scheduler.manual_job_intake",
-            )
         if not content_publishing_enabled() or route == "invalid":
             return {
                 "ok": False,
@@ -3477,6 +3473,10 @@ class BrandScheduler:
                 "brand": getattr(getattr(self, "brand", None), "name", ""),
             }
         if route == "director":
+            _director_content_route_decision(
+                getattr(self, "brand", None),
+                entry_point="scheduler.manual_job_intake",
+            )
             if not director_content_routing_enabled():
                 return {
                     "ok": False,
