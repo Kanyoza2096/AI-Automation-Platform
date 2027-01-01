@@ -340,4 +340,6 @@ async def test_skill_deadline_skip_terminalizes_mission_agent_before_any_adapter
         "correlation_id": "correlation-preinvoke-skip",
         "director_id": "director",
     }]
+    assert runtime.agent_status_calls[0]["idempotency_key"].startswith("wave:wave-1:")
+    assert runtime.agent_status_calls[0]["idempotency_key"].endswith(":not-started")
     assert result["results"][1]["adapter_invoked"] is False
