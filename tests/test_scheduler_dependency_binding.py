@@ -69,7 +69,7 @@ def test_manager_does_not_erase_existing_dependencies_when_resolution_is_empty(m
 def test_disabled_routing_holds_before_selecting_a_publish_factory(monkeypatch):
     from scheduler.brand_scheduler import BrandScheduler
 
-    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ENABLED", "false")
 
     for platform in ("website", "facebook"):
         selected = []
