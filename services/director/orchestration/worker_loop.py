@@ -618,16 +618,55 @@ async def _run_wave_locked(
                     **skill_meta,
                 }
             if skip_reason:
+                # This branch is reached before execute_agent(), so the native
+                # adapter has not been invoked. Persist both sides of the
+                # lifecycle: the wave receipt and the mission agent record.
+                # Leaving the mission agent as "spawned" would make a later
+                # Director assessment reuse an identity already reserved by
+                # this terminal wave, causing agent_already_reserved.
                 await runtime.store.finish_worker_wave_agent(
                     workspace_id=workspace_id, mission_id=mission_id,
                     wave_id=wave_id, agent_id=agent_id, status="failed",
-                    result_summary={"status": "not_started", "reason": skip_reason, **skill_meta},
+                    result_summary={
+                        "status": "not_started",
+                        "reason": skip_reason,
+                        "adapter_invoked": False,
+                        **skill_meta,
+                    },
                     stop_reason=skip_reason,
                 )
+                updater = getattr(runtime, "update_agent_status", None)
+                if callable(updater):
+                    try:
+                        await updater(
+                            mission_id=mission_id,
+                            workspace_id=workspace_id,
+                            agent_id=agent_id,
+                            status="failed",
+                            idempotency_key=(
+                                f"wave:{wave_id}:"
+                                f"{hashlib.sha256(agent_id.encode('utf-8')).hexdigest()[:32]}:"
+                                "not-started"
+                            ),
+                            correlation_id=correlation_id,
+                            reason=skip_reason,
+                            director_id=director_id,
+                        )
+                    except Exception:
+                        # The durable wave receipt still proves the adapter was
+                        # not called. The assessment boundary has a second,
+                        # idempotent synchronization path before it reuses the
+                        # mission roster.
+                        logger.exception(
+                            "director_worker_wave_not_started_agent_sync_failed "
+                            "mission=%s wave=%s agent=%s reason=%s",
+                            mission_id, wave_id, agent_id, skip_reason,
+                        )
                 return {
                     "agent_id": agent_id,
                     "status": "failed",
                     "reason": skip_reason,
+                    "adapter_invoked": False,
                     **skill_meta,
                 }
             effective_timeout = timeout if execution_timeout is None else execution_timeout
