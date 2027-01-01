@@ -15,7 +15,10 @@ from services.director.orchestration.worker_loop import (
     _run_skill_groups,
     run_spawned_wave,
 )
-from services.director.skills.contracts import MAX_SKILL_WAVE_SECONDS
+from services.director.skills.contracts import (
+    MAX_SKILL_WAVE_SECONDS,
+    SKILL_WAVE_BUDGET_MARGIN_SECONDS,
+)
 from services.director.skills.wave_integration import build_wave_skill_plan
 from tests.test_director_skill_wave_execution import (
     CAPABILITY,
@@ -154,7 +157,7 @@ async def test_exact_requested_step_timeout_reserves_startup_margin():
     plan = _single_agent_plan(service, budget_seconds=120)
     assert plan.plan.critical_path_seconds >= 120
     assert plan.effective_budget_seconds >= (
-        plan.plan.critical_path_seconds + 5.0
+        plan.plan.critical_path_seconds + SKILL_WAVE_BUDGET_MARGIN_SECONDS
     )
     assert plan.budget_source == "plan_critical_path"
 
