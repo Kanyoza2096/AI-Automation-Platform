@@ -1784,7 +1784,13 @@ def test_dispatch_mission_calls_publish_handoff_only_after_advisory_finalization
             return {"spawned_agents": ["agent-a"], "agents": {"agent-a": {"task_id": "task-a", "status": "spawned"}}}
         if path.endswith("/worker-wave"):
             order.append("worker-wave")
-            return {"status": "completed", "results": [{"status": "completed"}]}
+            return {
+                "status": "completed",
+                "results": [{
+                    "agent_id": body["agent_ids"][0],
+                    "status": "completed",
+                }],
+            }
         if path.endswith("/advisory/finalize"):
             order.append("finalize")
             return {"status": "partial", "authority": "none"}
