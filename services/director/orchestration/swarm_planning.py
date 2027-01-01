@@ -249,6 +249,12 @@ def partition_existing_candidates(
     new_candidates: list[SwarmCandidate] = []
     reused_agent_ids: list[str] = []
     reusable_statuses = {"spawned", "running", "completed", "outcome_unknown"}
+    safe_preinvoke_reasons = (
+        "wave_deadline_exhausted",
+        "skill_dependency_not_completed:",
+        "skill_dependency_agent_missing:",
+        "skill_dependency_not_run:",
+    )
     for original_candidate in candidates:
         candidate = original_candidate
         existing = existing_agents.get(candidate.agent_id)
@@ -257,6 +263,51 @@ def partition_existing_candidates(
             continue
         if not isinstance(existing, Mapping):
             raise ValueError("swarm_candidate_existing_agent_record_invalid")
+
+        # A worker-wave receipt can prove that a spawned identity was skipped
+        # before execute_agent() invoked its adapter. The mission snapshot is
+        # terminalized from that receipt before reassessment; retain the old
+        # immutable identity and allocate at most one deterministic retry ID.
+        existing_reason = str(existing.get("reason") or "").strip()
+        safe_preinvoke_failure = (
+            str(existing.get("status") or "") == "failed"
+            and not isinstance(existing.get("contribution"), Mapping)
+            and any(
+                existing_reason == reason if not reason.endswith(":")
+                else existing_reason.startswith(reason)
+                for reason in safe_preinvoke_reasons
+            )
+        )
+        if safe_preinvoke_failure:
+            if (
+                str(existing.get("task_id") or "") != candidate.task_id
+                or str(existing.get("engine_id") or "") != candidate.engine_id
+                or str(existing.get("capability") or "") != candidate.capability
+                or str(existing.get("role") or "") != candidate.role
+            ):
+                raise ValueError("swarm_candidate_existing_agent_assignment_conflict")
+            original_tokens = existing.get("estimated_tokens")
+            if original_tokens is not None and int(original_tokens) != candidate.estimated_tokens:
+                raise ValueError("swarm_candidate_existing_agent_budget_conflict")
+            retry_agent_id = f"{candidate.agent_id[:112]}-retry1"
+            candidate = replace(candidate, agent_id=retry_agent_id)
+            existing = existing_agents.get(retry_agent_id)
+            if existing is None:
+                new_candidates.append(candidate)
+                continue
+            if not isinstance(existing, Mapping):
+                raise ValueError("swarm_candidate_existing_agent_record_invalid")
+            retry_reason = str(existing.get("reason") or "").strip()
+            if (
+                str(existing.get("status") or "") == "failed"
+                and not isinstance(existing.get("contribution"), Mapping)
+                and any(
+                    retry_reason == reason if not reason.endswith(":")
+                    else retry_reason.startswith(reason)
+                    for reason in safe_preinvoke_reasons
+                )
+            ):
+                raise ValueError("swarm_candidate_preinvoke_retry_exhausted")
 
         # A completed research agent with no usable evidence gets one bounded,
         # deterministic retry identity. The original record remains immutable.

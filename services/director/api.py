@@ -4324,6 +4324,15 @@ def create_app(director: Director, *, redis_client=None):
                     "impact_score": task_payload.get("impact_score"),
                     "mission_priority": task_payload.get("mission_priority"),
                 })
+            from .orchestration.preinvoke_agent_sync import (
+                synchronize_preinvoke_failed_agents,
+            )
+            synchronized_preinvoke_agent_ids = await synchronize_preinvoke_failed_agents(
+                runtime,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                director_id=_trusted_actor(request),
+            )
             current = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
@@ -4442,6 +4451,7 @@ def create_app(director: Director, *, redis_client=None):
                     "execution_started": False,
                     "external_action_authority_granted": False,
                     "canonical_task_state_changed": False,
+                    "synchronized_preinvoke_failed_agent_ids": synchronized_preinvoke_agent_ids,
                 }
 
             # A persisted Director proposal may carry a previously assessed,
@@ -4584,6 +4594,7 @@ def create_app(director: Director, *, redis_client=None):
                     "execution_started": False,
                     "external_action_authority_granted": False,
                     "canonical_task_state_changed": False,
+                    "synchronized_preinvoke_failed_agent_ids": synchronized_preinvoke_agent_ids,
                 }
 
             from ai.gateway import get_llm_gateway
@@ -4630,6 +4641,7 @@ def create_app(director: Director, *, redis_client=None):
                 "execution_started": False,
                 "external_action_authority_granted": False,
                 "canonical_task_state_changed": False,
+                "synchronized_preinvoke_failed_agent_ids": synchronized_preinvoke_agent_ids,
             }
         except HTTPException:
             raise

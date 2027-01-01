@@ -307,3 +307,48 @@ async def test_colony_replay_guard_rejects_changed_objective_through_real_store_
             idempotency_prefix="wave-a",
             correlation_id="corr-a",
         )
+
+
+@pytest.mark.asyncio
+async def test_preinvoke_failed_agent_batch_read_is_workspace_and_mission_scoped():
+    waves = [
+        {"wave_id": "wave-a", "workspace_id": "ws-a", "mission_id": "m-a", "status": "failed"},
+        {"wave_id": "wave-b", "workspace_id": "ws-a", "mission_id": "m-a", "status": "running"},
+        {"wave_id": "wave-c", "workspace_id": "ws-b", "mission_id": "m-a", "status": "failed"},
+        {"wave_id": "wave-d", "workspace_id": "ws-a", "mission_id": "m-b", "status": "failed"},
+    ]
+    agents = [
+        {
+            "wave_id": "wave-a", "mission_id": "m-a", "agent_id": "agent-a",
+            "status": "failed", "stop_reason": "wave_deadline_exhausted",
+        },
+        {
+            "wave_id": "wave-a", "mission_id": "m-a", "agent_id": "agent-unknown",
+            "status": "outcome_unknown", "stop_reason": "adapter_timeout_outcome_requires_reconciliation",
+        },
+        {
+            "wave_id": "wave-b", "mission_id": "m-a", "agent_id": "agent-active",
+            "status": "failed", "stop_reason": "wave_deadline_exhausted",
+        },
+        {
+            "wave_id": "wave-c", "mission_id": "m-a", "agent_id": "agent-foreign-workspace",
+            "status": "failed", "stop_reason": "wave_deadline_exhausted",
+        },
+        {
+            "wave_id": "wave-d", "mission_id": "m-b", "agent_id": "agent-foreign-mission",
+            "status": "failed", "stop_reason": "wave_deadline_exhausted",
+        },
+    ]
+    store = MissionRuntimeStore(FakeDirectorStore({
+        "director_worker_waves": waves,
+        "director_worker_wave_agents": agents,
+    }))
+
+    result = await store.list_preinvoke_failed_worker_wave_agents(
+        workspace_id="ws-a",
+        mission_id="m-a",
+        limit_waves=30,
+        limit_agents=100,
+    )
+
+    assert [item["agent_id"] for item in result] == ["agent-a"]

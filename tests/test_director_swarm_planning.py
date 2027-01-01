@@ -377,3 +377,96 @@ def test_partition_bounds_unavailable_research_to_one_retry():
 
     assert new_candidates == []
     assert reused == ["research-agent-retry1"]
+
+
+def test_partition_retries_proven_preinvoke_skip_with_one_fresh_identity():
+    from services.director.orchestration.swarm_planning import partition_existing_candidates
+
+    original = candidate("draft-agent", "task-draft", "content_drafting", "content.draft_text", tokens=800)
+    existing_agents = {
+        "draft-agent": {
+            "task_id": "task-draft",
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+            "role": "content_drafting specialist",
+            "estimated_tokens": 800,
+            "status": "failed",
+            "reason": "wave_deadline_exhausted",
+        }
+    }
+
+    new_candidates, reused = partition_existing_candidates([original], existing_agents)
+
+    assert [item.agent_id for item in new_candidates] == ["draft-agent-retry1"]
+    assert reused == []
+
+
+def test_partition_reuses_preinvoke_retry_on_replay_without_duplicate_spawn():
+    from services.director.orchestration.swarm_planning import partition_existing_candidates
+
+    original = candidate("draft-agent", "task-draft", "content_drafting", "content.draft_text", tokens=800)
+    retry = candidate("draft-agent-retry1", "task-draft", "content_drafting", "content.draft_text", tokens=800)
+    existing_agents = {
+        "draft-agent": {
+            "task_id": "task-draft",
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+            "role": "content_drafting specialist",
+            "estimated_tokens": 800,
+            "status": "failed",
+            "reason": "wave_deadline_exhausted",
+        },
+        "draft-agent-retry1": {
+            "task_id": "task-draft",
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+            "role": "content_drafting specialist",
+            "estimated_tokens": 800,
+            "status": "spawned",
+        },
+    }
+
+    new_candidates, reused = partition_existing_candidates([original], existing_agents)
+
+    assert new_candidates == []
+    assert reused == [retry.agent_id]
+
+
+def test_partition_never_retries_unknown_outcomes_or_exhausted_preinvoke_retry():
+    from services.director.orchestration.swarm_planning import partition_existing_candidates
+
+    original = candidate("draft-agent", "task-draft", "content_drafting", "content.draft_text", tokens=800)
+    unknown = {
+        "draft-agent": {
+            "task_id": "task-draft",
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+            "role": "content_drafting specialist",
+            "estimated_tokens": 800,
+            "status": "outcome_unknown",
+            "reason": "adapter_timeout_outcome_requires_reconciliation",
+        }
+    }
+    new_candidates, reused = partition_existing_candidates([original], unknown)
+    assert new_candidates == []
+    assert reused == ["draft-agent"]
+
+    exhausted = {
+        **unknown,
+        "draft-agent": {
+            **unknown["draft-agent"],
+            "status": "failed",
+            "reason": "wave_deadline_exhausted",
+        },
+        "draft-agent-retry1": {
+            "task_id": "task-draft",
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+            "role": "content_drafting specialist",
+            "estimated_tokens": 800,
+            "status": "failed",
+            "reason": "wave_deadline_exhausted",
+        },
+    }
+    with pytest.raises(ValueError, match="preinvoke_retry_exhausted"):
+        partition_existing_candidates([original], exhausted)

@@ -128,6 +128,16 @@ class MemoryMissionStore:
         # Model the database row-lock boundary for concurrent approval tests.
         self._approval_lock = asyncio.Lock()
 
+    async def list_preinvoke_failed_worker_wave_agents(
+        self, *, workspace_id, mission_id, limit_waves=30, limit_agents=100
+    ):
+        # The in-memory mission-runtime fixture has no durable worker-wave
+        # receipt table. Model the production store contract with an empty,
+        # correctly scoped receipt list for routes that run the safety sync.
+        if workspace_id != self.workspace_id or mission_id != self.mission_id:
+            return []
+        return []
+
     async def get_workspace_admission_policy_record(self, workspace_id):
         if workspace_id != self.workspace_id:
             return None
