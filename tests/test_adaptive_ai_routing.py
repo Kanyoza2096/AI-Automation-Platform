@@ -45,6 +45,7 @@ def test_director_caller_selects_nemotron_without_a_second_model_call():
     assert task == "director_synthesis"
     assert _models(task) == [
         ("nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+        ("nvidia_nim", "poolside/laguna-xs-2.1"),
         ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
 
