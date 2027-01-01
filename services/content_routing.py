@@ -23,6 +23,7 @@ ROUTING_CONTRACT = "kdo.director.universal-content-routing.v1"
 # opt-in for advanced mission-driven publishing.
 PUBLISHING_ROUTE_ENV = "KDO_CONTENT_PUBLISHING_ROUTE"
 PUBLISHING_ENABLED_ENV = "KDO_CONTENT_PUBLISHING_ENABLED"
+ROUTING_FLAG = "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED"
 PUBLISHING_ROUTES = frozenset({"brand_scheduler", "director"})
 
 
@@ -45,8 +46,17 @@ def content_publishing_route() -> str:
 
 
 def content_publishing_enabled() -> bool:
-    """Global emergency stop for both routine and Director publishing routes."""
-    raw = os.getenv(PUBLISHING_ENABLED_ENV)
+    """Global emergency stop for both routine and Director publishing routes.
+
+    KDO_CONTENT_PUBLISHING_ENABLED is the preferred shared control. When it is
+    unset, preserve the historical kill-switch behavior of
+    KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false so a previously
+    disabled deployment is not silently re-enabled by this route migration.
+    Explicitly setting the new shared control to true enables the selected
+    routine route; Director mode still separately requires its own route flag.
+    """
+    explicit = os.getenv(PUBLISHING_ENABLED_ENV)
+    raw = explicit if explicit is not None else os.getenv(ROUTING_FLAG)
     if raw is None or not str(raw).strip():
         return True
     value = str(raw).strip().lower()
@@ -59,7 +69,6 @@ def content_publishing_enabled() -> bool:
         raw,
     )
     return False
-ROUTING_FLAG = "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED"
 LEGACY_BRAND_ALLOWLIST_ENV = "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS"
 ROUTE_DECISION_EVENT = "director.content_route.decided"
 
