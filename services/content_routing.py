@@ -1,21 +1,10 @@
-"""Universal, workspace-scoped content routing eligibility.
+"""Workspace-scoped eligibility and route selection for KDO publishing.
 
-Every active brand in the authoritative brand registry is eligible for the
-shared Scheduler -> Director -> Swarm content pipeline. Eligibility is derived
-from the brand's owning workspace and active status. There is no manually
-maintained brand-ID allowlist.
-
-Eligibility is **not** publishing authority. It only decides whether a content
-entry point may submit a Director mission request. Director admission, the
-Action Kernel, approval policy, idempotency, and the governed publish handoff
-remain independent gates.
-
-The global feature control is a kill switch, not a per-brand rollout list.
-Content routing is enabled by default. Setting
-``KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false`` is an explicit
-operator safe hold: every scheduled, queued, manual, retry and API content
-entry point holds without publishing. It never restores the legacy direct
-publish workflow.
+Routine posts default to the established BrandScheduler workflow. The
+Director -> Swarm mission route remains available as an explicit opt-in.
+Eligibility and route selection never grant publishing authority: all
+provider-side effects still pass through the Action Kernel and its decision
+gate.
 """
 from __future__ import annotations
 
@@ -118,15 +107,12 @@ def director_content_routing_flag_status() -> str:
 
 
 def director_content_routing_enabled() -> bool:
-    """Return whether the shared Director content pipeline is the active route.
+    """Return whether the optional Director mission route is enabled.
 
-    Enabled by default so every active brand is picked up automatically without
-    an allowlist edit. The flag is a global kill switch only.
-
-    A malformed value (for example a typo of ``false``) fails closed: the
-    content route holds rather than silently continuing. The invalid value is
-    surfaced through :func:`director_content_routing_flag_status` and an error
-    log so an operator can correct it.
+    This setting is consulted only when KDO_CONTENT_PUBLISHING_ROUTE=director.
+    Routine BrandScheduler publishing is independently controlled by
+    KDO_CONTENT_PUBLISHING_ENABLED and is not disabled by this Director-only
+    route flag. Malformed values fail closed for Director routing.
     """
     status = director_content_routing_flag_status()
     if status == "invalid":
