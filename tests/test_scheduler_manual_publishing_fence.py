@@ -299,6 +299,23 @@ def test_default_manual_route_persists_one_durable_job(monkeypatch):
     assert kwargs["idempotency_key"] == "same-request"
 
 
+def test_retry_pending_manual_job_is_requeued_before_returning(monkeypatch):
+    monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
+    scheduler = _scheduler()
+    retry_job = SimpleNamespace(status="retry_pending", job_id="manual-job-retry")
+    queued_job = SimpleNamespace(status="queued", job_id="manual-job-retry")
+    scheduler._job_service = Mock()
+    scheduler._job_service.create_manual_job.return_value = retry_job
+    scheduler._job_service.reset_to_pending.return_value = queued_job
+
+    result = scheduler.trigger_manual(idempotency_key="retry-key")
+
+    assert result["ok"] is True
+    assert result["queued"] is True
+    assert result["status"] == "queued"
+    scheduler._job_service.reset_to_pending.assert_called_once_with("manual-job-retry")
+
+
 def test_default_manual_workflow_reaches_brand_scheduler_lock(monkeypatch):
     monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
     scheduler = _scheduler()
