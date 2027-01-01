@@ -1104,8 +1104,7 @@ class DirectorWorkloadClient:
             agents = [
                 item for item in reported_agents
                 if (
-                    item not in dispatched_agent_ids
-                    and isinstance(agent_records.get(item), Mapping)
+                    isinstance(agent_records.get(item), Mapping)
                     and str(agent_records[item].get("status") or "").strip().lower() == "spawned"
                 )
             ]
