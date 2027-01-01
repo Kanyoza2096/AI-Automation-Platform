@@ -84,7 +84,7 @@ def test_manual_publish_holds_when_routing_is_disabled(monkeypatch):
     result = scheduler.trigger_manual()
 
     assert result["ok"] is False
-    assert result["reason_code"] == "content_routing_disabled_globally"
+    assert result["reason_code"] == "director_content_routing_disabled"
 
 
 def test_manual_publish_requires_durable_job_service(monkeypatch):
