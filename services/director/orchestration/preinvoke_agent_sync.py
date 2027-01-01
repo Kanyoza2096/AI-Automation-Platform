@@ -39,9 +39,9 @@ async def synchronize_preinvoke_failed_agents(
     """Mark only provably uninvoked, still-spawned agents as failed.
 
     The durable worker-wave agent receipt is the evidence source. This function
-    never changes an `outcome_unknown` agent, never retries an adapter, and
-    never creates a worker or publish permission. It is safe to call before a
-    new Director swarm assessment: the next assessment then sees the terminal
+    never changes an outcome_unknown agent, never retries an adapter, and never
+    creates a worker or publish permission. It is safe to call before a new
+    Director swarm assessment: the next assessment then sees the terminal
     agent and can create a fresh identity for any still-unfinished task.
     """
     store = getattr(runtime, "store", None)
@@ -73,40 +73,45 @@ async def synchronize_preinvoke_failed_agents(
             or not _is_proven_preinvoke_skip(stop_reason)
         ):
             continue
-            snapshot = await runtime.load_snapshot(
-                mission_id=mission_id,
-                workspace_id=workspace_id,
-            )
-            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
-            agents_in_snapshot = state.get("agents") or {}
-            mission_agent = (
-                agents_in_snapshot.get(agent_id)
-                if isinstance(agents_in_snapshot, Mapping) else None
-            )
-            # Already synchronized (including idempotent replay), missing, and
-            # any running/uncertain/completed agent must not be rewritten.
-            if not isinstance(mission_agent, Mapping):
-                continue
-            if str(mission_agent.get("status") or "").strip().lower() != "spawned":
-                continue
-            await updater(
-                mission_id=mission_id,
-                workspace_id=workspace_id,
-                agent_id=agent_id,
-                status="failed",
-                idempotency_key=f"worker-wave-preinvoke-sync:{wave_id}:{agent_id}",
-                correlation_id=f"worker-wave-sync:{wave_id}"[:128],
-                reason=stop_reason,
-                director_id=director_id,
-            )
-            synced.append(agent_id)
-            logger.info(
-                "director_preinvoke_skipped_agent_synchronized mission=%s wave=%s agent=%s reason=%s",
-                mission_id,
-                wave_id,
-                agent_id,
-                stop_reason,
-            )
+
+        snapshot = await runtime.load_snapshot(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+        )
+        state = (
+            snapshot.state_snapshot
+            if isinstance(snapshot.state_snapshot, Mapping) else {}
+        )
+        agents_in_snapshot = state.get("agents") or {}
+        mission_agent = (
+            agents_in_snapshot.get(agent_id)
+            if isinstance(agents_in_snapshot, Mapping) else None
+        )
+        # Already synchronized (including idempotent replay), missing, and
+        # any running/uncertain/completed agent must not be rewritten.
+        if not isinstance(mission_agent, Mapping):
+            continue
+        if str(mission_agent.get("status") or "").strip().lower() != "spawned":
+            continue
+
+        await updater(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+            status="failed",
+            idempotency_key=f"worker-wave-preinvoke-sync:{wave_id}:{agent_id}",
+            correlation_id=f"worker-wave-sync:{wave_id}"[:128],
+            reason=stop_reason,
+            director_id=director_id,
+        )
+        synced.append(agent_id)
+        logger.info(
+            "director_preinvoke_skipped_agent_synchronized mission=%s wave=%s agent=%s reason=%s",
+            mission_id,
+            wave_id,
+            agent_id,
+            stop_reason,
+        )
     return synced
 
 
