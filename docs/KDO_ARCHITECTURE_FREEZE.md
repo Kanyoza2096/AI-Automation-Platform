@@ -19,8 +19,11 @@ These do not change without an explicit operator decision:
    infrastructure, no restored Engineering Worker.
 3. **The automation worker holds no Director, admission or publishing authority.**
    It consumes work that was already authorised.
-4. **The Scheduler admits; the Director plans and hands off; the outbox executes.**
-   The Director never publishes through the kernel itself.
+4. **Routine publishing uses the governed BrandScheduler workflow.**
+   Scheduled and manual posts use BrandScheduler -> PostPublishWorkflow ->
+   Action Kernel -> canonical provider execution. The Director/Swarm mission
+   route remains available only when `KDO_CONTENT_PUBLISHING_ROUTE=director`;
+   neither route may bypass Action Kernel authorization.
 5. **Uncertainty is never relabelled.** `outcome_unknown` stays unknown, and an
    unverified contribution never becomes a PASS.
 6. **No verifier key is generated, minted or accepted as private in the Director.**
