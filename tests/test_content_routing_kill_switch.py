@@ -56,4 +56,4 @@ def test_malformed_flag_holds_active_brand(monkeypatch):
         _active_brand(), workspace_id="workspace-a", entry_point="test",
     )
     assert decision.eligible is False
-    assert decision.reason_code == "content_routing_disabled_globally"
+    assert decision.reason_code == "director_content_routing_disabled"
