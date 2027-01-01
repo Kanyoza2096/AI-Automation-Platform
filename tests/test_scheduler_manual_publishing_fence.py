@@ -316,7 +316,7 @@ def test_retry_pending_manual_job_is_requeued_before_returning(monkeypatch):
 
     assert result["ok"] is True
     assert result["queued"] is True
-    assert result["status"] == "queued"
+    assert result["status"] == JobStatus.QUEUED.value
     scheduler._job_service.reset_to_pending.assert_called_once_with("manual-job-retry")
 
 
