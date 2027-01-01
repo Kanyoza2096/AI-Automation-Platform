@@ -1991,6 +1991,7 @@ class BrandScheduler:
                     hour=slot[1],
                     scheduled_post_id=post_id,
                     scheduled_caption=post_row.get("caption"),
+                    existing_job=automation_job,
                 )
                 if not accepted:
                     try:
@@ -2797,17 +2798,68 @@ class BrandScheduler:
                         return False
 
                 if self._job_service:
-                    automation_job, idempotency_key = self._get_or_create_automation_job(
-                        brand_id=self.brand.id, workspace_id=workspace_id,
-                        slot_date=slot_date, slot_hour=hour, job_id=job_id, source=source,
-                    )
-                    if automation_job is None and idempotency_key is None:
-                        return False
-                    if automation_job is None and idempotency_key in {
-                        "SLOT_TERMINAL", "SLOT_DELEGATED", "STALE_HELD", "CREATED_HELD",
-                        "QUEUED_HELD",
-                    }:
-                        return False
+                    if existing_job is not None:
+                        # A scheduled_posts row already has its own durable,
+                        # source-record idempotency key. Reuse that exact job;
+                        # do not create a second slot-level job for the same post.
+                        if (
+                            str(getattr(existing_job, "brand_id", "")) != str(self.brand.id)
+                            or str(getattr(existing_job, "workspace_id", "")) != str(workspace_id)
+                            or str(getattr(existing_job, "source", "")) != "scheduled"
+                            or getattr(existing_job, "workflow_type", None) != WorkflowType.CONTENT_PUBLISH
+                        ):
+                            logger.error(
+                                "[%s] Refusing scheduled-post job with mismatched identity/scope",
+                                self.brand.name,
+                            )
+                            return False
+                        existing_status = getattr(
+                            getattr(existing_job, "status", None),
+                            "value",
+                            getattr(existing_job, "status", None),
+                        )
+                        if existing_status == JobStatus.RETRY_PENDING.value:
+                            existing_job = _job_call(
+                                self._job_service,
+                                "reset_to_pending",
+                                str(getattr(existing_job, "job_id", "")),
+                            )
+                            existing_status = getattr(
+                                getattr(existing_job, "status", None),
+                                "value",
+                                getattr(existing_job, "status", None),
+                            )
+                        if existing_status not in {
+                            JobStatus.CREATED.value,
+                            JobStatus.QUEUED.value,
+                        }:
+                            logger.warning(
+                                "[%s] Scheduled-post job %s is %s; refusing a second execution",
+                                self.brand.name,
+                                getattr(existing_job, "job_id", job_id),
+                                existing_status,
+                            )
+                            return False
+                        automation_job = existing_job
+                        idempotency_key = str(getattr(existing_job, "idempotency_key", "") or "")
+                        if not idempotency_key:
+                            logger.error(
+                                "[%s] Scheduled-post job has no idempotency key; holding",
+                                self.brand.name,
+                            )
+                            return False
+                    else:
+                        automation_job, idempotency_key = self._get_or_create_automation_job(
+                            brand_id=self.brand.id, workspace_id=workspace_id,
+                            slot_date=slot_date, slot_hour=hour, job_id=job_id, source=source,
+                        )
+                        if automation_job is None and idempotency_key is None:
+                            return False
+                        if automation_job is None and idempotency_key in {
+                            "SLOT_TERMINAL", "SLOT_DELEGATED", "STALE_HELD", "CREATED_HELD",
+                            "QUEUED_HELD",
+                        }:
+                            return False
                     if (
                         director_route
                         and resolved_source in _SCHEDULED_CONTENT_SOURCES
