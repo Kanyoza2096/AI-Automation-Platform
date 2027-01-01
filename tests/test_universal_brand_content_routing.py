@@ -289,6 +289,7 @@ def test_slot_is_derived_from_scheduled_for_in_brand_timezone():
 
 
 def test_scheduled_workflow_without_slot_is_held_before_locks(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
     scheduler = BrandScheduler.__new__(BrandScheduler)
     scheduler.brand = _brand("brand-a")
@@ -354,6 +355,7 @@ class _FakeClient:
 
 
 def test_scheduled_posts_queue_is_held_before_any_queue_mutation(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
     recorded = []
 
