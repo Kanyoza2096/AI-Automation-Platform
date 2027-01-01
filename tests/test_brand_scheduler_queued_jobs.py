@@ -155,7 +155,7 @@ def test_missing_job_service_is_a_noop():
 
 
 def test_workflow_is_not_executed_when_routing_is_disabled(monkeypatch):
-    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ENABLED", "false")
     job = make_job()
     scheduler, service = make_scheduler([job])
     service.transition = Mock(side_effect=RuntimeError("database unavailable"))
@@ -180,7 +180,7 @@ def test_workflow_is_not_executed_when_routing_is_disabled(monkeypatch):
     scheduler._container.resolve.assert_not_called()
 
 def test_disabled_routing_holds_before_publish_lock_and_notifications(monkeypatch):
-    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ENABLED", "false")
     job = make_job()
     scheduler, _ = make_scheduler([job])
     scheduler._trigger_workflow = BrandScheduler._trigger_workflow.__get__(
@@ -214,7 +214,7 @@ def test_disabled_routing_holds_before_publish_lock_and_notifications(monkeypatc
     job_service.mark_published.assert_not_called()
 
 def test_due_manual_jobs_are_held_without_a_legacy_query(monkeypatch):
-    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ENABLED", "false")
     job = make_job(
         job_id="manual-job",
         workflow_type=WorkflowType.MANUAL_PUBLISH,
@@ -244,6 +244,7 @@ def test_delegated_slot_is_not_recreated_or_retried():
     service.find_by_idempotency_key.assert_called_once()
 
 def test_scheduled_director_handoff_moves_retry_pending_job_to_delegated(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     job = make_job(id="db-job-1", status=JobStatus.RETRY_PENDING)
     scheduler, service = make_scheduler([])
     service.find_by_idempotency_key = Mock(return_value=job)
@@ -288,6 +289,7 @@ def test_scheduled_director_handoff_moves_retry_pending_job_to_delegated(monkeyp
     scheduler._container.resolve.assert_not_called()
 
 def test_director_handoff_state_write_failure_keeps_slot_retryable(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     job = make_job(id="db-job-2", status=JobStatus.RETRY_PENDING)
     scheduler, service = make_scheduler([])
     service.find_by_idempotency_key = Mock(return_value=job)

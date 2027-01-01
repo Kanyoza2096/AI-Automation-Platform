@@ -314,7 +314,7 @@ def test_dlq_refuses_unscoped_retrieval(tmp_path):
 def test_manual_dlq_job_is_held_when_routing_is_disabled(monkeypatch):
     from types import SimpleNamespace
 
-    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ENABLED", "false")
 
     from scheduler.brand_scheduler import BrandScheduler
 
@@ -357,11 +357,12 @@ def test_manual_dlq_job_is_held_when_routing_is_disabled(monkeypatch):
     assert scheduler._dead_letter_queue.resolved == []
 
 
-def test_manual_dlq_job_is_resolved_without_legacy_retry_when_routing_is_enabled(monkeypatch):
+def test_manual_dlq_job_is_resolved_without_legacy_retry_in_director_mode(monkeypatch):
     from types import SimpleNamespace
 
     from scheduler.brand_scheduler import BrandScheduler, DeadLetterQueue
 
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
     entry = {
         "id": 55,

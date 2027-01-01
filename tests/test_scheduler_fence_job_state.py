@@ -1,10 +1,9 @@
-"""Regression tests for the unconditional legacy-publish fence.
+"""Regression tests for the optional Director route's no-direct-execution hold.
 
-The Scheduler claims an automation job ``RUNNING`` before the fence that refuses
-legacy direct publishing. Returning ``False`` without a terminal/held transition
-left the job stuck ``RUNNING`` (permanently leased and visible as running). The
-fence must park the claimed job in an explicit, non-FAILED hold so it is neither
-stuck ``RUNNING`` nor auto-requeued by the FAILED-job sweeper.
+The Scheduler claims an automation job ``RUNNING`` before detecting that a
+Director-routed request did not enter durable Director intake. The job must be
+parked in an explicit, non-FAILED reconciliation hold rather than left running
+or auto-requeued.
 """
 
 from __future__ import annotations
@@ -71,6 +70,7 @@ def _job(**overrides):
 
 
 def _enable_routing(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
     monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", raising=False)
 
@@ -92,7 +92,7 @@ def test_scheduled_fence_parks_claimed_running_job_in_hold(monkeypatch):
     assert accepted is False
     assert JobStatus.RUNNING in job_service.transitions
     assert job_service.holds, "fenced job must be parked, not left RUNNING"
-    assert job_service.holds[0]["error_code"] == "LEGACY_PUBLISH_FENCED"
+    assert job_service.holds[0]["error_code"] == "DIRECTOR_INTAKE_NOT_ACCEPTED"
     assert job_service.job.status == JobStatus.STALE
 
 
@@ -110,5 +110,5 @@ def test_manual_branch_fence_parks_claimed_running_job_in_hold(monkeypatch):
     assert accepted is False
     assert JobStatus.RUNNING in job_service.transitions
     assert job_service.holds, "fenced job must be parked, not left RUNNING"
-    assert job_service.holds[0]["error_code"] == "LEGACY_PUBLISH_FENCED"
+    assert job_service.holds[0]["error_code"] == "DIRECTOR_INTAKE_NOT_ACCEPTED"
     assert job_service.job.status == JobStatus.STALE

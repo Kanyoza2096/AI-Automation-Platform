@@ -7,12 +7,9 @@ from scheduler import brand_scheduler as scheduler_module
 
 
 def test_manual_queue_processor_holds_without_dispatching(monkeypatch):
-    """Queued manual jobs are never dispatched by the scheduler.
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
+    """Director mode holds queued manual jobs; routine mode uses BrandScheduler."""
 
-    Manual content must enter through the shared Director mission intake. The
-    consumer holds for every flag state and never reads or executes a legacy
-    manual job.
-    """
     scheduler = object.__new__(scheduler_module.BrandScheduler)
     scheduler._job_service = object()
     scheduler.ai_profile = object()

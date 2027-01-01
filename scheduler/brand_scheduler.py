@@ -70,6 +70,8 @@ from scheduler.brand_discovery import (
 from services.content_routing import (
     ContentRouteDecision,
     concrete_workspace_id,
+    content_publishing_enabled,
+    content_publishing_route,
     director_content_routing_enabled,
     evaluate_brand_content_eligibility,
     hold_decision,
@@ -1445,14 +1447,17 @@ class BrandScheduler:
         `hour` to an int) before passing it to _trigger_workflow, which
         calls `today.isoformat()`.
         """
-        if not director_content_routing_enabled():
+        route = content_publishing_route()
+        if not content_publishing_enabled() or route == "invalid":
+            logger.warning(
+                "[%s] Dead-letter retries held: publishing is disabled or route is invalid",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
+            return
+        if route == "director" and not director_content_routing_enabled():
             _director_content_route_decision(
                 getattr(self, "brand", None),
                 entry_point="scheduler.dead_letter_retry",
-            )
-            logger.warning(
-                "[%s] Content routing disabled; dead-letter retries held",
-                getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return
         retryable = self._dead_letter_queue.pop_retryable(
@@ -1478,7 +1483,7 @@ class BrandScheduler:
                 source_kind = str(meta.get("source") or "scheduled").strip().lower()
                 manual_job_id = meta.get("automation_job_id")
                 if source_kind == "manual":
-                    if director_content_routing_enabled():
+                    if route == "director":
                         self._dead_letter_queue.resolve(
                             entry,
                             "manual publishing uses the shared Director content route; "
@@ -1773,32 +1778,66 @@ class BrandScheduler:
         return archived_count
 
     def _process_queued_manual_jobs(self, limit: int = 25) -> int:
-        """Legacy manual execution is permanently fenced.
-
-        Manual content must enter through the shared Director mission intake.
-        A disabled global content-routing control is a safe hold, never a signal
-        to run the legacy publish workflow, so this consumer never executes a
-        queued manual job and never reads or mutates the job queue.
-        """
-        _director_content_route_decision(
-            getattr(self, "brand", None),
-            entry_point="scheduler.queued_manual_jobs",
-        )
-        if not director_content_routing_enabled():
-            logger.warning(
-                "[%s] Content routing disabled; queued manual jobs held",
-                getattr(getattr(self, "brand", None), "name", "unknown"),
+        """Execute persisted manual jobs through the BrandScheduler workflow."""
+        if not content_publishing_enabled() or content_publishing_route() == "invalid":
+            return 0
+        if content_publishing_route() == "director":
+            _director_content_route_decision(
+                getattr(self, "brand", None),
+                entry_point="scheduler.queued_manual_jobs",
             )
-        else:
             logger.info(
                 "[%s] Manual publishing uses the shared Director content route; "
                 "queued manual jobs remain held",
                 getattr(getattr(self, "brand", None), "name", "unknown"),
             )
-        return 0
+            return 0
+        if not self._job_service or not self.ai_profile:
+            return 0
+        workspace_id = str(getattr(self.brand, "workspace_id", "") or "")
+        try:
+            jobs = _job_call(
+                self._job_service, "find_by_brand", self.brand.id,
+                JobStatus.QUEUED, limit=limit, oldest_first=True,
+                workflow_type=WorkflowType.MANUAL_PUBLISH, source="manual",
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:
+            logger.error("[%s] Could not load queued manual jobs: %s", self.brand.name, exc)
+            return 0
+
+        processed = 0
+        for job in jobs or []:
+            status = getattr(getattr(job, "status", None), "value", getattr(job, "status", None))
+            workflow_type = getattr(getattr(job, "workflow_type", None), "value", getattr(job, "workflow_type", None))
+            if status != JobStatus.QUEUED.value:
+                continue
+            if workflow_type != WorkflowType.MANUAL_PUBLISH.value or getattr(job, "source", None) != "manual":
+                continue
+            if getattr(job, "brand_id", None) != self.brand.id:
+                continue
+            if str(getattr(job, "workspace_id", "") or "") != workspace_id:
+                logger.warning("[%s] Skipping manual job %s: workspace scope mismatch", self.brand.name, getattr(job, "job_id", "?"))
+                continue
+            scheduled_for = getattr(job, "scheduled_for", None)
+            if isinstance(scheduled_for, datetime):
+                if scheduled_for.tzinfo is None:
+                    scheduled_for = scheduled_for.replace(tzinfo=timezone.utc)
+                if scheduled_for > datetime.now(timezone.utc):
+                    continue
+            if self._trigger_workflow(source="manual", existing_job=job):
+                processed += 1
+        return processed
 
     def _check_schedule(self) -> None:
-        if not director_content_routing_enabled():
+        route = content_publishing_route()
+        if not content_publishing_enabled() or route == "invalid":
+            logger.warning(
+                "[%s] Schedule tick held: publishing is disabled or route is invalid",
+                self.brand.name,
+            )
+            return
+        if route == "director" and not director_content_routing_enabled():
             _director_content_route_decision(
                 self.brand,
                 entry_point="scheduler.schedule_tick",
@@ -1822,8 +1861,255 @@ class BrandScheduler:
                 self._trigger_workflow("scheduled", today, hour)
 
 
+    def _check_scheduled_posts_brand_scheduler(self) -> None:
+        """Claim tenant-scoped scheduled_posts and run the BrandScheduler workflow."""
+        if not self._job_service:
+            return
+
+        if _brand_status_value(self.brand) != "active":
+            _director_content_route_decision(
+                self.brand,
+                entry_point="scheduler.scheduled_posts",
+            )
+            return
+
+        if self._supabase_circuit.is_open:
+            logger.debug(
+                "[%s] Circuit open — skipping scheduled post check",
+                self.brand.name,
+            )
+            return
+
+        workspace_id = concrete_workspace_id(getattr(self.brand, "workspace_id", None))
+        brand_id = str(getattr(self.brand, "id", "") or "").strip()
+        if not workspace_id or not brand_id:
+            logger.error("[%s] Refusing scheduled-post read without concrete brand/workspace identity", self.brand.name)
+            return
+
+        try:
+            from services.supabase import supabase_service
+            if not supabase_service or not supabase_service.client:
+                return
+
+            now_utc = datetime.now(timezone.utc)
+
+            try:
+                supabase_service.client.rpc("recover_scheduled_post_claims", {
+                    "p_limit": 100,
+                }).execute()
+            except Exception as recovery_exc:
+                logger.error(
+                    "[%s] Scheduled claim recovery failed: %s",
+                    self.brand.name, recovery_exc,
+                )
+
+            post_result = retry_with_backoff(
+                lambda: supabase_service.client.table("scheduled_posts")
+                .select("id,caption,workspace_id,brand_id,scheduled_for")
+                .order("scheduled_for")
+                .eq("brand_id", brand_id)
+                .eq("workspace_id", workspace_id)
+                .lte("scheduled_for", now_utc.isoformat())
+                .eq("status", "queued")
+                .limit(1)
+                .execute(),
+                max_retries=2,
+            )
+
+            if not post_result.data:
+                self._supabase_circuit.record_success()
+                return
+
+            post_row = post_result.data[0]
+            if (
+                str(post_row.get("workspace_id") or "") != workspace_id
+                or str(post_row.get("brand_id") or "") != brand_id
+            ):
+                logger.error(
+                    "[%s] Refusing scheduled post claim: returned row scope mismatch",
+                    self.brand.name,
+                )
+                return
+            post_id = post_row["id"]
+
+            worker_id = getattr(self, "_worker_id", None) or f"scheduler:{self.brand.id}:{id(self)}"
+            result = retry_with_backoff(
+                lambda: supabase_service.client.rpc("claim_scheduled_post", {
+                    "p_id": post_id,
+                    "p_worker": worker_id,
+                    "p_lease_seconds": 300,
+                }).execute(),
+                max_retries=2,
+            )
+
+            claimed = result.data if hasattr(result, 'data') else []
+            if claimed:
+                claimed_row = claimed[0] if isinstance(claimed, list) else None
+                if (
+                    not isinstance(claimed_row, dict)
+                    or str(claimed_row.get("workspace_id") or "") != workspace_id
+                    or str(claimed_row.get("brand_id") or "") != brand_id
+                    or str(claimed_row.get("id") or "") != str(post_id)
+                ):
+                    logger.error(
+                        "[%s] Refusing to execute scheduled post: claimed row scope mismatch",
+                        self.brand.name,
+                    )
+                    return
+                self._supabase_circuit.record_success()
+                logger.info(
+                    "[%s] Scheduled post claimed: id=%s",
+                    self.brand.name, post_id,
+                )
+                slot = _slot_from_scheduled_for(
+                    post_row.get("scheduled_for"), self.timezone,
+                )
+                if slot is None:
+                    _director_content_route_decision(
+                        self.brand,
+                        entry_point="scheduler.scheduled_posts",
+                    )
+                    logger.error(
+                        "[%s] Scheduled post %s has no usable scheduled_for slot; "
+                        "holding without publishing",
+                        self.brand.name, post_id,
+                    )
+                    try:
+                        supabase_service.client.table("scheduled_posts").update({
+                            "status": "queued", "started_at": None,
+                            "lease_token": None, "lease_owner": None, "lease_expires_at": None,
+                        }).eq("id", post_id).eq("status", "processing").eq("lease_owner", worker_id).execute()
+                    except Exception as reset_exc:
+                        logger.error(
+                            "[%s] Failed to release unschedulable scheduled post %s: %s",
+                            self.brand.name, post_id, reset_exc,
+                        )
+                    return
+                stable_suffix = uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"kdo|{workspace_id}|{brand_id}|scheduled-post|{post_id}",
+                ).hex[:20]
+                source_job_id = f"pub_scheduled_post_{stable_suffix}"
+                automation_job = _job_call(
+                    self._job_service,
+                    "create_scheduled_post_job",
+                    brand_id=brand_id,
+                    workspace_id=workspace_id,
+                    source_record_id=str(post_id),
+                    slot_date=slot[0].isoformat(),
+                    slot_hour=int(slot[1]),
+                    timezone_name=self.timezone_name,
+                    job_id=source_job_id,
+                    platform=_brand_publish_platform(self.brand),
+                )
+                if (
+                    not automation_job
+                    or str(getattr(automation_job, "brand_id", "")) != brand_id
+                    or str(getattr(automation_job, "workspace_id", "")) != workspace_id
+                    or str(getattr(automation_job, "source", "")) != "scheduled"
+                ):
+                    logger.error(
+                        "[%s] Scheduled post %s has no matching durable automation job; retaining claim",
+                        self.brand.name, post_id,
+                    )
+                    return
+
+                raw_job_status = getattr(automation_job, "status", "")
+                job_status = (
+                    raw_job_status.value
+                    if hasattr(raw_job_status, "value")
+                    else str(raw_job_status)
+                )
+                if job_status == JobStatus.PUBLISHED.value:
+                    if not str(getattr(automation_job, "platform_post_id", "") or "").strip():
+                        logger.error(
+                            "[%s] Scheduled post %s has a PUBLISHED job without provider receipt; retaining claim",
+                            self.brand.name, post_id,
+                        )
+                        return
+                    supabase_service.client.table("scheduled_posts").update({
+                        "status": "published",
+                        "completed_at": datetime.now(timezone.utc).isoformat(),
+                    }).eq("id", post_id).eq("status", "processing").eq("lease_owner", worker_id).execute()
+                    return
+                if job_status not in {
+                    JobStatus.CREATED.value,
+                    JobStatus.QUEUED.value,
+                    JobStatus.RETRY_PENDING.value,
+                }:
+                    logger.warning(
+                        "[%s] Scheduled post %s has existing job status=%s; retaining source claim for reconciliation",
+                        self.brand.name, post_id, job_status,
+                    )
+                    return
+
+                accepted = self._trigger_workflow(
+                    "scheduled",
+                    today=slot[0],
+                    hour=slot[1],
+                    scheduled_post_id=post_id,
+                    scheduled_caption=post_row.get("caption"),
+                    existing_job=automation_job,
+                )
+                if not accepted:
+                    try:
+                        latest_job = _job_call(
+                            self._job_service,
+                            "find_by_id",
+                            str(getattr(automation_job, "job_id", source_job_id)),
+                        )
+                        latest_status = getattr(
+                            getattr(latest_job, "status", None),
+                            "value",
+                            getattr(latest_job, "status", None),
+                        )
+                        latest_scope_matches = (
+                            latest_job is not None
+                            and str(getattr(latest_job, "brand_id", "")) == brand_id
+                            and str(getattr(latest_job, "workspace_id", "")) == workspace_id
+                        )
+                        if (
+                            latest_scope_matches
+                            and latest_status in {
+                                JobStatus.CREATED.value,
+                                JobStatus.QUEUED.value,
+                                JobStatus.RETRY_PENDING.value,
+                            }
+                        ):
+                            supabase_service.client.table("scheduled_posts").update({
+                                "status": "queued", "started_at": None,
+                                "lease_token": None, "lease_owner": None, "lease_expires_at": None,
+                            }).eq("id", post_id).eq("status", "processing").eq("lease_owner", worker_id).execute()
+                        else:
+                            logger.warning(
+                                "[%s] Scheduled post %s remains claimed: workflow state=%s requires reconciliation",
+                                self.brand.name, post_id, latest_status,
+                            )
+                    except Exception as reset_exc:
+                        logger.error(
+                            "[%s] Failed to reconcile unaccepted scheduled post %s: %s",
+                            self.brand.name, post_id, reset_exc,
+                        )
+
+        except Exception as e:
+            self._supabase_circuit.record_failure()
+            logger.error(
+                "[%s] Error processing scheduled post: %s",
+                self.brand.name, e,
+            )
+
+
     def _check_scheduled_posts(self) -> None:
-        """Claim due source rows and hand them to the shared Director inbox."""
+        """Dispatch due scheduled_posts through the selected content route."""
+        route = content_publishing_route()
+        if not content_publishing_enabled() or route == "invalid":
+            logger.warning(
+                "[%s] Scheduled-post intake held: publishing is disabled or route is invalid",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
+            return
+        if route == "brand_scheduler":
+            return self._check_scheduled_posts_brand_scheduler()
         entry_point = "scheduler.scheduled_posts"
         if not director_content_routing_enabled():
             _director_content_route_decision(self.brand, entry_point=entry_point)
@@ -2447,57 +2733,80 @@ class BrandScheduler:
     ) -> bool:
         job_source = str(getattr(existing_job, "source", "") or "").strip().lower()
         resolved_source = str(source or "").strip().lower() or "scheduled"
-        routing_enabled = director_content_routing_enabled()
-        route_decision = _director_content_route_decision(
-            getattr(self, "brand", None),
-            entry_point=f"scheduler.{resolved_source}",
-        )
+        route = content_publishing_route()
+        director_route = route == "director"
+        route_decision = None
         manual_request = resolved_source == "manual" or job_source == "manual"
 
-        if not routing_enabled:
-            # Kill switch: hold every source before any lock, job creation or
-            # workflow start. A disabled global control must never re-enable
-            # the legacy direct-publish path.
+        if not content_publishing_enabled() or route == "invalid":
             logger.error(
-                "[%s] Content routing disabled; holding %s before any lock, job or workflow",
+                "[%s] Publishing held before any lock/job/workflow: enabled=%s route=%s",
                 getattr(getattr(self, "brand", None), "name", "unknown"),
-                resolved_source,
+                content_publishing_enabled(),
+                route,
             )
             return False
 
-        if routing_enabled and manual_request:
+        if director_route:
+            route_decision = _director_content_route_decision(
+                getattr(self, "brand", None),
+                entry_point=f"scheduler.{resolved_source}",
+            )
+
+        brand_id = str(getattr(getattr(self, "brand", None), "id", "") or "").strip()
+        workspace_id = concrete_workspace_id(
+            getattr(getattr(self, "brand", None), "workspace_id", None)
+        )
+        if (
+            not brand_id
+            or not workspace_id
+            or _brand_status_value(getattr(self, "brand", None)) != "active"
+        ):
+            logger.error(
+                "[%s] Publishing held: brand/workspace identity is missing or inactive",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
+            return False
+
+        if director_route and not director_content_routing_enabled():
+            logger.error(
+                "[%s] Director publishing route is disabled; request held",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
+            return False
+
+        if director_route and manual_request:
             logger.warning(
-                "[%s] Manual publish request fenced; manual content must enter "
-                "through the shared Director mission intake",
+                "[%s] Manual post requires the selected Director intake route",
                 getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return False
 
-        if routing_enabled and not route_decision.eligible:
+        if director_route and not route_decision.eligible:
             logger.error(
-                "[%s] Content routing held before any workflow start: reason=%s",
+                "[%s] Director content routing held before workflow start: reason=%s",
                 getattr(getattr(self, "brand", None), "name", "unknown"),
                 route_decision.reason_code,
             )
             return False
 
         if (
-            routing_enabled
+            not manual_request
             and resolved_source in _SCHEDULED_CONTENT_SOURCES
             and (today is None or hour is None)
         ):
             hold = hold_decision(
                 reason_code="scheduled_slot_context_missing",
-                detail="Scheduled content requires a concrete slot date/hour for Director admission.",
+                detail="Scheduled content requires a concrete slot date/hour before workflow execution.",
                 entry_point=f"scheduler.{resolved_source}",
                 phase="scheduler",
-                workspace_id=getattr(getattr(self, "brand", None), "workspace_id", ""),
-                brand_id=getattr(getattr(self, "brand", None), "id", ""),
+                workspace_id=workspace_id,
+                brand_id=brand_id,
                 brand_status=_brand_status_value(getattr(self, "brand", None)),
             )
             record_content_route_decision(hold)
             logger.error(
-                "[%s] Scheduled content held: no slot date/hour; legacy publish is disabled",
+                "[%s] Scheduled content held: no slot date/hour",
                 getattr(getattr(self, "brand", None), "name", "unknown"),
             )
             return False
@@ -2576,19 +2885,70 @@ class BrandScheduler:
                         return False
 
                 if self._job_service:
-                    automation_job, idempotency_key = self._get_or_create_automation_job(
-                        brand_id=self.brand.id, workspace_id=workspace_id,
-                        slot_date=slot_date, slot_hour=hour, job_id=job_id, source=source,
-                    )
-                    if automation_job is None and idempotency_key is None:
-                        return False
-                    if automation_job is None and idempotency_key in {
-                        "SLOT_TERMINAL", "SLOT_DELEGATED", "STALE_HELD", "CREATED_HELD",
-                        "QUEUED_HELD",
-                    }:
-                        return False
+                    if existing_job is not None:
+                        # A scheduled_posts row already has its own durable,
+                        # source-record idempotency key. Reuse that exact job;
+                        # do not create a second slot-level job for the same post.
+                        if (
+                            str(getattr(existing_job, "brand_id", "")) != str(self.brand.id)
+                            or str(getattr(existing_job, "workspace_id", "")) != str(workspace_id)
+                            or str(getattr(existing_job, "source", "")) != "scheduled"
+                            or getattr(existing_job, "workflow_type", None) != WorkflowType.CONTENT_PUBLISH
+                        ):
+                            logger.error(
+                                "[%s] Refusing scheduled-post job with mismatched identity/scope",
+                                self.brand.name,
+                            )
+                            return False
+                        existing_status = getattr(
+                            getattr(existing_job, "status", None),
+                            "value",
+                            getattr(existing_job, "status", None),
+                        )
+                        if existing_status == JobStatus.RETRY_PENDING.value:
+                            existing_job = _job_call(
+                                self._job_service,
+                                "reset_to_pending",
+                                str(getattr(existing_job, "job_id", "")),
+                            )
+                            existing_status = getattr(
+                                getattr(existing_job, "status", None),
+                                "value",
+                                getattr(existing_job, "status", None),
+                            )
+                        if existing_status not in {
+                            JobStatus.CREATED.value,
+                            JobStatus.QUEUED.value,
+                        }:
+                            logger.warning(
+                                "[%s] Scheduled-post job %s is %s; refusing a second execution",
+                                self.brand.name,
+                                getattr(existing_job, "job_id", job_id),
+                                existing_status,
+                            )
+                            return False
+                        automation_job = existing_job
+                        idempotency_key = str(getattr(existing_job, "idempotency_key", "") or "")
+                        if not idempotency_key:
+                            logger.error(
+                                "[%s] Scheduled-post job has no idempotency key; holding",
+                                self.brand.name,
+                            )
+                            return False
+                    else:
+                        automation_job, idempotency_key = self._get_or_create_automation_job(
+                            brand_id=self.brand.id, workspace_id=workspace_id,
+                            slot_date=slot_date, slot_hour=hour, job_id=job_id, source=source,
+                        )
+                        if automation_job is None and idempotency_key is None:
+                            return False
+                        if automation_job is None and idempotency_key in {
+                            "SLOT_TERMINAL", "SLOT_DELEGATED", "STALE_HELD", "CREATED_HELD",
+                            "QUEUED_HELD",
+                        }:
+                            return False
                     if (
-                        routing_enabled
+                        director_route
                         and resolved_source in _SCHEDULED_CONTENT_SOURCES
                         and today is not None
                         and hour is not None
@@ -2706,39 +3066,33 @@ class BrandScheduler:
                     logger.error("[%s] job=%s — manual job claim failed: %s", self.brand.name, job_id, e)
                     return False
 
-            # Unconditional fence: the Scheduler never publishes directly. All
-            # content must route through the Director pipeline or be held. This
-            # guard does not depend on the kill-switch flag.
-            logger.error(
-                "[%s] job=%s — refusing legacy direct publish: content must route through the Director pipeline",
-                self.brand.name, job_id,
-            )
-            if (
-                automation_job is not None
-                and getattr(automation_job, "status", None) == JobStatus.RUNNING
-            ):
-                # The job was optimistically claimed RUNNING above before this
-                # fence. Park it in an explicit, non-FAILED hold (STALE) so it is
-                # never left RUNNING/leased and is never auto-requeued by the
-                # FAILED-job sweeper.
-                try:
-                    _job_call(
-                        self._job_service,
-                        "hold_for_reconciliation",
-                        automation_job,
-                        error=(
-                            "Legacy direct publish fenced; content must route "
-                            "through the Director pipeline"
-                        ),
-                        error_code="LEGACY_PUBLISH_FENCED",
-                    )
-                except Exception as fence_error:
-                    logger.error(
-                        "[%s] job=%s — failed to record fenced job hold: %s",
-                        self.brand.name, job_id, fence_error,
-                    )
-            _release_publish_resources()
-            return False
+            # Director mode does not execute provider workflows here.
+            # BrandScheduler mode intentionally continues into the existing
+            # PostPublishWorkflow -> Action Kernel path.
+            if director_route:
+                logger.error(
+                    "[%s] job=%s — Director intake did not accept this direct execution path",
+                    self.brand.name, job_id,
+                )
+                if (
+                    automation_job is not None
+                    and getattr(automation_job, "status", None) == JobStatus.RUNNING
+                ):
+                    try:
+                        _job_call(
+                            self._job_service,
+                            "hold_for_reconciliation",
+                            automation_job,
+                            error="Director route did not durably accept this content request",
+                            error_code="DIRECTOR_INTAKE_NOT_ACCEPTED",
+                        )
+                    except Exception as fence_error:
+                        logger.error(
+                            "[%s] job=%s — failed to record Director route hold: %s",
+                            self.brand.name, job_id, fence_error,
+                        )
+                _release_publish_resources()
+                return False
 
             logger.info(
                 "[%s] job=%s START | brand=%s | source=%s | agent=%s",
@@ -3109,36 +3463,109 @@ class BrandScheduler:
 
 
     def trigger_manual(self, idempotency_key: Optional[str] = None) -> dict:
-        """Hold manual publishing; a legacy job is never created.
-
-        Manual content must use the shared Director mission intake. When the
-        global content-routing control is disabled, the entry point enters an
-        explicit safe hold rather than creating a job that the legacy workflow
-        could later publish.
-        """
-        _director_content_route_decision(
-            getattr(self, "brand", None),
-            entry_point="scheduler.manual_job_intake",
-        )
-        if not director_content_routing_enabled():
+        """Create one durable manual job for the BrandScheduler workflow."""
+        route = content_publishing_route()
+        if not content_publishing_enabled() or route == "invalid":
             return {
                 "ok": False,
-                "error": (
-                    "Content publishing is disabled by the global content-routing "
-                    "control; no manual publish job was created"
-                ),
-                "reason_code": "content_routing_disabled_globally",
+                "error": "Content publishing is disabled or its route is invalid",
+                "reason_code": "content_publishing_disabled",
                 "brand": getattr(getattr(self, "brand", None), "name", ""),
             }
-        return {
-            "ok": False,
-            "error": (
-                "Manual content must use the shared Director mission intake; "
-                "a legacy manual publish job was not created"
-            ),
-            "reason_code": "manual_requires_director_intake",
-            "brand": getattr(getattr(self, "brand", None), "name", ""),
-        }
+        if route == "director":
+            _director_content_route_decision(
+                getattr(self, "brand", None),
+                entry_point="scheduler.manual_job_intake",
+            )
+            if not director_content_routing_enabled():
+                return {
+                    "ok": False,
+                    "error": "Director content routing is disabled",
+                    "reason_code": "director_content_routing_disabled",
+                    "brand": getattr(getattr(self, "brand", None), "name", ""),
+                }
+            return {
+                "ok": False,
+                "error": "Manual content must enter through the configured Director mission intake",
+                "reason_code": "manual_requires_director_intake",
+                "brand": getattr(getattr(self, "brand", None), "name", ""),
+            }
+        if not self._job_service:
+            return {
+                "ok": False,
+                "error": "Manual publishing requires durable JobService persistence",
+                "reason_code": "manual_job_service_unavailable",
+            }
+        if not self.ai_profile:
+            return {
+                "ok": False,
+                "error": "Brand has no AI profile",
+                "reason_code": "manual_ai_profile_unavailable",
+            }
+        workspace_id = concrete_workspace_id(
+            getattr(getattr(self, "brand", None), "workspace_id", None)
+        )
+        brand_id = str(getattr(getattr(self, "brand", None), "id", "") or "").strip()
+        if not workspace_id or not brand_id or _brand_status_value(self.brand) != "active":
+            return {
+                "ok": False,
+                "error": "Manual publishing requires an active workspace-owned brand",
+                "reason_code": "manual_brand_scope_invalid",
+            }
+
+        job_id = f"pub_{datetime.now(timezone.utc).strftime('%Y%m%d')}_{uuid.uuid4().hex[:12]}"
+        try:
+            automation_job = _job_call(
+                self._job_service,
+                "create_manual_job",
+                brand_id=brand_id,
+                workspace_id=workspace_id,
+                job_id=job_id,
+                platform=_brand_publish_platform(self.brand),
+                idempotency_key=idempotency_key or uuid.uuid4().hex,
+            )
+            if not automation_job:
+                raise RuntimeError("Manual publishing job was not durably created")
+            raw_status = getattr(automation_job, "status", "")
+            status = raw_status.value if hasattr(raw_status, "value") else str(raw_status)
+            if status == JobStatus.RETRY_PENDING.value:
+                automation_job = _job_call(
+                    self._job_service,
+                    "reset_to_pending",
+                    str(getattr(automation_job, "job_id", job_id)),
+                )
+                raw_status = getattr(automation_job, "status", "")
+                status = raw_status.value if hasattr(raw_status, "value") else str(raw_status)
+            accepted_statuses = {
+                JobStatus.CREATED.value,
+                JobStatus.QUEUED.value,
+                JobStatus.RUNNING.value,
+                JobStatus.GENERATING.value,
+                JobStatus.VALIDATING.value,
+                JobStatus.RENDERING.value,
+                JobStatus.READY.value,
+                JobStatus.PUBLISHING.value,
+                JobStatus.DELEGATED.value,
+                JobStatus.PUBLISHED.value,
+            }
+            return {
+                "ok": status in accepted_statuses,
+                "queued": status in {JobStatus.CREATED.value, JobStatus.QUEUED.value},
+                "published": status == JobStatus.PUBLISHED.value,
+                "status": status,
+                "brand": getattr(self.brand, "name", ""),
+                "brand_id": brand_id,
+                "workspace_id": workspace_id,
+                "job_id": getattr(automation_job, "job_id", job_id),
+            }
+        except Exception as exc:
+            logger.exception("[%s] Failed to enqueue manual publish", self.brand.name)
+            return {
+                "ok": False,
+                "error": str(exc),
+                "reason_code": "manual_job_creation_failed",
+                "brand": self.brand.name,
+            }
 
     def get_status(self) -> dict:
         today = datetime.now(self.timezone).date()

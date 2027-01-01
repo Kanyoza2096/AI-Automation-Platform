@@ -19,8 +19,11 @@ These do not change without an explicit operator decision:
    infrastructure, no restored Engineering Worker.
 3. **The automation worker holds no Director, admission or publishing authority.**
    It consumes work that was already authorised.
-4. **The Scheduler admits; the Director plans and hands off; the outbox executes.**
-   The Director never publishes through the kernel itself.
+4. **Routine publishing uses the governed BrandScheduler workflow.**
+   Scheduled and manual posts use BrandScheduler -> PostPublishWorkflow ->
+   Action Kernel -> canonical provider execution. The Director/Swarm mission
+   route remains available only when `KDO_CONTENT_PUBLISHING_ROUTE=director`;
+   neither route may bypass Action Kernel authorization.
 5. **Uncertainty is never relabelled.** `outcome_unknown` stays unknown, and an
    unverified contribution never becomes a PASS.
 6. **No verifier key is generated, minted or accepted as private in the Director.**
@@ -48,7 +51,7 @@ Every item below is a test, not a convention. A failure means a boundary moved.
 | Route count | `tests/test_startup_health.py::test_app_constructs_with_the_frozen_route_count` | invariant 7 |
 | Liveness independent of readiness | `tests/test_startup_health.py` | a dependency outage cannot look like a dead process |
 | Worker holds no Director authority | `tests/test_layer_boundaries.py::test_automation_worker_holds_no_director_authority` | invariant 3 |
-| Scheduler never executes publishing | `tests/test_layer_boundaries.py::test_scheduler_admits_but_never_executes_publishing` | invariant 4 |
+| Scheduler does not import or invoke the provider executor directly | `tests/test_layer_boundaries.py::test_scheduler_admits_but_never_executes_publishing` | routine workflow execution must still enter Action Kernel through the registered workflow factory |
 | Director never executes through the kernel | `tests/test_layer_boundaries.py::test_director_never_executes_through_the_kernel` | invariant 4 |
 | Only the declared modules reach the executor | `tests/test_layer_boundaries.py::test_only_declared_modules_reach_the_governed_publish_executor` (`GOVERNED_PUBLISH_CALLERS`) | invariant 4 |
 | No decision, no publish | `tests/test_governed_publish_decision_required.py` | invariant 1 |

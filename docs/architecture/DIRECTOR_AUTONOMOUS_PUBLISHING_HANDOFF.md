@@ -1,5 +1,7 @@
 # Director Autonomous Publishing Handoff
 
+> **Route status:** This document describes the optional Director mission-publishing route selected by `KDO_CONTENT_PUBLISHING_ROUTE=director`. Routine scheduled and manual posts default to the BrandScheduler → PostPublishWorkflow → Action Kernel path described in [ROUTINE_PUBLISHING_ROUTE.md](ROUTINE_PUBLISHING_ROUTE.md). Both paths retain independent Action Kernel authorization and provider-receipt checks.
+
 Status: implementation is on the draft PR branch; not enabled in production.
 
 Branch implementation now includes the separate `director:publish_handoff` capability and audited grant route, mission-specific `/orchestration/publish/handoff` endpoint, manual/scheduled durable trigger-receipt checks, plan fingerprint and KB evidence validation, brand publication/schedule/rate checks, a Redis brand admission lock, and canonical DecisionGate/outbox handoff. Migrations `230_director_manual_mission_receipt_lookup.sql` and `231_director_publish_handoff_audit_event.sql` must be applied before manual-trigger receipt verification and audited grant activation can work.
@@ -8,7 +10,7 @@ The grant has not been activated in production. The branch has not been merged o
 
 ## Product contract
 
-Manual initiation and scheduled initiation are trigger modes, not approval modes. Both enter one Director-owned mission lifecycle:
+Within the optional Director route, manual initiation and scheduled initiation are trigger modes, not approval modes. Both enter one Director-owned mission lifecycle:
 
 `trigger -> Director admission -> dynamic swarm -> Knowledge Base retrieval -> drafting -> validation -> bounded publish authorization -> Action Kernel/outbox -> provider -> outcome/OODA`
 
@@ -16,8 +18,8 @@ No routine per-post human approval is required on either path. A manual trigger 
 
 ## Authority boundaries
 
-- Scheduler: may submit a due, workspace/brand-bound mission. It cannot draft, approve, issue publish decisions, or call a social provider.
-- Manual trigger: may submit an authenticated workspace request. It cannot grant itself publish authority.
+- Scheduler in Director mode: may submit a due, workspace/brand-bound mission. It cannot draft, approve, issue publish decisions, or call a social provider.
+- Manual trigger in Director mode: may submit an authenticated workspace request. It cannot grant itself publish authority.
 - Director: admits and orchestrates the mission, selects specialists dynamically, and validates mission evidence. Its ordinary advisory swarm identity remains unable to publish.
 - Specialists: retrieve Knowledge Base material, draft, review, and return evidence. They receive no publishing credentials or external-action scope.
 - Trusted backend handoff: the only component allowed to convert a validated, completed mission into a bounded DecisionGate decision and canonical Action Kernel/outbox intent.

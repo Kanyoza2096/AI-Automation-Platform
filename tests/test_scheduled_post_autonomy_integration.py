@@ -666,6 +666,10 @@ def _patch_director_seams(monkeypatch, shim):
 
 
 def _claim_and_emit(monkeypatch, shim):
+    # This helper exercises the optional Director mission-intake contract;
+    # ordinary scheduled posts now use the BrandScheduler routine route.
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ENABLED", "true")
     """Run the real scheduler intake and return the emitted Director event."""
     from core.event_consumer import EventConsumer
 
@@ -1135,6 +1139,7 @@ class _Rpc:
 def test_scheduler_to_inbox_preserves_identity_lease_and_idempotent_intake(
     wired, monkeypatch
 ):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     shim = wired
     with psycopg.connect(DSN) as conn:
         post_id, scheduled_for = _seed_due_post(conn)

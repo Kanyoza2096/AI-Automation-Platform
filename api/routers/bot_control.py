@@ -88,29 +88,32 @@ async def force_post(
         if profile_workspace_id and str(profile_workspace_id) != workspace_id:
             return _err("Brand AI profile is not owned by the authenticated workspace", 404)
 
-        from scheduler.brand_scheduler import _brand_publish_platform
+        from scheduler.brand_scheduler import BrandSchedulerManager, _brand_publish_platform
         from services.content_routing import (
+            content_publishing_enabled,
+            content_publishing_route,
             director_content_routing_enabled,
             evaluate_brand_content_eligibility,
             record_content_route_decision,
         )
+        route = content_publishing_route()
 
-        route_decision = evaluate_brand_content_eligibility(
-            brand,
-            workspace_id=workspace_id,
-            entry_point="api.bot.post",
-            phase="intake",
-        )
-        record_content_route_decision(route_decision)
-
-        if not director_content_routing_enabled():
+        if not content_publishing_enabled() or route == "invalid":
             return _err(
-                "Content publishing is disabled by the global content-routing control "
-                f"({route_decision.reason_code}); no publishing job was created",
+                "Content publishing is disabled or its selected route is invalid; no publishing job was created",
                 409,
             )
 
-        if director_content_routing_enabled():
+        if route == "director":
+            route_decision = evaluate_brand_content_eligibility(
+                brand,
+                workspace_id=workspace_id,
+                entry_point="api.bot.post",
+                phase="intake",
+            )
+            record_content_route_decision(route_decision)
+            if not director_content_routing_enabled():
+                return _err("Director content routing is disabled", 409)
             if not route_decision.eligible:
                 return _err(
                     "Brand is not eligible for Director content routing "
@@ -156,13 +159,37 @@ async def force_post(
                 return _err(str(exc), exc.status_code)
             return _ok(intake, 202 if intake.get("ok") else 503)
 
-        # Unreachable by construction: a disabled control returns above, and an
-        # enabled control always takes the Director-intake branch. Never fall
-        # through to a legacy scheduler trigger.
-        return _err(
-            "Content publishing is disabled by the global content-routing control",
-            409,
+        # Routine manual posts use the same durable BrandScheduler job path
+        # as scheduled content. No Swarm/Colony mission is required.
+        manager = await _async_wrap(container.resolve, BrandSchedulerManager)
+        manager.set_container(container)
+        idempotency_key = (
+            request.headers.get("Idempotency-Key")
+            or (body.get("idempotency_key") if isinstance(body, dict) else None)
         )
+        if idempotency_key is not None:
+            if not isinstance(idempotency_key, str) or len(idempotency_key) > 256:
+                return _err("Idempotency-Key must be a string of at most 256 characters", 400)
+            idempotency_key = idempotency_key.strip() or None
+        result = await manager.trigger_for_brand(brand_id, idempotency_key=idempotency_key)
+        if not result.get("ok"):
+            return _err(
+                result.get("error", "Manual publish job could not be durably queued"),
+                503,
+            )
+        return _ok({
+            "ok": True,
+            "brand_id": brand_id,
+            "brand": result.get("brand", brand.name),
+            "queued": result.get("queued", False),
+            "published": result.get("published", False),
+            "topic": result.get("topic", ""),
+            "platforms": result.get("platforms", []),
+            "duration_ms": result.get("duration_ms"),
+            "job_id": result.get("job_id"),
+            "status": result.get("status", "QUEUED"),
+            "publishing_route": "brand_scheduler",
+        }, status_code=202)
     except Exception as exc:
         return _safe_err(exc, "POST /api/v1/bot/post")
 

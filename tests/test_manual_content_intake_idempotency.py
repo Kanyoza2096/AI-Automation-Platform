@@ -196,6 +196,7 @@ def _brand():
 
 @pytest.mark.asyncio
 async def test_bot_post_forwards_idempotency_key_to_intake(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     from api.routers.bot_control import force_post
 
     supabase = _RecordingSupabase()
@@ -223,6 +224,7 @@ async def test_bot_post_forwards_idempotency_key_to_intake(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_workflow_trigger_forwards_idempotency_key_to_intake(monkeypatch):
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
     from api.routers.workflows import workflow_trigger
 
     supabase = _RecordingSupabase()

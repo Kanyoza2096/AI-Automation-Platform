@@ -1,5 +1,7 @@
 # Scheduler-to-Director Mission Delegation
 
+> **Route status:** This document specifies the optional Director mission route. Routine scheduled and manual posts now use the BrandScheduler workflow by default. Select this mission route with `KDO_CONTENT_PUBLISHING_ROUTE=director`; the shared kill switch is `KDO_CONTENT_PUBLISHING_ENABLED=false`. The legacy Director routing flag remains a backward-compatible global hold when the new shared publishing flag is unset; explicitly set `KDO_CONTENT_PUBLISHING_ENABLED=true` to override that legacy hold for routine BrandScheduler mode.
+
 ## Architecture boundary
 
 The Scheduler decides **when** a scheduled content slot is due. It creates a durable, tenant-scoped request and does not own content generation, images, quality checks, or publishing. Director decides what proposal is justified and which registered advisory specialists may contribute. Swarm Runtime remains the bounded execution substrate after a separate, valid mission admission. Governance and the Action Kernel remain the only path to consequential external actions.
@@ -10,7 +12,7 @@ The implemented path now includes durable request intake, workspace-scoped plann
 
 1. The brand scheduler obtains or reuses the existing durable `automation_jobs` row for the scheduled slot.
 2. For every active brand in its owning workspace, and for scheduled slot sources (`scheduled`, `queued_retry`, `dead_letter_retry`), it creates the deterministic `kdo.director.scheduled-content-mission-request.v1` envelope. No brand-ID allowlist is consulted.
-3. The request event is persisted in the existing durable `events` table before the Scheduler acknowledges the slot. The global content-routing control defaults to enabled; setting `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false` is an explicit operator **safe hold**. A disabled control holds every scheduled, queued, manual, retry and API content entry point without publishing; it never restores the legacy direct-publish workflow.
+3. The request event is persisted in the existing durable `events` table before the Scheduler acknowledges the slot. This sequence applies only when `KDO_CONTENT_PUBLISHING_ROUTE=director`. The Director-route flag `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false` disables this mission route. For backward compatibility, while `KDO_CONTENT_PUBLISHING_ENABLED` is unset it also preserves the former global safe hold. Setting the new shared flag to `true` explicitly enables the selected routine route; setting it to `false` holds both routes.
 4. EventConsumer validates the request and calls the service-role-only `record_director_scheduled_mission_request` RPC. This receipt is not mission admission.
 5. Director claims the received request with a bounded processing lease. A second consumer cannot process the same live claim concurrently; failed processing releases the lease, and abandoned claims become available after expiry.
 6. Director reads the brand through the exact `workspace_id + brand_id` scope and projects only approved editorial fields. Credentials, social-account tokens, and unrelated metadata are not passed to the planner.
@@ -29,7 +31,7 @@ The `proposal_scope_id` used during roster assessment is an ephemeral correlatio
 
 ## Tenant, replay, and governance controls
 
-- Content routing is enabled by default for every active brand in its owning workspace. The global flag is a kill switch, not a per-brand rollout list. When explicitly disabled, every content entry point enters an explicit safe hold and logs a bounded reason; the legacy Scheduler workflow is never re-enabled. The scheduler's legacy direct-publish fence is unconditional: it does not depend on the kill-switch flag.
+- The optional Director mission route is available for every eligible active brand in its owning workspace; no per-brand allowlist is consulted. `KDO_CONTENT_PUBLISHING_ROUTE=director` selects this path. The separate Director flag controls only this route; the global `KDO_CONTENT_PUBLISHING_ENABLED=false` flag holds all publishing. The default `brand_scheduler` route uses the durable BrandScheduler workflow and its governed Action Kernel publish step.
 - The inbox is idempotent per workspace and existing automation-job slot key. Request fingerprints detect request mutation.
 - Proposal creation uses a separate service-role-only claim/save/release RPC contract and a durable lease. A duplicate event returns the already persisted proposal instead of regenerating it.
 - Brand identity is rechecked against the exact workspace when a reviewable proposal is committed. A missing or inactive brand creates a blocked record where the request can still be safely archived.
@@ -40,15 +42,15 @@ The `proposal_scope_id` used during roster assessment is an ephemeral correlatio
 
 ## Kill-switch safe-hold semantics
 
-`KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false` is a global safe hold, not a legacy fallback. When it is disabled:
+`KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false` disables the optional Director mission route only. It is not the global publishing kill switch. The global safe hold is `KDO_CONTENT_PUBLISHING_ENABLED=false`. When the Director route is selected but disabled:
 
-- `BrandScheduler._trigger_workflow` returns before acquiring the distributed lock or publish semaphore, before creating or transitioning any automation job, and before starting any workflow. This applies to every source (`scheduled`, `queued_retry`, `dead_letter_retry`, `manual`).
-- `_check_schedule`, `_check_scheduled_posts` and `_retry_dead_letter_queue` return before claiming a slot, a `scheduled_posts` row or a dead-letter entry.
-- `_process_queued_manual_jobs` and `trigger_manual` never read, create or execute a legacy manual job.
-- The manual API endpoints (`POST /workflow/trigger`, `POST /bot/post`) return `409` with `content_routing_disabled_globally`; they never call `BrandSchedulerManager.trigger_for_brand`.
+- Director-mode `BrandScheduler._trigger_workflow` refuses direct workflow execution; scheduled requests use the durable Director inbox, and manual requests must enter through the authenticated Director intake.
+- Director mode does not claim or execute routine BrandScheduler slots; it holds or delegates through the Director intake contract.
+- Director mode keeps legacy manual-job execution fenced; manual requests enter through the durable Director mission-intake endpoint.
+- The manual API endpoints use the durable Director inbox only when Director mode is selected; otherwise they use the container-owned BrandSchedulerManager and durable manual job queue.
 - The legacy `PostScheduler` publish entry points (`run_content_now`, `force_post`, `_publish_content`) return a held result.
 
-The scheduler's legacy direct-publish fence is unconditional: even when routing is enabled, the scheduler never publishes directly. All content either delegates to Director or holds. A safe hold is observable (a bounded reason code is logged/returned) and never grants publish authority.
+The retired PostScheduler/PluginRegistry and publish_worker paths remain fenced. The BrandScheduler routine path is not a provider bypass: it enters the existing PostPublishWorkflow/PublishStep, which requires a DecisionGate decision and executes through Action Kernel and the canonical publisher. Director-mode safe holds are observable and never grant publish authority.
 
 ## Why mission admission remains separate
 
@@ -67,7 +69,7 @@ The proposal processor performs the explicit policy-based admission described be
 
 ## Rollout sequence
 
-1. Review and merge the code. The global content-routing control defaults to enabled; keep the explicit kill switch available as a **safe-hold** rollback. Disabling it stops all content publishing (scheduled, queued, manual, retry and API entry points) without restoring any legacy direct publisher.
+1. Review and merge the code. The optional Director route is selected with `KDO_CONTENT_PUBLISHING_ROUTE=director`; the default routine route is `brand_scheduler`. Keep `KDO_CONTENT_PUBLISHING_ENABLED=false` as the shared **safe-hold** rollback for every scheduled, queued, manual, retry and API publishing entry point.
 2. If separately authorised, apply migrations in order:
    - `212_director_scheduled_mission_request_inbox.sql`
    - `213_director_scheduled_mission_proposals.sql`

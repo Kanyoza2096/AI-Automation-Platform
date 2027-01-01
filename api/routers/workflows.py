@@ -245,24 +245,28 @@ async def workflow_trigger(
         # governed Action Kernel/outbox path as a scheduled slot; the trigger
         # itself grants no publish authority.
         from services.content_routing import (
+            content_publishing_enabled,
+            content_publishing_route,
             director_content_routing_enabled,
             evaluate_brand_content_eligibility,
             record_content_route_decision,
         )
-        route_decision = evaluate_brand_content_eligibility(
-            brand,
-            workspace_id=workspace_id,
-            entry_point="api.workflow.trigger",
-            phase="intake",
-        )
-        record_content_route_decision(route_decision)
-        if not director_content_routing_enabled():
+        route = content_publishing_route()
+        if not content_publishing_enabled() or route == "invalid":
             return _err(
-                "Content publishing is disabled by the global content-routing control "
-                f"({route_decision.reason_code}); no publishing job was created",
+                "Content publishing is disabled or its selected route is invalid; no publishing job was created",
                 409,
             )
-        if director_content_routing_enabled():
+        if route == "director":
+            route_decision = evaluate_brand_content_eligibility(
+                brand,
+                workspace_id=workspace_id,
+                entry_point="api.workflow.trigger",
+                phase="intake",
+            )
+            record_content_route_decision(route_decision)
+            if not director_content_routing_enabled():
+                return _err("Director content routing is disabled", 409)
             if not route_decision.eligible:
                 return _err(
                     "Brand is not eligible for Director content routing "
@@ -381,13 +385,39 @@ async def workflow_trigger(
                 "agents_spawned": False,
                 "external_actions_authorized": False,
             }, status_code=202)
-        # Unreachable by construction: a disabled control returns above, and an
-        # enabled control always takes the Director-intake branch. Never fall
-        # through to a legacy scheduler trigger.
-        return _err(
-            "Content publishing is disabled by the global content-routing control",
-            409,
+        # Routine posts use the established BrandScheduler workflow by default.
+        # The manager owns the durable JobService, tenant scheduler and Redis locks.
+        from scheduler.brand_scheduler import BrandSchedulerManager
+
+        manager = container.try_resolve(BrandSchedulerManager)
+        if manager is None or not hasattr(manager, "trigger_for_brand"):
+            return _err("Workspace scheduler is unavailable; manual trigger was not started", 503)
+        manager.set_container(container)
+        idempotency_key = (
+            request.headers.get("Idempotency-Key")
+            or (body.get("idempotency_key") if isinstance(body, dict) else None)
         )
+        if idempotency_key is not None:
+            if not isinstance(idempotency_key, str) or len(idempotency_key) > 256:
+                return _err("Idempotency-Key must be a string of at most 256 characters", 400)
+            idempotency_key = idempotency_key.strip() or None
+        result = await manager.trigger_for_brand(brand_id, idempotency_key=idempotency_key)
+        if not result.get("ok"):
+            return _err(
+                result.get("error", "Manual publish job could not be durably queued"),
+                503,
+            )
+        return _ok({
+            "ok": True,
+            "status": result.get("status", "QUEUED"),
+            "brand_id": brand_id,
+            "brand": result.get("brand", getattr(brand, "name", "")),
+            "queued": result.get("queued", False),
+            "published": result.get("published", False),
+            "job_id": result.get("job_id"),
+            "director_intake": False,
+            "publishing_route": "brand_scheduler",
+        }, status_code=202)
 
     except Exception as exc:
         return _safe_err(exc, "POST /api/v1/workflow/trigger")

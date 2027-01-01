@@ -77,25 +77,25 @@ def test_job_service_refuses_published_without_provider_post_id():
         asyncio.run(service.mark_published(job, post_id=None))
 
 def test_manual_publish_holds_when_routing_is_disabled(monkeypatch):
-    monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ENABLED", "false")
     scheduler = BrandScheduler.__new__(BrandScheduler)
     scheduler._job_service = None
 
     result = scheduler.trigger_manual()
 
     assert result["ok"] is False
-    assert result["reason_code"] == "content_routing_disabled_globally"
+    assert result["reason_code"] == "content_publishing_disabled"
 
 
-def test_manual_publish_is_fenced_before_legacy_job_creation(monkeypatch):
-    monkeypatch.delenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", raising=False)
+def test_manual_publish_requires_durable_job_service(monkeypatch):
+    monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
     scheduler = BrandScheduler.__new__(BrandScheduler)
     scheduler._job_service = None
 
     result = scheduler.trigger_manual()
 
     assert result["ok"] is False
-    assert result["reason_code"] == "manual_requires_director_intake"
+    assert result["reason_code"] == "manual_job_service_unavailable"
 
 
 

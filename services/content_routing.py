@@ -1,21 +1,10 @@
-"""Universal, workspace-scoped content routing eligibility.
+"""Workspace-scoped eligibility and route selection for KDO publishing.
 
-Every active brand in the authoritative brand registry is eligible for the
-shared Scheduler -> Director -> Swarm content pipeline. Eligibility is derived
-from the brand's owning workspace and active status. There is no manually
-maintained brand-ID allowlist.
-
-Eligibility is **not** publishing authority. It only decides whether a content
-entry point may submit a Director mission request. Director admission, the
-Action Kernel, approval policy, idempotency, and the governed publish handoff
-remain independent gates.
-
-The global feature control is a kill switch, not a per-brand rollout list.
-Content routing is enabled by default. Setting
-``KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false`` is an explicit
-operator safe hold: every scheduled, queued, manual, retry and API content
-entry point holds without publishing. It never restores the legacy direct
-publish workflow.
+Routine posts default to the established BrandScheduler workflow. The
+Director -> Swarm mission route remains available as an explicit opt-in.
+Eligibility and route selection never grant publishing authority: all
+provider-side effects still pass through the Action Kernel and its decision
+gate.
 """
 from __future__ import annotations
 
@@ -28,7 +17,58 @@ from typing import Any, Callable, Mapping
 log = logging.getLogger("kanyoza.director.content_routing")
 
 ROUTING_CONTRACT = "kdo.director.universal-content-routing.v1"
+
+# Routine publishing is kept independent from Director/Swarm mission planning.
+# The BrandScheduler workflow is the default route; Director is an explicit
+# opt-in for advanced mission-driven publishing.
+PUBLISHING_ROUTE_ENV = "KDO_CONTENT_PUBLISHING_ROUTE"
+PUBLISHING_ENABLED_ENV = "KDO_CONTENT_PUBLISHING_ENABLED"
 ROUTING_FLAG = "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED"
+PUBLISHING_ROUTES = frozenset({"brand_scheduler", "director"})
+
+
+def content_publishing_route() -> str:
+    """Return the selected routine publishing route.
+
+    Defaults to the established BrandScheduler -> PostPublishWorkflow ->
+    Action Kernel path. "director" opts into mission-driven routing. Invalid
+    values fail closed rather than selecting either execution path.
+    """
+    raw = os.getenv(PUBLISHING_ROUTE_ENV)
+    value = str(raw or "brand_scheduler").strip().lower()
+    aliases = {
+        "scheduler": "brand_scheduler",
+        "legacy_scheduler": "brand_scheduler",
+        "director_swarm": "director",
+    }
+    value = aliases.get(value, value)
+    return value if value in PUBLISHING_ROUTES else "invalid"
+
+
+def content_publishing_enabled() -> bool:
+    """Global emergency stop for both routine and Director publishing routes.
+
+    KDO_CONTENT_PUBLISHING_ENABLED is the preferred shared control. When it is
+    unset, preserve the historical kill-switch behavior of
+    KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false so a previously
+    disabled deployment is not silently re-enabled by this route migration.
+    Explicitly setting the new shared control to true enables the selected
+    routine route; Director mode still separately requires its own route flag.
+    """
+    explicit = os.getenv(PUBLISHING_ENABLED_ENV)
+    raw = explicit if explicit is not None else os.getenv(ROUTING_FLAG)
+    if raw is None or not str(raw).strip():
+        return True
+    value = str(raw).strip().lower()
+    if value in _FALSY:
+        return False
+    if value in _TRUTHY:
+        return True
+    log.error(
+        "content.publishing.invalid_enabled_flag value=%r; failing closed",
+        raw,
+    )
+    return False
 LEGACY_BRAND_ALLOWLIST_ENV = "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS"
 ROUTE_DECISION_EVENT = "director.content_route.decided"
 
@@ -58,7 +98,7 @@ def normalize_brand_status(brand: Any) -> str:
 
 
 def director_content_routing_flag_status() -> str:
-    """Classify the global content-routing flag for operators and health checks.
+    """Classify the optional Director-route flag for operators and health checks.
 
     Returns ``enabled`` (unset or an explicit truthy value), ``disabled`` (an
     explicit falsy value) or ``invalid`` (an unrecognised value). An ``invalid``
@@ -76,15 +116,12 @@ def director_content_routing_flag_status() -> str:
 
 
 def director_content_routing_enabled() -> bool:
-    """Return whether the shared Director content pipeline is the active route.
+    """Return whether the optional Director mission route is enabled.
 
-    Enabled by default so every active brand is picked up automatically without
-    an allowlist edit. The flag is a global kill switch only.
-
-    A malformed value (for example a typo of ``false``) fails closed: the
-    content route holds rather than silently continuing. The invalid value is
-    surfaced through :func:`director_content_routing_flag_status` and an error
-    log so an operator can correct it.
+    This setting is consulted only when KDO_CONTENT_PUBLISHING_ROUTE=director.
+    Routine BrandScheduler publishing is independently controlled by
+    KDO_CONTENT_PUBLISHING_ENABLED and is not disabled by this Director-only
+    route flag. Malformed values fail closed for Director routing.
     """
     status = director_content_routing_flag_status()
     if status == "invalid":
@@ -144,10 +181,10 @@ def evaluate_brand_content_eligibility(
     entry_point: str = "",
     phase: str = "",
 ) -> ContentRouteDecision:
-    """Derive eligibility from the authoritative workspace-scoped brand record.
+    """Derive eligibility for Director mission intake from the workspace brand.
 
-    A brand is eligible only when:
-    * the global content-routing control is enabled;
+    A brand is eligible for the optional Director route only when:
+    * the Director-route control is enabled;
     * the brand exists with a non-empty id;
     * the brand belongs to a concrete tenant workspace;
     * the caller's workspace (when supplied) matches the brand's workspace;
@@ -174,8 +211,8 @@ def evaluate_brand_content_eligibility(
 
     if not director_content_routing_enabled():
         return held(
-            "content_routing_disabled_globally",
-            "The global Director content-routing control is explicitly disabled.",
+            "director_content_routing_disabled",
+            "The optional Director mission route is explicitly disabled.",
         )
     if brand is None:
         return held("brand_not_found", "No brand record was resolved.")
@@ -194,13 +231,13 @@ def evaluate_brand_content_eligibility(
     if status != "active":
         return held(
             "brand_not_active",
-            "Only active brands are scheduled for the shared content pipeline.",
+            "Only active brands may enter the Director mission pipeline.",
         )
 
     return ContentRouteDecision(
         decision="eligible",
         reason_code="active_brand_in_workspace",
-        detail="Active brand resolved in its owning workspace.",
+        detail="Active brand resolved in its owning workspace for Director intake.",
         workspace_id=brand_workspace,
         brand_id=brand_id,
         brand_status=status,
