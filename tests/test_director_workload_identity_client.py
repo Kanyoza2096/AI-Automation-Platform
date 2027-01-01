@@ -2661,3 +2661,76 @@ def test_director_workload_retry_uses_fresh_agent_after_failed_wave():
     assert [body["agent_ids"] for body in wave_calls] == [["agent-draft-retry"]]
     assert result["follow_up_rounds"] == 1
     assert result["status"] == "dispatched"
+
+
+def test_director_workload_retry_keeps_tasks_blocked_when_follow_up_has_no_roster():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    assessment_count = 0
+    calls = []
+
+    def fake_authorized_post(path, body):
+        nonlocal assessment_count
+        if path.endswith("/swarm/assess"):
+            assessment_count += 1
+            calls.append(("assessment", dict(body)))
+            if assessment_count == 1:
+                return {
+                    "spawned_agents": ["agent-kb", "agent-draft"],
+                    "agents": {
+                        "agent-kb": {
+                            "task_id": "task-kb",
+                            "status": "completed",
+                            "contribution": {"status": "completed"},
+                        },
+                        "agent-draft": {
+                            "task_id": "task-draft",
+                            "status": "failed",
+                        },
+                    },
+                }
+            return {"spawned_agents": [], "agents": {}}
+        if path.endswith("/worker-wave"):
+            raise AssertionError("terminal agent identities must not be replayed")
+        if path.endswith("/advisory/finalize"):
+            return {"status": "partial", "phase": "review"}
+        raise AssertionError(path)
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-kb", "task-draft"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-kb": [], "task-draft": []},
+        candidate_assignments=[
+            {
+                "agent_id": "agent-kb",
+                "task_id": "task-kb",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
+                "role": "Knowledge retriever",
+                "priority": 10,
+                "estimated_tokens": 500,
+            },
+            {
+                "agent_id": "agent-draft",
+                "task_id": "task-draft",
+                "engine_id": "content_drafting",
+                "capability": "content.draft_text",
+                "role": "Drafter",
+                "priority": 8,
+                "estimated_tokens": 800,
+            },
+        ],
+        complexity_score=0.4,
+    )
+
+    assert assessment_count == 2
+    assert result["status"] == "blocked_no_active_specialist"
+    assert result["blocked_task_ids"] == ["task-draft"]
+    assert result["blocked_reason"] == "no_additional_specialists_recommended"
