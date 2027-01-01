@@ -12,7 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from services.content_routing import (
+    PUBLISHING_ENABLED_ENV,
     ROUTING_FLAG,
+    content_publishing_enabled,
     director_content_routing_enabled,
     director_content_routing_flag_status,
     evaluate_brand_content_eligibility,
@@ -57,3 +59,17 @@ def test_malformed_flag_holds_active_brand(monkeypatch):
     )
     assert decision.eligible is False
     assert decision.reason_code == "director_content_routing_disabled"
+
+
+def test_legacy_false_keeps_shared_safe_hold_when_new_flag_is_unset(monkeypatch):
+    monkeypatch.delenv(PUBLISHING_ENABLED_ENV, raising=False)
+    monkeypatch.setenv(ROUTING_FLAG, "false")
+
+    assert content_publishing_enabled() is False
+
+
+def test_explicit_new_flag_can_enable_routine_route_despite_legacy_director_hold(monkeypatch):
+    monkeypatch.setenv(ROUTING_FLAG, "false")
+    monkeypatch.setenv(PUBLISHING_ENABLED_ENV, "true")
+
+    assert content_publishing_enabled() is True
