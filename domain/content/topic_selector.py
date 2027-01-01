@@ -129,6 +129,16 @@ _UNCONFIGURED_TOPICS: list[str] = [
     "brand_config.fallback_topics, or Knowledge Base entries.",
 ]
 
+# Editorial themes observed in New Nature's historical Scripture-reflection
+# metadata. Archived Spurgeon text is NOT reactivated or retrieved; each
+# selected theme must be grounded afresh in the active WEB Scripture corpus.
+_NEW_NATURE_DEVOTIONAL_THEMES: tuple[str, ...] = (
+    "Christ", "love", "faith", "repentance", "prayer", "grace", "comfort",
+    "worship", "heaven", "salvation", "holiness", "identity", "hope",
+    "spiritual growth", "fellowship", "obedience", "Scripture",
+    "perseverance", "wisdom", "humility", "providence",
+)
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # V3.0 — DIRECTION FEATURE REMOVED
@@ -283,6 +293,13 @@ def _build_new_nature_bible_study_categories(
             categories[testament + " Bible Studies"].append(
                 f"{reference} — Bible passage study"
             )
+
+    # Restore the devotional strand without reactivating archived source text.
+    # The normal Scripture retrieval and citation validator remain mandatory.
+    categories["Devotional Reflections"] = [
+        f"Devotional reflection on {theme} in Scripture"
+        for theme in _NEW_NATURE_DEVOTIONAL_THEMES
+    ]
 
     categories = {name: topics for name, topics in categories.items() if topics}
     if not categories:
