@@ -3390,14 +3390,29 @@ class BrandScheduler:
                 raise RuntimeError("Manual publishing job was not durably created")
             raw_status = getattr(automation_job, "status", "")
             status = raw_status.value if hasattr(raw_status, "value") else str(raw_status)
-            pending = status in {
+            if status == JobStatus.RETRY_PENDING.value:
+                automation_job = _job_call(
+                    self._job_service,
+                    "reset_to_pending",
+                    str(getattr(automation_job, "job_id", job_id)),
+                )
+                raw_status = getattr(automation_job, "status", "")
+                status = raw_status.value if hasattr(raw_status, "value") else str(raw_status)
+            accepted_statuses = {
                 JobStatus.CREATED.value,
                 JobStatus.QUEUED.value,
-                JobStatus.RETRY_PENDING.value,
+                JobStatus.RUNNING.value,
+                JobStatus.GENERATING.value,
+                JobStatus.VALIDATING.value,
+                JobStatus.RENDERING.value,
+                JobStatus.READY.value,
+                JobStatus.PUBLISHING.value,
+                JobStatus.DELEGATED.value,
+                JobStatus.PUBLISHED.value,
             }
             return {
-                "ok": pending or status == JobStatus.PUBLISHED.value,
-                "queued": pending,
+                "ok": status in accepted_statuses,
+                "queued": status in {JobStatus.CREATED.value, JobStatus.QUEUED.value},
                 "published": status == JobStatus.PUBLISHED.value,
                 "status": status,
                 "brand": getattr(self.brand, "name", ""),
