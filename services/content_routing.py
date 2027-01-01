@@ -28,6 +28,48 @@ from typing import Any, Callable, Mapping
 log = logging.getLogger("kanyoza.director.content_routing")
 
 ROUTING_CONTRACT = "kdo.director.universal-content-routing.v1"
+
+# Routine publishing is kept independent from Director/Swarm mission planning.
+# The BrandScheduler workflow is the default route; Director is an explicit
+# opt-in for advanced mission-driven publishing.
+PUBLISHING_ROUTE_ENV = "KDO_CONTENT_PUBLISHING_ROUTE"
+PUBLISHING_ENABLED_ENV = "KDO_CONTENT_PUBLISHING_ENABLED"
+PUBLISHING_ROUTES = frozenset({"brand_scheduler", "director"})
+
+
+def content_publishing_route() -> str:
+    """Return the selected routine publishing route.
+
+    Defaults to the established BrandScheduler -> PostPublishWorkflow ->
+    Action Kernel path. "director" opts into mission-driven routing. Invalid
+    values fail closed rather than selecting either execution path.
+    """
+    raw = os.getenv(PUBLISHING_ROUTE_ENV)
+    value = str(raw or "brand_scheduler").strip().lower()
+    aliases = {
+        "scheduler": "brand_scheduler",
+        "legacy_scheduler": "brand_scheduler",
+        "director_swarm": "director",
+    }
+    value = aliases.get(value, value)
+    return value if value in PUBLISHING_ROUTES else "invalid"
+
+
+def content_publishing_enabled() -> bool:
+    """Global emergency stop for both routine and Director publishing routes."""
+    raw = os.getenv(PUBLISHING_ENABLED_ENV)
+    if raw is None or not str(raw).strip():
+        return True
+    value = str(raw).strip().lower()
+    if value in _FALSY:
+        return False
+    if value in _TRUTHY:
+        return True
+    log.error(
+        "content.publishing.invalid_enabled_flag value=%r; failing closed",
+        raw,
+    )
+    return False
 ROUTING_FLAG = "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED"
 LEGACY_BRAND_ALLOWLIST_ENV = "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS"
 ROUTE_DECISION_EVENT = "director.content_route.decided"
