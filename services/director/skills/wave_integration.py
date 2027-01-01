@@ -300,21 +300,29 @@ def build_wave_skill_plan(
         )
 
     critical = float(plan.critical_path_seconds)
-    if critical <= requested_budget + 1e-9:
+    required_with_margin = critical + SKILL_WAVE_BUDGET_MARGIN_SECONDS
+    if required_with_margin <= requested_budget + 1e-9:
         effective_budget = requested_budget
         budget_source = "requested"
-    elif critical <= ceiling_budget + 1e-9:
-        # A bounded extension: enough for every declared step timeout plus a
-        # small scheduling margin, never above the ceiling.
-        effective_budget = min(ceiling_budget, critical + SKILL_WAVE_BUDGET_MARGIN_SECONDS)
+    elif required_with_margin <= ceiling_budget + 1e-9:
+        # Every declared step needs time to execute after the plan is built,
+        # durable claims are acquired, and the executor starts its monotonic
+        # deadline. Apply the margin even when critical == requested_budget;
+        # otherwise a step whose manifest timeout exactly equals the request is
+        # skipped immediately as wave_deadline_exhausted.
+        effective_budget = required_with_margin
         budget_source = "plan_critical_path"
     else:
-        # Defensive: the planner blocks at the ceiling, so this should be
-        # unreachable. Hold explicitly rather than truncate a step.
+        # The critical path may fit the ceiling while its required scheduling
+        # margin does not. Hold explicitly instead of starting a wave that the
+        # executor is guaranteed to truncate or skip.
         raise SkillWaveHold(
             "skill_wave_budget_exceeds_max",
             gaps=tuple(gap for gap in plan.gaps if gap.blocking),
-            detail=f"critical_path_{critical:g}s_exceeds_ceiling_{ceiling_budget:g}s",
+            detail=(
+                f"critical_path_{critical:g}s_plus_margin_"
+                f"{SKILL_WAVE_BUDGET_MARGIN_SECONDS:g}s_exceeds_ceiling_{ceiling_budget:g}s"
+            ),
             plan=plan,
         )
 
