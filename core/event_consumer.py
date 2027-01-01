@@ -21,6 +21,7 @@ import threading
 import time
 import asyncio
 import inspect
+from concurrent.futures import Future, ThreadPoolExecutor
 import uuid
 import hashlib
 from collections import defaultdict, deque
@@ -53,6 +54,7 @@ class EventConsumer:
     IDLE_POLL_MAX_SECONDS = 30.0    # Ceiling while the durable backlog is empty
     POLL_ERROR_BACKOFF_MAX_SECONDS = 60.0
     POLL_JITTER_RATIO = 0.15
+    DIRECTOR_MISSION_EVENT_WORKERS = 2
 
     def __init__(
         self,
@@ -78,6 +80,14 @@ class EventConsumer:
         self._recent_events: deque = deque(maxlen=500)
         self._event_counts: Dict[str, int] = defaultdict(int)
         self._event_window_start = time.monotonic()
+        self._recent_events_lock = threading.Lock()
+
+        # Director mission planning is slow external work. Keep it off the
+        # polling thread and bound concurrency so old retries cannot serialize
+        # every newer event or create an unbounded in-memory queue.
+        self._director_mission_lock = threading.Lock()
+        self._director_mission_executor: ThreadPoolExecutor | None = None
+        self._director_mission_futures: set[Future] = set()
 
         # Correlation rules
         self._correlations = []
@@ -99,6 +109,62 @@ class EventConsumer:
         self._running = False
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3)
+        with self._director_mission_lock:
+            executor = self._director_mission_executor
+            self._director_mission_executor = None
+        if executor is not None:
+            # Do not hold service shutdown hostage to an in-flight provider
+            # call. Running tasks retain their durable event claim and finish
+            # or become eligible for lease-based recovery after process exit.
+            executor.shutdown(wait=False, cancel_futures=False)
+
+    def _submit_director_mission_event(self, event: Dict[str, Any]) -> bool:
+        """Submit one claimed Director mission event to the bounded worker pool."""
+        event_id = event.get("id")
+        with self._director_mission_lock:
+            active = {future for future in self._director_mission_futures if not future.done()}
+            self._director_mission_futures = active
+            if len(active) >= self.DIRECTOR_MISSION_EVENT_WORKERS:
+                return False
+            if self._director_mission_executor is None:
+                self._director_mission_executor = ThreadPoolExecutor(
+                    max_workers=self.DIRECTOR_MISSION_EVENT_WORKERS,
+                    thread_name_prefix="director-mission-event",
+                )
+            future = self._director_mission_executor.submit(
+                self._process_director_mission_event, event,
+            )
+            self._director_mission_futures.add(future)
+        future.add_done_callback(
+            lambda completed, claimed_event_id=event_id:
+                self._director_mission_event_completed(completed, claimed_event_id)
+        )
+        return True
+
+    def _process_director_mission_event(self, event: Dict[str, Any]) -> None:
+        event_id = event.get("id")
+        try:
+            self._process_event(event)
+        except Exception:
+            logger.exception(
+                "Director mission event processing failed event_id=%s; releasing claim",
+                event_id,
+            )
+            self._release_event_claim(event_id)
+
+    def _director_mission_event_completed(
+        self, future: Future, event_id: Any,
+    ) -> None:
+        try:
+            future.result()
+        except Exception:
+            logger.exception(
+                "Director mission event worker failed event_id=%s", event_id,
+            )
+            self._release_event_claim(event_id)
+        finally:
+            with self._director_mission_lock:
+                self._director_mission_futures.discard(future)
 
     def _consume_loop(self) -> None:
         idle_delay = self.IDLE_POLL_MIN_SECONDS
@@ -182,7 +248,15 @@ class EventConsumer:
             normalized = dict(event)
             normalized.setdefault("event_name", normalized.get("event_type", ""))
             normalized.setdefault("source_service", normalized.get("source", "unknown"))
-            self._process_event(normalized)
+            if normalized["event_name"] == "director.scheduled_content_mission.requested":
+                if not self._submit_director_mission_event(normalized):
+                    # Leave durable work pending when both bounded slots are
+                    # occupied. It will be claimed on a later poll; other event
+                    # types in this batch can continue immediately.
+                    self._release_event_claim(event_id)
+                    continue
+            else:
+                self._process_event(normalized)
             dispatched += 1
         return dispatched
 
@@ -205,12 +279,13 @@ class EventConsumer:
             payload = {}
 
         # Track for correlation
-        self._recent_events.append({
-            "event_name": event_name,
-            "source": source,
-            "payload": payload,
-            "timestamp": datetime.now(timezone.utc),
-        })
+        with self._recent_events_lock:
+            self._recent_events.append({
+                "event_name": event_name,
+                "source": source,
+                "payload": payload,
+                "timestamp": datetime.now(timezone.utc),
+            })
 
         # ═══════════════════════════════════════════════════════
         # REACT TO EVENTS
@@ -1178,8 +1253,10 @@ class EventConsumer:
         cutoff = now - timedelta(seconds=self.CORRELATION_WINDOW)
 
         # Filter recent events
+        with self._recent_events_lock:
+            event_snapshot = list(self._recent_events)
         recent = [
-            e for e in self._recent_events
+            e for e in event_snapshot
             if e["timestamp"] >= cutoff
         ]
 
