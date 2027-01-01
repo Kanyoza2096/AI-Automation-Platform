@@ -105,8 +105,8 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
             return {
                 "spawned_agents": ["agent-draft", "agent-research"],
                 "agents": {
-                    "agent-draft": {"task_id": "task-draft"},
-                    "agent-research": {"task_id": "task-research"},
+                    "agent-draft": {"task_id": "task-draft", "status": "spawned"},
+                    "agent-research": {"task_id": "task-research", "status": "spawned"},
                 },
             }
         if path.endswith("/worker-wave"):
@@ -1781,7 +1781,7 @@ def test_dispatch_mission_calls_publish_handoff_only_after_advisory_finalization
     def fake_authorized_post(path, body):
         if path.endswith("/swarm/assess"):
             order.append("assess")
-            return {"spawned_agents": ["agent-a"], "agents": {"agent-a": {"task_id": "task-a"}}}
+            return {"spawned_agents": ["agent-a"], "agents": {"agent-a": {"task_id": "task-a", "status": "spawned"}}}
         if path.endswith("/worker-wave"):
             order.append("worker-wave")
             return {"status": "completed", "results": [{"status": "completed"}]}
@@ -2693,7 +2693,20 @@ def test_director_workload_retry_keeps_tasks_blocked_when_follow_up_has_no_roste
                         },
                     },
                 }
-            return {"spawned_agents": [], "agents": {}}
+            return {
+                "spawned_agents": [],
+                "agents": {
+                    "agent-kb": {
+                        "task_id": "task-kb",
+                        "status": "completed",
+                        "contribution": {"status": "completed"},
+                    },
+                    "agent-draft": {
+                        "task_id": "task-draft",
+                        "status": "failed",
+                    },
+                },
+            }
         if path.endswith("/worker-wave"):
             raise AssertionError("terminal agent identities must not be replayed")
         if path.endswith("/advisory/finalize"):
@@ -2730,7 +2743,8 @@ def test_director_workload_retry_keeps_tasks_blocked_when_follow_up_has_no_roste
         complexity_score=0.4,
     )
 
-    assert assessment_count == 2
+    assert assessment_count == 3
+    assert result["follow_up_rounds"] == 2
     assert result["status"] == "blocked_no_active_specialist"
     assert result["blocked_task_ids"] == ["task-draft"]
     assert result["blocked_reason"] == "no_additional_specialists_recommended"
