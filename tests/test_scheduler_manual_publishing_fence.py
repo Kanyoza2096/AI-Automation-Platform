@@ -38,6 +38,7 @@ def _enable_director_routing(monkeypatch):
 
 def _disable_director_routing(monkeypatch):
     monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ROUTE", "director")
+    monkeypatch.setenv("KDO_CONTENT_PUBLISHING_ENABLED", "true")
     monkeypatch.setenv("KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false")
 
 
