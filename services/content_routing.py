@@ -89,7 +89,7 @@ def normalize_brand_status(brand: Any) -> str:
 
 
 def director_content_routing_flag_status() -> str:
-    """Classify the global content-routing flag for operators and health checks.
+    """Classify the optional Director-route flag for operators and health checks.
 
     Returns ``enabled`` (unset or an explicit truthy value), ``disabled`` (an
     explicit falsy value) or ``invalid`` (an unrecognised value). An ``invalid``
@@ -172,10 +172,10 @@ def evaluate_brand_content_eligibility(
     entry_point: str = "",
     phase: str = "",
 ) -> ContentRouteDecision:
-    """Derive eligibility from the authoritative workspace-scoped brand record.
+    """Derive eligibility for Director mission intake from the workspace brand.
 
-    A brand is eligible only when:
-    * the global content-routing control is enabled;
+    A brand is eligible for the optional Director route only when:
+    * the Director-route control is enabled;
     * the brand exists with a non-empty id;
     * the brand belongs to a concrete tenant workspace;
     * the caller's workspace (when supplied) matches the brand's workspace;
@@ -202,8 +202,8 @@ def evaluate_brand_content_eligibility(
 
     if not director_content_routing_enabled():
         return held(
-            "content_routing_disabled_globally",
-            "The global Director content-routing control is explicitly disabled.",
+            "director_content_routing_disabled",
+            "The optional Director mission route is explicitly disabled.",
         )
     if brand is None:
         return held("brand_not_found", "No brand record was resolved.")
@@ -222,13 +222,13 @@ def evaluate_brand_content_eligibility(
     if status != "active":
         return held(
             "brand_not_active",
-            "Only active brands are scheduled for the shared content pipeline.",
+            "Only active brands may enter the Director mission pipeline.",
         )
 
     return ContentRouteDecision(
         decision="eligible",
         reason_code="active_brand_in_workspace",
-        detail="Active brand resolved in its owning workspace.",
+        detail="Active brand resolved in its owning workspace for Director intake.",
         workspace_id=brand_workspace,
         brand_id=brand_id,
         brand_status=status,
