@@ -2561,3 +2561,103 @@ def test_director_workload_dispatch_retries_only_still_spawned_dependent_agent()
     assert result["follow_up_rounds"] == 1
     assert result["status"] == "dispatched"
     assert result["stop_reason"] == "all_canonical_tasks_completed"
+
+
+def test_director_workload_retry_uses_fresh_agent_after_failed_wave():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+    assessment_count = 0
+
+    def fake_authorized_post(path, body):
+        nonlocal assessment_count
+        if path.endswith("/swarm/assess"):
+            calls.append(("assessment", dict(body)))
+            assessment_count += 1
+            if assessment_count == 1:
+                return {
+                    "spawned_agents": ["agent-kb", "agent-draft"],
+                    "agents": {
+                        "agent-kb": {
+                            "task_id": "task-kb",
+                            "status": "completed",
+                            "contribution": {"status": "completed"},
+                        },
+                        "agent-draft": {
+                            "task_id": "task-draft",
+                            "status": "failed",
+                        },
+                    },
+                }
+            return {
+                "spawned_agents": ["agent-draft-retry"],
+                "agents": {
+                    "agent-kb": {
+                        "task_id": "task-kb",
+                        "status": "completed",
+                        "contribution": {"status": "completed"},
+                    },
+                    "agent-draft": {
+                        "task_id": "task-draft",
+                        "status": "failed",
+                    },
+                    "agent-draft-retry": {
+                        "task_id": "task-draft",
+                        "status": "spawned",
+                    },
+                },
+            }
+        if path.endswith("/worker-wave"):
+            calls.append(("worker-wave", dict(body)))
+            return {
+                "status": "completed",
+                "results": [{
+                    "agent_id": body["agent_ids"][0],
+                    "status": "completed",
+                }],
+            }
+        if path.endswith("/advisory/finalize"):
+            return {"status": "partial", "phase": "review"}
+        raise AssertionError(path)
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-kb", "task-draft"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-kb": [], "task-draft": []},
+        candidate_assignments=[
+            {
+                "agent_id": "agent-kb",
+                "task_id": "task-kb",
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
+                "role": "Knowledge retriever",
+                "priority": 10,
+                "estimated_tokens": 500,
+            },
+            {
+                "agent_id": "agent-draft",
+                "task_id": "task-draft",
+                "engine_id": "content_drafting",
+                "capability": "content.draft_text",
+                "role": "Drafter",
+                "priority": 8,
+                "estimated_tokens": 800,
+            },
+        ],
+        complexity_score=0.4,
+    )
+
+    assessment_calls = [body for kind, body in calls if kind == "assessment"]
+    wave_calls = [body for kind, body in calls if kind == "worker-wave"]
+    assert len(assessment_calls) == 2
+    assert assessment_calls[1]["idempotency_prefix"].endswith("_f1")
+    assert [body["agent_ids"] for body in wave_calls] == [["agent-draft-retry"]]
+    assert result["follow_up_rounds"] == 1
+    assert result["status"] == "dispatched"
