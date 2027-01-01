@@ -281,9 +281,11 @@ def test_routine_publishing_defaults_to_brand_scheduler(monkeypatch):
 
 
 def test_default_manual_route_persists_one_durable_job(monkeypatch):
+    from models.automation_job import JobStatus
+
     monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
     scheduler = _scheduler()
-    job = SimpleNamespace(status="queued", job_id="manual-job-1")
+    job = SimpleNamespace(status=JobStatus.QUEUED, job_id="manual-job-1")
     scheduler._job_service = Mock()
     scheduler._job_service.create_manual_job.return_value = job
 
@@ -300,10 +302,12 @@ def test_default_manual_route_persists_one_durable_job(monkeypatch):
 
 
 def test_retry_pending_manual_job_is_requeued_before_returning(monkeypatch):
+    from models.automation_job import JobStatus
+
     monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
     scheduler = _scheduler()
-    retry_job = SimpleNamespace(status="retry_pending", job_id="manual-job-retry")
-    queued_job = SimpleNamespace(status="queued", job_id="manual-job-retry")
+    retry_job = SimpleNamespace(status=JobStatus.RETRY_PENDING, job_id="manual-job-retry")
+    queued_job = SimpleNamespace(status=JobStatus.QUEUED, job_id="manual-job-retry")
     scheduler._job_service = Mock()
     scheduler._job_service.create_manual_job.return_value = retry_job
     scheduler._job_service.reset_to_pending.return_value = queued_job
