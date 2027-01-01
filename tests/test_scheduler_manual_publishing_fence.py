@@ -381,3 +381,13 @@ async def test_bot_post_uses_brand_scheduler_by_default(monkeypatch):
     manager.trigger_for_brand.assert_awaited_once_with(
         BRAND_ID, idempotency_key="request-key-1"
     )
+
+
+def test_routine_scheduled_workflow_requires_a_durable_slot_identity(monkeypatch):
+    monkeypatch.delenv("KDO_CONTENT_PUBLISHING_ROUTE", raising=False)
+    scheduler = _scheduler()
+
+    assert scheduler._trigger_workflow(source="scheduled") is False
+    scheduler._distributed_lock.acquire.assert_not_called()
+    scheduler._publish_semaphore.acquire.assert_not_called()
+    scheduler._container.resolve.assert_not_called()
