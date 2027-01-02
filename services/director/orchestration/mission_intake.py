@@ -487,6 +487,7 @@ class MissionIntakeService:
                 for item in tasks
             ]
 
+            admitted: Any = None
             if self._sink is not None:
                 if not request.plan_id and _sink_requires_plan(self._sink):
                     return IntakeReceipt(
@@ -521,7 +522,7 @@ class MissionIntakeService:
             receipt = IntakeReceipt(
                 accepted=True,
                 mission_id=request.mission_id,
-                duplicate=False,
+                duplicate=bool(admitted.get("duplicate")) if isinstance(admitted, Mapping) else False,
                 correlation_id=request.correlation_id or correlation_id,
                 produced_by=request.produced_by,
                 workspace_id=request.workspace_id,

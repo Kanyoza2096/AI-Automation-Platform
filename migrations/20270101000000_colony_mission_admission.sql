@@ -50,6 +50,7 @@ DECLARE
     mission_row public.director_missions%ROWTYPE;
     initial_state JSONB;
     task_ids JSONB;
+    inserted_rows INTEGER := 0;
 BEGIN
     IF p_workspace_id IS NULL OR length(trim(p_workspace_id)) = 0
        OR p_idempotency_key IS NULL OR length(trim(p_idempotency_key)) = 0
@@ -83,6 +84,8 @@ BEGIN
         p_workspace_id, p_idempotency_key, NULL, p_mission_id, p_request_fingerprint,
         task_ids
     ) ON CONFLICT (workspace_id, idempotency_key) DO NOTHING;
+
+    GET DIAGNOSTICS inserted_rows = ROW_COUNT;
 
     SELECT * INTO existing
       FROM public.director_mission_admissions
@@ -177,7 +180,10 @@ BEGIN
         'workspace_id', p_workspace_id,
         'task_ids', existing.task_ids,
         'origin_engine', p_origin_engine,
-        'plan_id', NULL
+        'plan_id', NULL,
+        -- duplicate is durable, not process-local: a restarted caller learns
+        -- from the database whether this admission already existed
+        'duplicate', inserted_rows = 0
     );
 END;
 $body$;
