@@ -10,6 +10,7 @@ Read-only: nothing here calls Director orchestration, dispatch or admission.
 from __future__ import annotations
 
 import inspect
+from typing import Any
 
 import pytest
 
@@ -32,14 +33,17 @@ COLONY_OBJECTIVE = {
 def call_plan(**objective_extra):
     """Invoke build_strategic_plan with the minimum its signature demands."""
     signature = inspect.signature(build_strategic_plan)
-    kwargs = {}
+    def stub_planner(**_ignored: object) -> dict[str, Any]:
+        return {"steps": []}
+
+    kwargs: dict[str, Any] = {}
     for name, param in signature.parameters.items():
         if param.default is not inspect.Parameter.empty:
             continue
         if name == "objective":
             kwargs[name] = {**COLONY_OBJECTIVE, **objective_extra}
         elif "planner" in name or "llm" in name or "callable" in str(param.annotation):
-            kwargs[name] = lambda **_ignored: {"steps": []}
+            kwargs[name] = stub_planner
         else:
             kwargs[name] = {}
     return build_strategic_plan(**kwargs)
