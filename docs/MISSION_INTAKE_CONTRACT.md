@@ -123,3 +123,70 @@ never publishes.
 5. Capability names are not validated against the workforce registry; an unknown
    capability produces claimable work nobody can claim. That should become a
    `proposed_gaps` check when wiring.
+
+## Colony admission without a Director plan — design, blocked pending review
+
+Status: **designed, not implemented, not applied.** No migration was added in
+this step. Inspecting the schema turned up four facts that make a guessed
+migration unsafe.
+
+1. `director_missions.plan_id` is `NOT NULL` and FK-bound to
+   `director_strategic_plans` (`migrations/176_...sql`).
+2. `director_mission_admissions.plan_id` is **also** `NOT NULL`
+   (`migrations/177_director_mission_admissions.sql`, re-declared by
+   `178_director_mission_admission_scope_contract.sql`). The ledger, not just the
+   mission row, carries the plan.
+3. `stage_director_mission` rejects a null plan explicitly:
+   `OR p_plan_id IS NULL ... RETURN error`. So the existing atomic RPC cannot be
+   reused for a planless mission; a new function is required.
+4. The identity check inside `stage_director_mission_v2` is
+   `mission_row.plan_id <> p_plan_id`. With both sides NULL that evaluates to
+   NULL, so the conflict check would **silently pass** instead of raising
+   `director_mission_identity_conflict`. Any planless variant must use
+   `IS DISTINCT FROM`.
+
+Smallest backward-compatible shape, for review:
+
+```sql
+ALTER TABLE public.director_missions            ALTER COLUMN plan_id DROP NOT NULL;
+ALTER TABLE public.director_mission_admissions  ALTER COLUMN plan_id DROP NOT NULL;
+
+CREATE OR REPLACE FUNCTION public.stage_colony_mission(
+    p_workspace_id TEXT, p_idempotency_key TEXT, p_mission_id TEXT,
+    p_request_fingerprint TEXT, p_tasks JSONB,
+    p_origin_engine TEXT, p_contract_version TEXT
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$ ... $$;   -- admission ledger row with NULL plan, mission row with NULL plan,
+                -- origin recorded in state_snapshot (no new column), then
+                -- append_director_mission_event with actor_type 'colony',
+                -- identity check using IS DISTINCT FROM
+REVOKE ALL ON FUNCTION ... FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION ... TO service_role;
+```
+
+Why this is additive: `DROP NOT NULL` only relaxes; existing Director rows keep
+their plan and the FK still validates every non-null value. A **new** function
+leaves `stage_director_mission`/`_v2` untouched, so Director-admitted missions
+and the scheduler hold path keep their exact semantics. Origin travels in
+`state_snapshot`, so no extra column and no redundant table.
+
+Why it was not written here: no PostgreSQL is reachable in this sandbox (no
+`psql`, no `<secret-hidden>` daemon), so the plpgsql could not be executed even
+once. Shipping ~60 lines of unrun SECURITY DEFINER code that sits on the mission
+admission path is guessing, and the trigger pair
+(`guard_director_mission_state_update`, `guard_director_mission_event_insert`)
+means a subtly wrong sequence number or scope check fails at runtime, not at
+review.
+
+### Hold / rejection reason mapping (for the eventual consolidation)
+
+| Scheduled hold reason | Intake reason code |
+| --- | --- |
+| hold: brand not active | `brand_inactive` (to add) |
+| hold: slot already claimed | `idempotency_key_reused_with_different_request` |
+| hold: capability unavailable | `capabilities_not_declared_in_workforce` |
+| hold: workspace mismatch | `workspace_scope_mismatch` |
+| hold: unverified producer | `producer_not_authorized` |
+
+`record_director_scheduled_mission_intake_hold` stays the compatibility layer
+beneath the contract; the scheduler keeps calling it until the mapping is proven.

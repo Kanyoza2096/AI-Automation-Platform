@@ -25,7 +25,7 @@ import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Awaitable, Mapping, Protocol
+from typing import Any, Awaitable, Mapping, Protocol, Sequence
 
 from .task_board import BoardTask
 
@@ -73,6 +73,8 @@ REJECT_REFS_INVALID = "references_invalid"
 REJECT_CONSTRAINT_INVALID = "constraints_invalid"
 REJECT_PLAN_UNBOUND = "plan_binding_required_by_current_schema"
 REJECT_DUPLICATE_CONFLICT = "idempotency_key_reused_with_different_request"
+REJECT_CAPABILITIES_UNDECLARED = "capabilities_not_declared_in_workforce"
+REJECT_CATALOGUE_UNAVAILABLE = "capability_catalogue_unavailable"
 
 
 @dataclass(frozen=True)
@@ -322,11 +324,40 @@ def plan_intake_work(request: IntakeRequest) -> tuple[BoardTask, ...]:
     return tuple(tasks)
 
 
+def grounding_block(request: IntakeRequest) -> dict[str, Any]:
+    """References the worker needs, carried with every task of the mission.
+
+    These are transported, not interpreted. Intake does not claim to enforce
+    them: a constraint becomes operational only where a downstream mechanism
+    reads it. Carrying them here is what stops them being silently dropped.
+    """
+    return {
+        "constraints": list(request.constraints),
+        "context_refs": list(request.context_refs),
+        "evidence_refs": list(request.evidence_refs),
+        "dependency_refs": list(request.dependency_refs),
+        "brand_id": request.brand_id,
+        "origin_engine": request.produced_by,
+        "intake_contract_version": request.contract_version,
+        "enforcement": "transported_only",  # nothing here enforces a constraint
+    }
+
+
 class MissionIntakeService:
     """One entrypoint for every native engine."""
 
-    def __init__(self, *, sink: IntakeSink | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        sink: IntakeSink | None = None,
+        capability_catalogue: Sequence[str] | None = None,
+    ) -> None:
         self._sink = sink
+        self._catalogue: frozenset[str] | None = (
+            frozenset(str(item).strip() for item in capability_catalogue if str(item).strip())
+            if capability_catalogue is not None
+            else None
+        )
         self._accepted: dict[tuple[str, str], IntakeReceipt] = {}
         self._lock = asyncio.Lock()
 
@@ -350,6 +381,31 @@ class MissionIntakeService:
                 correlation_id=correlation_id,
                 produced_by=str(trusted_producer_id or ""),
                 workspace_id=str(trusted_workspace_id or ""),
+            )
+
+        # No catalogue means we cannot tell declared capabilities from invented
+        # ones, so we refuse. Creating work nobody can claim is worse than a
+        # clear rejection the producer can act on.
+        if self._catalogue is None:
+            return IntakeReceipt(
+                accepted=False,
+                reason_codes=(REJECT_CATALOGUE_UNAVAILABLE,),
+                correlation_id=correlation_id,
+                produced_by=request.produced_by,
+                workspace_id=request.workspace_id,
+            )
+        undeclared = tuple(
+            capability
+            for capability in request.requested_capabilities
+            if capability not in self._catalogue
+        )
+        if undeclared:
+            return IntakeReceipt(
+                accepted=False,
+                reason_codes=(f"{REJECT_CAPABILITIES_UNDECLARED}:{','.join(sorted(undeclared))}",),
+                correlation_id=correlation_id,
+                produced_by=request.produced_by,
+                workspace_id=request.workspace_id,
             )
 
         fingerprint = request_fingerprint(request)
@@ -380,6 +436,7 @@ class MissionIntakeService:
                 )
 
             tasks = plan_intake_work(request)
+            grounding = grounding_block(request)
             task_rows = [
                 {
                     "task_id": item.task_id,
@@ -387,6 +444,7 @@ class MissionIntakeService:
                     "status": item.status,
                     "depends_on": list(item.depends_on),
                     "requires_review": item.requires_review,
+                    "grounding": dict(grounding),
                 }
                 for item in tasks
             ]

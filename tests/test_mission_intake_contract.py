@@ -80,8 +80,16 @@ def validated(overrides_payload=None, **overrides):
     assert request is not None and reasons == ()
     return request
 
-def service(sink=None):
-    return MissionIntakeService(sink=sink)
+CATALOGUE = (
+    "topic_selector",
+    "content_engine",
+    "quality_gate",
+    "publisher",
+)
+
+
+def service(sink=None, catalogue=CATALOGUE):
+    return MissionIntakeService(sink=sink, capability_catalogue=catalogue)
 
 
 # --- multiple native producers ---------------------------------------------
@@ -502,3 +510,107 @@ def test_correlation_exposes_the_board_work_for_a_mission():
 
     assert len(tasks) == 2
     assert all(item["task_id"].startswith(receipt.mission_id) for item in tasks)
+
+
+# --- capability validation against the workforce catalogue ----------------
+
+
+def test_an_undeclared_capability_is_rejected_not_turned_into_work():
+    """A typo must not become a task nobody can ever claim."""
+
+    async def go():
+        return await service().submit(
+            payload(requested_capabilities=["content_engine", "conten_engine"]),
+            trusted_producer_id="scheduler",
+            trusted_workspace_id=WS,
+        )
+
+    receipt = asyncio.run(go())
+
+    assert receipt.accepted is False
+    assert receipt.tasks == ()
+    assert receipt.reason_codes[0].startswith("capabilities_not_declared_in_workforce:")
+    assert "conten_engine" in receipt.reason_codes[0]
+
+
+def test_every_undeclared_capability_is_named_in_the_rejection():
+    async def go():
+        return await service().submit(
+            payload(requested_capabilities=["nope_one", "content_engine", "nope_two"]),
+            trusted_producer_id="scheduler",
+            trusted_workspace_id=WS,
+        )
+
+    reason = asyncio.run(go()).reason_codes[0]
+
+    assert "nope_one,nope_two" in reason
+
+
+def test_without_a_catalogue_intake_fails_closed():
+    async def go():
+        return await MissionIntakeService().submit(
+            payload(), trusted_producer_id="scheduler", trusted_workspace_id=WS
+        )
+
+    receipt = asyncio.run(go())
+
+    assert receipt.accepted is False
+    assert receipt.reason_codes == ("capability_catalogue_unavailable",)
+    assert receipt.tasks == ()
+
+
+def test_a_declared_capability_set_is_accepted():
+    async def go():
+        return await service().submit(
+            payload(requested_capabilities=["topic_selector", "content_engine"]),
+            trusted_producer_id="brand_scheduler",
+            trusted_workspace_id=WS,
+        )
+
+    receipt = asyncio.run(go())
+    assert receipt.accepted is True
+    assert len(receipt.tasks) == 2
+
+
+# --- references are propagated, and labelled as unenforced ----------------
+
+
+def test_references_are_propagated_into_every_task_row():
+    async def go():
+        return await service().submit(
+            payload(
+                constraints=["no web research for kb-only topics"],
+                context_refs=["kb://scripture/john-3-16"],
+                evidence_refs=["snapshot:abc"],
+                dependency_refs=["mission:prior-1"],
+                brand_id="brand-gospel",
+            ),
+            trusted_producer_id="brand_scheduler",
+            trusted_workspace_id=WS,
+        )
+
+    receipt = asyncio.run(go())
+    assert receipt.accepted is True
+
+    for task in receipt.tasks:
+        grounding = task["grounding"]
+        assert grounding["constraints"] == ["no web research for kb-only topics"]
+        assert grounding["context_refs"] == ["kb://scripture/john-3-16"]
+        assert grounding["evidence_refs"] == ["snapshot:abc"]
+        assert grounding["dependency_refs"] == ["mission:prior-1"]
+        assert grounding["brand_id"] == "brand-gospel"
+        assert grounding["origin_engine"] == "brand_scheduler"
+        assert grounding["intake_contract_version"] == INTAKE_CONTRACT_VERSION
+        # intake transports constraints; it does not pretend to enforce them
+        assert grounding["enforcement"] == "transported_only"
+
+
+def test_a_submission_without_references_still_records_the_grounding_shape():
+    async def go():
+        return await service().submit(
+            payload(), trusted_producer_id="scheduler", trusted_workspace_id=WS
+        )
+
+    grounding = asyncio.run(go()).tasks[0]["grounding"]
+    assert grounding["constraints"] == []
+    assert grounding["enforcement"] == "transported_only"
