@@ -13,7 +13,7 @@ order and the loser gets a clear reason instead of a mystery.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
@@ -89,6 +89,7 @@ class ClaimableWork:
     requires_review: bool = False
     artifact_id: str | None = None
     reason: str = "task_open"
+    claim_id: str | None = None
 
     def to_operator_view(self) -> dict[str, Any]:
         return {
@@ -98,6 +99,7 @@ class ClaimableWork:
             "requires_review": self.requires_review,
             "artifact_id": self.artifact_id,
             "reason": self.reason,
+            "claim_id": self.claim_id,
         }
 
 
@@ -290,7 +292,8 @@ async def claim_from_board(
             attempt_id=attempt_id,
             lease_seconds=lease_seconds,
         )
-        if result:
-            return item
-        return None
+        if not result:
+            return None
+        claim_id = str(result.get("claim_id") or "").strip() or None
+        return replace(item, claim_id=claim_id)
     return None
