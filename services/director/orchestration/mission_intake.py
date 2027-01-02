@@ -25,7 +25,7 @@ import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Awaitable, Mapping, Protocol, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
 from .task_board import BoardTask
 
@@ -134,6 +134,44 @@ class IntakeReceipt:
             "grants_execution_authority": False,
             "grants_publish_authority": False,
         }
+
+
+class ColonyMissionRpcSink:
+    """Durable admission through ``stage_colony_mission``.
+
+    Idempotency is the database's, not this object's: the primary key on
+    ``(workspace_id, idempotency_key)`` is what serialises concurrent retries,
+    and the NULL-safe identity check in the function is what refuses a reused
+    key. This adapter holds no state, so a service restart changes nothing.
+
+    The RPC is injected rather than imported so the store stays the only place
+    that knows how to reach the database.
+    """
+
+    requires_plan_binding = False
+
+    def __init__(self, rpc: Callable[[str, Mapping[str, Any]], Awaitable[Any]]) -> None:
+        self._rpc = rpc
+
+    async def admit_workspace_mission(self, **kwargs: Any) -> Mapping[str, Any] | None:
+        params = {
+            "p_workspace_id": kwargs["workspace_id"],
+            "p_idempotency_key": kwargs["idempotency_key"],
+            "p_mission_id": kwargs["mission_id"],
+            "p_request_fingerprint": kwargs["request_fingerprint"],
+            "p_tasks": list(kwargs.get("tasks") or ()),
+            "p_origin_engine": kwargs.get("origin_engine") or "unknown",
+            "p_contract_version": kwargs.get("contract_version") or INTAKE_CONTRACT_VERSION,
+        }
+        response = await self._rpc("stage_colony_mission", params)
+        payload = getattr(response, "data", response)
+        if isinstance(payload, list):
+            payload = payload[0] if payload else None
+        # The function reports refusals as {'error': ...}; surface them as a
+        # refusal instead of pretending admission happened.
+        if not payload or (isinstance(payload, Mapping) and payload.get("error")):
+            return None
+        return payload
 
 
 class IntakeSink(Protocol):
@@ -466,6 +504,8 @@ class MissionIntakeService:
                     mission_id=request.mission_id,
                     request_fingerprint=fingerprint,
                     tasks=task_rows,
+                    origin_engine=request.produced_by,
+                    contract_version=request.contract_version,
                 )
                 if admitted is None:
                     return IntakeReceipt(

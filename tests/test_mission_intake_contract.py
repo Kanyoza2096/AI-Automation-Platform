@@ -614,3 +614,89 @@ def test_a_submission_without_references_still_records_the_grounding_shape():
     grounding = asyncio.run(go()).tasks[0]["grounding"]
     assert grounding["constraints"] == []
     assert grounding["enforcement"] == "transported_only"
+
+
+# --- the durable adapter ---------------------------------------------------
+
+
+class RpcRecorder:
+    def __init__(self, reply):
+        self.calls = []
+        self._reply = reply
+
+    async def __call__(self, name, params):
+        self.calls.append((name, params))
+        return self._reply
+
+
+def test_the_durable_sink_calls_the_colony_admission_rpc():
+    from services.director.orchestration.mission_intake import ColonyMissionRpcSink
+
+    reply = {"mission_id": "mis_abc", "task_ids": ["mis_abc:content_engine"], "plan_id": None}
+    rpc = RpcRecorder(reply)
+
+    async def go():
+        return await service(ColonyMissionRpcSink(rpc)).submit(
+            payload(), trusted_producer_id="scheduler", trusted_workspace_id=WS
+        )
+
+    receipt = asyncio.run(go())
+
+    assert receipt.accepted is True
+    name, params = rpc.calls[0]
+    assert name == "stage_colony_mission"
+    assert params["p_origin_engine"] == "scheduler"
+    assert params["p_contract_version"] == INTAKE_CONTRACT_VERSION
+    assert params["p_request_fingerprint"] == receipt.request_fingerprint
+    assert params["p_mission_id"] == receipt.mission_id
+    # a colony mission carries no plan
+    assert "p_plan_id" not in params
+
+
+def test_the_durable_sink_does_not_require_a_plan():
+    from services.director.orchestration.mission_intake import ColonyMissionRpcSink
+
+    assert ColonyMissionRpcSink(RpcRecorder({})).requires_plan_binding is False
+
+
+def test_an_rpc_error_is_reported_as_a_refusal_not_a_success():
+    from services.director.orchestration.mission_intake import ColonyMissionRpcSink
+
+    rpc = RpcRecorder({"error": "colony_mission_admission_conflict"})
+
+    async def go():
+        return await service(ColonyMissionRpcSink(rpc)).submit(
+            payload(), trusted_producer_id="scheduler", trusted_workspace_id=WS
+        )
+
+    receipt = asyncio.run(go())
+
+    assert receipt.accepted is False
+    assert "admission_refused_by_store" in receipt.reason_codes
+
+
+def test_a_supabase_style_list_response_is_unwrapped():
+    from services.director.orchestration.mission_intake import ColonyMissionRpcSink
+
+    class Response:
+        data: list[dict] = [{"mission_id": "mis_listed", "task_ids": [], "plan_id": None}]
+
+    async def rpc(_name, _params):
+        return Response()
+
+    async def go():
+        return await service(ColonyMissionRpcSink(rpc)).submit(
+            payload(), trusted_producer_id="scheduler", trusted_workspace_id=WS
+        )
+
+    assert asyncio.run(go()).accepted is True
+
+
+def test_the_durable_sink_holds_no_retry_state_of_its_own():
+    from services.director.orchestration.mission_intake import ColonyMissionRpcSink
+
+    sink = ColonyMissionRpcSink(RpcRecorder({"mission_id": "m", "task_ids": []}))
+    # no per-key cache: correctness is the database's primary key, so the
+    # object stays stateless and a restart cannot change the outcome
+    assert not [name for name in vars(sink) if not name.startswith("_")]
+    assert list(vars(sink)) == ["_rpc"]
