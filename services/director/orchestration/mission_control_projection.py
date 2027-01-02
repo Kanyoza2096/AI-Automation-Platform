@@ -161,6 +161,29 @@ def summarize_mission_admission(
         if _text(event.get("event_type")) != "mission.admitted":
             continue
         payload = _mapping(event.get("payload"))
+        # A colony mission is admitted by intake, not by a strategic plan. It
+        # must not be displayed as legacy/unclassified (which implies a missing
+        # approval nobody can supply), and it must not inherit plan approval
+        # semantics it never had. Human approval stays required, so this reads
+        # fail-closed rather than granting anything.
+        if _text(payload.get("origin_kind")) == "colony":
+            return {
+                "admission_type": "colony_intake",
+                "decision": "not_applicable",
+                "approval_mode": "not_applicable_colony_intake",
+                "origin_engine": _bounded_text(payload.get("origin_engine")) or None,
+                "workspace_plan_id": None,
+                "requires_human_approval": True,
+                "strategic_plan_approval_required": False,
+                "mission_admission_approval_required": True,
+                "recommendation_to_strategic_plan": "not_applicable_colony_mission",
+                "strategic_plan_to_mission_admission": "not_applicable_colony_mission",
+                "approval_endpoint": "/admission/approvals",
+                "check_endpoint": "/admission/check",
+                "read_only": True,
+                "execution_authority_granted": False,
+                "external_action_authority_granted": False,
+            }
         decision = _text(payload.get("admission_decision"))
         approval_mode = _text(payload.get("approval_mode"))
         if decision == "auto_admit" and approval_mode == "none":
