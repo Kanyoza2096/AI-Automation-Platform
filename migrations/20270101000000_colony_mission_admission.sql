@@ -49,6 +49,7 @@ DECLARE
     existing public.director_mission_admissions%ROWTYPE;
     mission_row public.director_missions%ROWTYPE;
     initial_state JSONB;
+    task_ids JSONB;
 BEGIN
     IF p_workspace_id IS NULL OR length(trim(p_workspace_id)) = 0
        OR p_idempotency_key IS NULL OR length(trim(p_idempotency_key)) = 0
@@ -59,6 +60,20 @@ BEGIN
         RETURN jsonb_build_object('error', 'colony_mission_admission_arguments_invalid');
     END IF;
 
+    -- The real schema enforces unique, non-empty task ids
+    -- (mission_admission_task_ids_must_be_unique_and_nonempty). Refuse before
+    -- writing instead of letting a constraint raise mid-admission.
+    SELECT jsonb_agg(item->>'task_id') INTO task_ids
+      FROM jsonb_array_elements(p_tasks) AS item;
+
+    IF task_ids IS NULL
+       OR jsonb_array_length(task_ids) = 0
+       OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(task_ids) WHERE length(trim(value)) = 0)
+       OR (SELECT count(DISTINCT value) FROM jsonb_array_elements_text(task_ids))
+          <> (SELECT count(*) FROM jsonb_array_elements_text(task_ids)) THEN
+        RETURN jsonb_build_object('error', 'colony_mission_admission_tasks_invalid');
+    END IF;
+
     -- The database is the source of truth for idempotency. The primary key on
     -- (workspace_id, idempotency_key) is what serialises concurrent retries
     -- across processes; nothing in the application layer can substitute for it.
@@ -66,7 +81,7 @@ BEGIN
         workspace_id, idempotency_key, plan_id, mission_id, request_fingerprint, task_ids
     ) VALUES (
         p_workspace_id, p_idempotency_key, NULL, p_mission_id, p_request_fingerprint,
-        COALESCE((SELECT jsonb_agg(item->>'task_id') FROM jsonb_array_elements(p_tasks) AS item), '[]'::jsonb)
+        task_ids
     ) ON CONFLICT (workspace_id, idempotency_key) DO NOTHING;
 
     SELECT * INTO existing
@@ -101,7 +116,7 @@ BEGIN
     ) VALUES (
         p_mission_id, 'workspace', p_workspace_id, NULL,
         p_idempotency_key, existing.task_ids,
-        'admitted', 'admission', 1, initial_state
+        'admitted', 'admission', 0, initial_state
     ) ON CONFLICT (mission_id) DO NOTHING;
 
     SELECT * INTO mission_row
@@ -123,18 +138,37 @@ BEGIN
     -- The event journal is the mission's audit trail. Append when it exists;
     -- a minimal local harness may not carry it, and refusing to admit there
     -- would make the function untestable outside production.
-    IF to_regclass('public.director_mission_events') IS NOT NULL THEN
+    -- Only the admission that created the mission journals it. A retry must be
+    -- a pure read: re-appending would violate
+    -- director_mission_events_mission_sequence_key, which is exactly how the
+    -- first version of this function failed against the real schema.
+    IF to_regclass('public.director_mission_events') IS NOT NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM public.director_mission_events
+            WHERE mission_id = p_mission_id
+              AND sequence_number = mission_row.version + 1
+       ) THEN
+        -- The real journal column set is NOT NULL throughout: round_number,
+        -- correlation_id, idempotency_key, request_fingerprint and
+        -- evidence_refs must all be supplied, so admission states them
+        -- explicitly rather than relying on defaults that do not exist.
         INSERT INTO public.director_mission_events (
             mission_id, scope_type, workspace_id, sequence_number,
-            event_type, actor_type, actor_id, payload
+            event_type, actor_type, actor_id, round_number,
+            correlation_id, idempotency_key, request_fingerprint,
+            payload, evidence_refs
         ) VALUES (
             p_mission_id, 'workspace', p_workspace_id, mission_row.version + 1,
-            'mission.admitted', 'colony', p_origin_engine,
+            'mission.admitted', 'engine', p_origin_engine, 1,
+            'mission-admission:' || p_idempotency_key,
+            'mission-admission:' || p_idempotency_key,
+            p_request_fingerprint,
             jsonb_build_object(
                 'origin_engine', p_origin_engine,
                 'intake_contract_version', p_contract_version,
                 'request_fingerprint', p_request_fingerprint
-            )
+            ),
+            '[]'::jsonb
         );
     END IF;
 
