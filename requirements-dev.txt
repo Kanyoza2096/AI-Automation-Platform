@@ -2,3 +2,8 @@
 
 # Local multi-process development only; not required by Render production services.
 honcho>=2.0,<3
+
+# Tooling for scripts/quality_gate.py. The gate skips a tool that is absent, so
+# these are needed to make it enforce anything locally.
+ruff>=0.7
+mypy>=1.11

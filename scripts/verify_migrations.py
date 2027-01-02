@@ -7,33 +7,18 @@ ROOT = Path(__file__).resolve().parents[1]
 MIG = ROOT / "migrations"
 
 def structure_check():
-    files = sorted(MIG.glob("*.sql"), key=lambda p: (int(re.match(r'^\d+', p.name).group()) if re.match(r'^\d+', p.name) else 10**9, p.name))
-    other = [p for p in MIG.iterdir() if p.is_file() and p.suffix not in (".sql", ".md")]
-    errors = []
-    if other:
-        errors.append(f"Non-SQL: {[p.name for p in other]}")
-    nums = []
-    for p in files:
-        m = re.match(r"^(\d+)_", p.name)
-        if not m:
-            errors.append(f"Unnumbered: {p.name}")
-        else:
-            nums.append(int(m.group(1)))
-    if nums and nums != sorted(nums):
-        errors.append(f"Not sorted: {nums}")
-    duplicates = sorted({n for n in nums if nums.count(n) > 1})
-    if duplicates:
-        print(f"STRUCTURE WARNING: duplicate migration prefixes: {duplicates}; filename order is authoritative")
-    if nums:
-        missing = [n for n in range(nums[0], nums[-1]+1) if n not in nums]
-        if missing:
-            print(f"STRUCTURE WARNING: migration prefix gaps: {missing}; gaps are allowed for released migration history")
-    if errors:
-        for e in errors:
-            print("STRUCTURE FAIL:", e)
+    from migration_order import structure_report
+
+    report = structure_report(MIG, strict_gaps=False)
+    for warning in report.warnings:
+        print(f"STRUCTURE WARNING: {warning}")
+    if report.errors:
+        for error in report.errors:
+            print("STRUCTURE FAIL:", error)
         raise SystemExit(1)
-    print(f"STRUCTURE OK: {len(files)} SQL files")
-    return files
+    print(f"STRUCTURE OK: {len(report.files)} SQL files")
+    return list(report.files)
+
 
 def apply(files, dry_run=False):
     url = os.getenv("DATABASE_URL") or os.getenv("SUPABASE_DB_URL")
@@ -53,7 +38,7 @@ def apply(files, dry_run=False):
             conn = psycopg2.connect(url)
         except Exception as exc:
             print("FAIL: need psycopg:", exc)
-            raise SystemExit(2)
+            raise SystemExit(2) from None
     try:
         conn.autocommit = False
         cur = conn.cursor()

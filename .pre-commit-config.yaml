@@ -1,5 +1,17 @@
 # .pre-commit-config.yaml
 repos:
+  - repo: local
+    hooks:
+      # The changed-file ratchet. Legacy files keep their baselined findings;
+      # anything new in a staged file fails. This is why the repo can adopt a
+      # linter without a single-day rewrite: see docs/ELITE_TIER_ROADMAP.md.
+      - id: quality-gate-ratchet
+        name: quality gate (changed-file ratchet)
+        entry: python scripts/quality_gate.py --staged
+        language: system
+        pass_filenames: false
+        types: [python]
+
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:

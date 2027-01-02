@@ -41,6 +41,7 @@ from .blackboard_coordination import (
 )
 from .runtime import MissionOrchestrationRuntime
 from .state_machine import MissionTransitionRejected
+from .stigmergy import Trace, WorkFrontier, build_work_frontier
 from .worker_loop import (
     MAX_AGENTS_PER_RUN,
     MAX_RUN_SECONDS,
@@ -57,6 +58,24 @@ DEFAULT_CLAIM_LEASE_SECONDS = 180
 MAX_COLONY_CONTEXT_CHARS = 900
 
 BLOCKING_TASK_STATUSES = frozenset({"failed", "cancelled", "blocked"})
+
+#: Which stigmergy verb a capability performs. A capability absent from this table
+#: binds no verb, so its agents are never *preferred* by the frontier - they stay
+#: eligible in the historical order. `content_publish` is deliberately absent:
+#: publishing is not a coordination step and must never enter the grammar.
+#:
+#: There is no capability for `critique` or `verdict` today. That is not an
+#: oversight in this table; it is the measured gap the frontier will report as a
+#: recruitment request, which is how the missing reviewer becomes visible.
+CAPABILITY_VERBS: Mapping[str, str] = {
+    "knowledge_base": "source",
+    "knowledge_base_only": "source",
+    "content_intelligence": "source",
+    "content_drafting": "draft",
+    "content_engine": "draft",
+}
+
+ALLOCATION_MODES = frozenset({"planned", "stigmergic"})
 
 REASON_AGENT_NOT_SPAWNED = "colony_agent_not_spawned"
 REASON_TASK_UNKNOWN = "colony_agent_task_unknown"
@@ -224,6 +243,55 @@ class AllocationDecision:
         }
 
 
+def _open_blocker_state(
+    signals: Sequence[ColonySignalView],
+) -> tuple[tuple[str, ...], frozenset[str]]:
+    """Open blocker signal ids, and the tasks they hold back."""
+    resolved = {
+        signal.resolves_signal_id
+        for signal in signals
+        if signal.kind == "resolution" and signal.resolves_signal_id
+    }
+    open_blockers = tuple(
+        sorted(
+            signal.signal_id
+            for signal in signals
+            if signal.kind == "blocker"
+            and signal.signal_id not in resolved
+            and signal.task_id
+        )
+    )
+    blocked_task_ids = frozenset(
+        signal.task_id
+        for signal in signals
+        if signal.kind == "blocker"
+        and signal.signal_id not in resolved
+        and signal.task_id
+    )
+    return open_blockers, blocked_task_ids
+
+
+def _consideration_order(
+    preferred_agent_ids: Sequence[str] | None,
+):
+    """Preference first, then the historical ``agent_id`` order.
+
+    A preference only moves an agent earlier in the queue. It cannot admit one.
+    """
+    order = {
+        str(agent_id): index
+        for index, agent_id in enumerate(preferred_agent_ids or ())
+    }
+
+    def key(agent: ColonyAgent) -> tuple[int, int, str]:
+        index = order.get(agent.agent_id)
+        if index is None:
+            return (1, 0, agent.agent_id)
+        return (0, index, agent.agent_id)
+
+    return key
+
+
 def _claim_is_live(claim: ColonyClaimView, now: datetime) -> bool:
     if claim.status != "active":
         return False
@@ -244,39 +312,25 @@ def plan_colony_allocation(
     engine_capabilities: Mapping[str, frozenset[str] | None] | None = None,
     max_parallel: int = MAX_PARALLEL_AGENTS,
     now: datetime | None = None,
+    preferred_agent_ids: Sequence[str] | None = None,
 ) -> AllocationDecision:
     """Decide which already-spawned agents may take part in this wave.
 
     Pure: no I/O, no model call, no state change. ``engine_capabilities`` is
     optional because test doubles and some deployments do not expose a registry;
     when it is supplied, an unknown engine or unsupported capability fails closed.
+
+    ``preferred_agent_ids`` reorders *who is considered first* and nothing else.
+    Every legality check below still runs, so a preference can never make an
+    ineligible agent eligible. Without a preference the order is the historical
+    ``agent_id`` order.
     """
     if isinstance(max_parallel, bool) or not isinstance(max_parallel, int) or not 1 <= max_parallel <= MAX_PARALLEL_AGENTS:
         raise ColonyError("colony_max_parallel_out_of_range")
     moment = now or datetime.now(timezone.utc)
 
     task_map = {task.task_id: task for task in tasks}
-    resolved_blockers = {
-        signal.resolves_signal_id
-        for signal in signals
-        if signal.kind == "resolution" and signal.resolves_signal_id
-    }
-    open_blockers = tuple(
-        sorted(
-            signal.signal_id
-            for signal in signals
-            if signal.kind == "blocker"
-            and signal.signal_id not in resolved_blockers
-            and signal.task_id
-        )
-    )
-    blocked_task_ids = {
-        signal.task_id
-        for signal in signals
-        if signal.kind == "blocker"
-        and signal.signal_id not in resolved_blockers
-        and signal.task_id
-    }
+    open_blockers, blocked_task_ids = _open_blocker_state(signals)
     recorded_work = {
         (artifact.task_id, artifact.author_role)
         for artifact in artifacts
@@ -300,7 +354,7 @@ def plan_colony_allocation(
         deferred.append((agent_id, reason))
         reasons.add(reason)
 
-    for agent in sorted(agents, key=lambda item: item.agent_id):
+    for agent in sorted(agents, key=_consideration_order(preferred_agent_ids)):
         if agent.status != "spawned":
             skip(agent.agent_id, REASON_AGENT_NOT_SPAWNED)
             continue
@@ -356,6 +410,76 @@ def plan_colony_allocation(
         reason_codes=tuple(sorted(reasons)),
         open_blocker_signal_ids=open_blockers,
     )
+
+
+def stigmergic_preference(
+    *,
+    agents: Sequence[ColonyAgent],
+    tasks: Sequence[ColonyTask],
+    signals: Sequence[ColonySignalView] = (),
+    artifacts: Sequence[ColonyArtifactView] = (),
+    now: datetime | None = None,
+) -> tuple[tuple[str, ...], WorkFrontier]:
+    """Order agents by what the board is recruiting, without deciding legality.
+
+    Returns the agent ids whose work the medium is pulling for, strongest pull
+    first, plus the frontier itself so the caller can report it. The caller feeds
+    the ids to ``plan_colony_allocation``, which still applies every legality
+    check - so this can rank agents but can never admit one.
+
+    An empty board yields an empty preference, which reproduces the historical
+    ``agent_id`` order exactly. A fresh mission therefore behaves as it did
+    before, which is what makes this switchable per mission rather than per
+    deployment.
+    """
+    moment = now or datetime.now(timezone.utc)
+    traces = tuple(
+        Trace(
+            artifact_id=artifact.entry_id,
+            task_id=artifact.task_id,
+            kind=artifact.kind,
+            author_role=artifact.author_role,
+            version=artifact.version,
+            created_at=artifact.created_at,
+        )
+        for artifact in artifacts
+        if artifact.task_id
+    )
+    _, blocked_task_ids = _open_blocker_state(signals)
+
+    roles_by_verb: dict[str, set[str]] = {}
+    for capability, verb in CAPABILITY_VERBS.items():
+        roles_by_verb.setdefault(verb, set()).add(capability)
+    bound_verbs = {
+        CAPABILITY_VERBS[agent.capability]
+        for agent in agents
+        if agent.capability in CAPABILITY_VERBS
+    }
+
+    frontier = build_work_frontier(
+        traces,
+        now=moment,
+        bound_verbs=bound_verbs,
+        role_by_verb={verb: tuple(sorted(roles)) for verb, roles in roles_by_verb.items()},
+        blocked_task_ids=blocked_task_ids,
+    )
+
+    preferred: list[str] = []
+    seen: set[str] = set()
+    for item in frontier.items:
+        for agent in sorted(agents, key=lambda candidate: candidate.agent_id):
+            if agent.agent_id in seen:
+                continue
+            if agent.task_id != item.task_id:
+                continue
+            if CAPABILITY_VERBS.get(agent.capability) != item.role_verb:
+                continue
+            if agent.capability in item.excluded_author_roles:
+                continue
+            preferred.append(agent.agent_id)
+            seen.add(agent.agent_id)
+
+    return tuple(preferred), frontier
 
 
 def _coordination_snapshot(
@@ -829,6 +953,7 @@ async def run_coordinated_wave(
     max_parallel_agents: int = MAX_PARALLEL_AGENTS,
     skill_service: Any | None = None,
     task_payloads_by_agent: Mapping[str, Mapping[str, Any]] | None = None,
+    allocation_mode: str = "planned",
 ) -> dict[str, Any]:
     """Run a bounded wave through the colony, then the real dispatch path.
 
@@ -852,6 +977,9 @@ async def run_coordinated_wave(
         raise MissionTransitionRejected("colony_claim_lease_invalid")
     if isinstance(max_parallel_agents, bool) or not isinstance(max_parallel_agents, int) or not 1 <= max_parallel_agents <= MAX_PARALLEL_AGENTS:
         raise MissionTransitionRejected("colony_max_parallel_out_of_range")
+    if str(allocation_mode or "").strip().lower() not in ALLOCATION_MODES:
+        raise MissionTransitionRejected("colony_allocation_mode_unsupported")
+    allocation_mode = str(allocation_mode).strip().lower()
     if (
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, (int, float))
@@ -1039,6 +1167,36 @@ async def run_coordinated_wave(
     engine_capabilities = _registry_capabilities(
         runtime, [agent.engine_id for agent in agents.values()]
     )
+    allocation_view: dict[str, Any] = {
+        "requested_mode": allocation_mode,
+        "applied_mode": "planned",
+        "preferred_agent_ids": [],
+        "stigmergy": None,
+        "reason_codes": [],
+        "execution_authority_granted": False,
+        "publish_authority_granted": False,
+    }
+    preferred_agent_ids: tuple[str, ...] = ()
+    if allocation_mode == "stigmergic":
+        preferred_agent_ids, frontier = stigmergic_preference(
+            agents=list(agents.values()),
+            tasks=tasks,
+            signals=signals,
+            artifacts=artifacts,
+        )
+        frontier_view = frontier.to_operator_view()
+        allocation_view["stigmergy"] = frontier_view
+        allocation_view["preferred_agent_ids"] = list(preferred_agent_ids)
+        if preferred_agent_ids:
+            allocation_view["applied_mode"] = "stigmergic"
+        else:
+            # Nothing on the board is recruiting work this wave. Fall back to the
+            # historical order and say so, rather than silently doing nothing.
+            allocation_view["reason_codes"] = [
+                *frontier_view.get("reason_codes", []),
+                "stigmergy_no_recruited_work",
+            ]
+
     decision = plan_colony_allocation(
         agents=list(agents.values()),
         tasks=tasks,
@@ -1047,9 +1205,10 @@ async def run_coordinated_wave(
         artifacts=artifacts,
         engine_capabilities=engine_capabilities,
         max_parallel=max_parallel_agents,
+        preferred_agent_ids=preferred_agent_ids,
     )
     colony_view = decision.to_operator_view()
-
+    colony_view["allocation"] = allocation_view
     if not decision.selected:
         return {
             "mission_id": mission_id,

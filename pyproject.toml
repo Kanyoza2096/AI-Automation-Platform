@@ -1,0 +1,58 @@
+# Tool configuration only. Runtime dependencies stay in requirements.txt and
+# pytest configuration stays in pytest.ini (which takes precedence over this file).
+#
+# Both tools below are deliberately configured NARROW. This codebase has 2,229
+# Python files and 2,8xx broad `except Exception` clauses; enabling a full rule set
+# would produce tens of thousands of findings and the gate would be turned off
+# within a week. Instead:
+#
+#   * only rules that catch real defects are enabled;
+#   * enforcement is ratcheted to CHANGED FILES by scripts/quality_gate.py, so
+#     legacy code is never a blocker and new code cannot add to the pile.
+#
+# Raising strictness is a deliberate decision: add a rule here, fix the findings
+# it produces in the files you are already touching, and let the ratchet hold it.
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = [
+    ".git",
+    "__pycache__",
+    "node_modules",
+    "venv",
+    ".venv",
+    "migrations",
+]
+
+[tool.ruff.lint]
+select = [
+    "F",    # pyflakes: undefined names, unused imports, f-string mistakes
+    "E9",   # runtime errors: syntax, broken comparisons
+    "B006", # mutable default argument
+    "B008", # function call in default argument
+    "B017", # assertRaises(Exception) - too broad to prove anything
+    "B904", # raise without `from` inside except: loses the cause chain
+    "BLE001", # blind `except Exception` / bare `except`: the 2,8xx site burn-down
+]
+# Line length is a formatting concern, not a correctness one; ruff-format is not
+# enabled yet because it would rewrite every file in the repository at once.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test doubles legitimately swallow provider exceptions and raise broad errors.
+"tests/**" = ["BLE001", "B017"]
+
+[tool.mypy]
+python_version = "3.11"
+# The codebase is ~66% annotated. These settings are safe on partially typed code:
+# they check bodies that are already annotated and never demand new annotations.
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_unused_configs = true
+ignore_missing_imports = true
+# Ratcheted: scripts/quality_gate.py passes explicit changed files with
+# --follow-imports=skip so a single file can be checked without its import graph.
+files = []

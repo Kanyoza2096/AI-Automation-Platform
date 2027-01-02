@@ -13,6 +13,7 @@ Contract:
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any, Final
 
 # Ordered most-specific to least-specific. Order matters: the JWT pattern
@@ -87,4 +88,65 @@ def sanitize_error_message(value: Any, max_len: int = _DEFAULT_MAX_LEN) -> str:
 _sanitize_error_message = sanitize_error_message
 
 
-__all__ = ["sanitize_error_message", "_sanitize_error_message"]
+# --- structural redaction ---------------------------------------------------
+#
+# These live here, beside the text redactor, because both are the same job: stop
+# a secret reaching a log, an event payload or an error string. They used to live
+# in ``services/director/observability.py``, which forced every caller - workers,
+# scripts, CLI - to import the whole Director package (and therefore FastAPI) just
+# to redact a dict. ``observability`` re-exports them unchanged, so no call site
+# moved.
+
+REDACTED: Final[str] = "[REDACTED]"
+
+MAX_TEXT: Final[int] = 2000
+
+#: Canonical sensitive-key list. Substring match, case-insensitive.
+SENSITIVE_KEY_PARTS: Final[tuple[str, ...]] = (
+    "token",
+    "secret",
+    "password",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "private_key",
+    "credential",
+    "session_key",
+)
+
+
+def is_sensitive_key(key: str) -> bool:
+    lowered = str(key).lower()
+    return any(part in lowered for part in SENSITIVE_KEY_PARTS)
+
+
+def redact(value: Any, *, depth: int = 0) -> Any:
+    """Redact a value for logging: sensitive keys masked, depth and size bounded."""
+    if depth > 6:
+        return "[TRUNCATED]"
+    if isinstance(value, Mapping):
+        return {
+            str(key)[:128]: REDACTED
+            if is_sensitive_key(str(key))
+            else redact(item, depth=depth + 1)
+            for key, item in list(value.items())[:128]
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact(item, depth=depth + 1) for item in list(value)[:128]]
+    if isinstance(value, str):
+        return value[:MAX_TEXT]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return str(value)[:MAX_TEXT]
+
+
+__all__ = [
+    "MAX_TEXT",
+    "REDACTED",
+    "SENSITIVE_KEY_PARTS",
+    "is_sensitive_key",
+    "redact",
+    "sanitize_error_message",
+    "_sanitize_error_message",
+]

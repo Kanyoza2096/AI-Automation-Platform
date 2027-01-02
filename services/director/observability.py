@@ -10,24 +10,16 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
-import json
 from typing import Any, Mapping, Sequence
 
 
 EVENT_SCHEMA = "kdo.evidence-event.v1"
-SENSITIVE_KEY_PARTS = (
-    "token",
-    "secret",
-    "password",
-    "api_key",
-    "apikey",
-    "authorization",
-    "cookie",
-    "private_key",
-    "credential",
-    "session_key",
-)
-REDACTED = "[REDACTED]"
+# The sensitive-key list, the REDACTED marker and structural redaction live in
+# core/redaction.py so a worker, a script or the CLI can redact without importing
+# the Director package (and therefore FastAPI). Re-exported here, so every existing
+# import and every call site is unchanged.
+from core.redaction import REDACTED, SENSITIVE_KEY_PARTS, is_sensitive_key, redact
+
 MAX_TEXT = 2000
 
 
@@ -51,23 +43,6 @@ def _text(value: Any, name: str, *, limit: int = 128) -> str:
 def _sensitive(key: str) -> bool:
     lowered = key.lower()
     return any(part in lowered for part in SENSITIVE_KEY_PARTS)
-
-
-def redact(value: Any, *, depth: int = 0) -> Any:
-    if depth > 6:
-        return "[TRUNCATED]"
-    if isinstance(value, Mapping):
-        return {
-            str(key)[:128]: REDACTED if _sensitive(str(key)) else redact(item, depth=depth + 1)
-            for key, item in list(value.items())[:100]
-        }
-    if isinstance(value, (list, tuple)):
-        return [redact(item, depth=depth + 1) for item in list(value)[:100]]
-    if isinstance(value, str):
-        return value[:MAX_TEXT]
-    if isinstance(value, (int, float, bool)) or value is None:
-        return value
-    return str(value)[:MAX_TEXT]
 
 
 @dataclass(frozen=True)

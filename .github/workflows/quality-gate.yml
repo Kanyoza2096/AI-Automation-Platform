@@ -1,0 +1,99 @@
+name: quality-gate
+
+# The changed-file ratchet plus the contracts it protects.
+#
+# Why not a repo-wide lint job: 9,479 findings already exist across 1,594
+# file/tool pairs (mypy 4,436, ruff 5,043 at adoption). A repo-wide job would be
+# red on day one and stay red, which trains everyone to ignore it. This job is
+# green on day one and fails only on new debt.
+
+on:
+  pull_request:
+    branches: [staging, main]
+  push:
+    branches: [staging, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ratchet:
+    name: changed-file ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install gate tooling
+        run: python -m pip install --quiet "ruff>=0.7" "mypy>=1.11"
+
+      - name: Run the ratchet against the base branch
+        run: python scripts/quality_gate.py --base "origin/${{ github.base_ref || 'staging' }}"
+
+  contracts:
+    name: repo hygiene contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test tooling
+        run: python -m pip install --quiet pytest pyyaml
+
+      - name: Quality gate arithmetic, migration ordering, health surface
+        run: |
+          python -m pytest -q \
+            tests/test_quality_gate.py \
+            tests/test_migration_hygiene.py \
+            tests/test_health_surface_contract.py
+
+  debt-report:
+    name: debt inventory (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install gate tooling
+        run: python -m pip install --quiet "ruff>=0.7" "mypy>=1.11"
+
+      - name: Record the whole-repo finding counts
+        run: python scripts/quality_gate.py --all --json debt.json
+
+      - name: Summarise
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          data = json.loads(pathlib.Path("debt.json").read_text())
+          lines = ["### Static-analysis debt", "", f"Files scanned: {data['file_count']}", ""]
+          for result in data["results"]:
+              lines.append(f"- **{result['tool']}**: {result['status']} - {result['detail']}")
+          pathlib.Path("summary.md").write_text("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: static-analysis-debt
+          path: |
+            debt.json
+            summary.md

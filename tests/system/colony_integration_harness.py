@@ -687,6 +687,7 @@ class ColonyHarness:
         max_parallel_agents: int = MAX_PARALLEL_AGENTS,
         claim_lease_seconds: int = DEFAULT_LEASE_SECONDS,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        allocation_mode: str = "planned",
     ) -> dict[str, Any]:
         requested = list(agent_ids)
         return await run_coordinated_wave(
@@ -709,6 +710,7 @@ class ColonyHarness:
             timeout_seconds=timeout_seconds,
             max_parallel_agents=max_parallel_agents,
             claim_lease_seconds=claim_lease_seconds,
+            allocation_mode=allocation_mode,
         )
 
 

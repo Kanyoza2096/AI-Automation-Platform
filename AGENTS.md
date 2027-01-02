@@ -827,3 +827,191 @@ mission admission.
 - This section is appended at the end of the file on purpose: docs-only status PR
   #946 (`auto/gap-0-20261226`) is still open and unmerged and inserts its note
   mid-file, so keeping this note at EOF lets both merge without a conflict.
+
+## Stigmergic coordination core (2027-01-01, branch `staging`, uncommitted)
+
+Direction taken from the operator: agents should self-organize on traces their
+peers leave, instead of the Director allocating work. Implemented as a pure
+coordination core, NOT wired into the live wave path.
+
+- `services/director/orchestration/stigmergy.py` - trace grammar
+  (`source -> draft -> critique -> revision -> verdict`, terminal), exponential
+  decay, consumption, per-`(task, verb)` reinforcement, self-selection, and a
+  governor. 32 tests in `tests/test_director_stigmergy.py`. No migration.
+- `docs/DIRECTOR_STIGMERGIC_COORDINATION.md` - the contract, including the
+  scoping decision below.
+
+Decisions worth not re-litigating:
+
+- **"Not dependent on the Director" is scoped to coordination, never authority.**
+  The Director stops *allocating* and becomes the *environment* (budget,
+  deadline, agent cap, capability registry, audit). Verification and publishing
+  are untouched; a self-organizing layer that also owned authority would be
+  producer self-attestation at colony scale, i.e. exactly what WP-04 forbids.
+- **Termination is structural, not a counter.** `verdict` is terminal and no kind
+  recruits an earlier kind, so a thread cannot loop; `max_chain_length` is only
+  defence in depth for a future cyclic grammar. Do not "fix" a perceived missing
+  round limit - the acyclic grammar is the guarantee.
+- **Recruited verbs are artifact kinds.** An earlier draft recruited `analyze`,
+  which no artifact kind can record. Never let the grammar ask for work whose
+  result cannot be written back.
+- **`outcome_unknown` work is quarantined out of the frontier**, never re-offered.
+  Stigmergic decay naturally re-offers abandoned work; that must not apply to
+  uncertain waves. `automatic_retry_permitted` is always False.
+- **Distinct-author rule** for `critique`/`verdict`: the writer cannot be the
+  theologian who reviews the writer.
+- Unbound verbs surface as `RecruitmentRequest` (a gap report), never a spawn.
+
+Still missing before it can replace `plan_colony_allocation`: in-wave dialogue
+(`ask_engine` exists, unwired), a durable frontier read/route, a claim per
+selected item, and persisting the chosen item's stimulus components so a
+non-deterministic run stays reconstructible.
+
+### Increment: stigmergic ordering wired into the live wave (2027-01-01)
+
+`run_coordinated_wave(..., allocation_mode="planned" | "stigmergic")` now orders
+agents by what the board is recruiting. Default `planned`, so nothing changes
+unless a mission asks. Route: `MissionWorkerWaveBody.allocation_mode` (Literal,
+422 on a bad value) - per mission, deliberately NOT an env flag.
+
+**The allocator was NOT retired.** Auditing it first (the correct order) showed
+`plan_colony_allocation` does four things: legality (status, task, capability,
+registry, dependency, duplicate, claim), selection (first N eligible in
+`agent_id` order), classification (skipped vs deferred + reason codes) and
+blocker reporting. Only selection is a *choice*. So the change adds
+`preferred_agent_ids` and replaces the ordering only. Tests pin that a
+preference can rank an agent and can never admit one.
+
+Semantics that differ and must not be "fixed" by assumption:
+
+- `plan_colony_allocation` defers on an **upstream dependency** blocker; the
+  frontier stops recruiting on a blocker **on the task itself**. The frontier is
+  stricter; because it only orders, the allocator still wins on legality.
+- Two agents on the same `task:capability` share one work key, so only one is
+  ever selected regardless of preference.
+- **No capability binds `critique` or `verdict`** (`CAPABILITY_VERBS` covers
+  source/draft only), so a draft recruits a reviewer that does not exist and the
+  frontier reports `stigmergy_verb_unbound`. That is the measured gap, and it is
+  reported rather than invented. `content_publish` is deliberately absent.
+- A fresh mission has no traces, so `applied_mode` falls back to `planned` with
+  `stigmergy_no_recruited_work`. Bootstrap needs a `source` trace per admitted
+  task, which is a board write and needs its own review.
+
+The earlier "~80% of the dialogue value" claim in this work was **invented**; it
+is now framed as a measurement plan in
+`docs/DIRECTOR_STIGMERGIC_COORDINATION.md` section 10. Do not reintroduce a
+number there without data.
+
+Tests: `tests/test_director_stigmergic_allocation.py` (18, includes 4 live-wave
+cases through `tests/system/colony_integration_harness.py`, which gained an
+`allocation_mode` pass-through). 198 passed across colony/skill-wave/prompt
+builder/stigmergy with no regressions.
+
+## Elite-tier polish tranche 1 (2027-01-01, branch feat/director-stigmergic-colony)
+
+Answering "can KDO be simple but world-class at modern software engineering":
+not by cleaning 2,338 files, but by making it **impossible to get dirtier** and
+then paying debt down where work happens. Foundation shipped; full sequenced plan
+in `docs/ELITE_TIER_ROADMAP.md`.
+
+### The ratchet (foundation)
+
+- `scripts/quality_gate.py` - ruff + mypy on **changed files only** (branch diff
+  + uncommitted + **untracked**), compared per-file against a checked-in
+  baseline. A file at its baseline passes; the next finding fails; a file with no
+  baseline entry must be clean. A missing tool is a skip, never a failure.
+  `--all` is report-only; `--write-baseline` re-seeds after paying debt down.
+- `.quality-gate-baseline.json` - the debt ledger. **9,479 findings** (ruff 5,043,
+  mypy 4,436) across **1,594** file/tool pairs at adoption. Commit it.
+- `pyproject.toml` - deliberately narrow: `F`, `E9`, `B006`, `B008`, `B017`,
+  `B904`, `BLE001`. Enabling a wide ruleset would be turned off within a week.
+- `.pre-commit-config.yaml` - local `quality-gate-ratchet` hook on staged files.
+- `.github/workflows/quality-gate.yml` - `ratchet` (fails on new debt),
+  `contracts` (the three new test files), `debt-report` (report-only inventory
+  artifact on push).
+- `requirements-dev.txt` - ruff + mypy.
+
+### Real defects the gate found (all fixed)
+
+1. `services/director/api.py:499` called `logger.debug` in an optional-governance
+   `except ImportError` branch, but the module logger is `log`. **The Director API
+   would `NameError` at import time** on any deployment where
+   `services.director.deliberation` is not importable.
+2. `orchestration/stigmergy.py` reused `key` for a `(task_id, verb)` tuple and then
+   a `work_key(...)` string in the same scope; renamed the tuple to `pull_key`.
+3. `scripts/bootstrap_migrations.py` sorted migrations by **filename** while
+   `scripts/verify_migrations.py` sorted by **numeric prefix**. This repo mixes
+   `NNN_` and `YYYYMMDDHHMMSS_` names, so the two orders disagree: verification
+   could bless an order the bootstrapper never used. Both now delegate to
+   `scripts/migration_order.py` (filename order is authoritative).
+4. The migration structure gate **hung**: gaps were computed as
+   `range(min, max+1)` with list membership, and `max` is a timestamp prefix
+   (~2.0e12). Now bounded to the legacy `NNN_` range (`CONTIGUOUS_PREFIX_CEILING`)
+   and set-based; completes in milliseconds. `bootstrap --structure-only` still
+   FAILS on gaps (correct: a from-zero bootstrap cannot skip one);
+   `verify --structure-only` passes.
+5. The ratchet itself had a hole: `git diff` never reports untracked files, so a
+   brand-new module could carry any number of violations and pass. Fixed with
+   `git ls-files --others --exclude-standard`. Found by deliberately trying to
+   defeat the gate - every gate here is tested in both directions.
+
+### New tests (82 passing)
+
+- `tests/test_quality_gate.py` (18) - ratchet arithmetic, baseline loading,
+  scope, checked-in baseline wellformedness. Corrupt/missing baseline degrades to
+  "no budget", never "unlimited budget".
+- `tests/test_migration_hygiene.py` (12) - prefix presence, no empty files,
+  duplicate-prefix ratchet at 50, filename-order rule, gap severity is the
+  caller's choice, timestamp prefixes never trigger a contiguity scan, and a
+  drift guard asserting both scripts import `migration_order`.
+- `tests/test_health_surface_contract.py` (8) - static AST contract: liveness must
+  not touch a dependency, readiness is cached-evidence based and fails closed with
+  `Retry-After`, `/health/ready` answers HEAD as well as GET.
+
+### Deliberately NOT done (reasons in the roadmap)
+
+Repo-wide `ruff format`, bulk rewrite of ~2,800 `except Exception`, squashing 311
+migrations, deleting `business_*` modules, enabling Director flags in production,
+mypy strict on 66%-annotated code. Each is either unsafe blind or converts real
+failures into silent ones.
+
+Next (Phase 2): make the ratchet a required check and add a weekly job that lowers
+the baseline downwards only.
+
+### Tranche 1b - the observability contract (Phase 4 core)
+
+`core/structured_logging.py` + `tests/test_structured_logging.py` (17).
+
+- `log_event(logger, event, ...)` emits one redacted, bounded JSON line and
+  returns the record. Composes what already existed (`TraceContext` shape,
+  `redact`, `sanitize_error_message`) instead of inventing a second schema.
+- Unknown reason codes are recorded as `reason_known: false`, never invented and
+  never raised: the caller is already on a failure path.
+- `REASON_CODES` is a registered vocabulary (`register_reason_code`), seeded from
+  the codes in `orchestration/dispatch_slo.py`. Re-registering a code under a
+  different category raises.
+
+**Two consolidations, both forced by a guard test:**
+
+1. `SENSITIVE_KEY_PARTS`, `REDACTED`, `redact` moved from
+   `services/director/observability.py` into `core/redaction.py`;
+   `observability` re-exports them so no call site moved.
+   `tests/test_structured_logging.py` asserts **object identity** between the two
+   modules - a stale second copy is a security bug, not a style issue.
+2. `core/structured_logging.py` may not import `services/`. That import pulled the
+   whole Director package (and therefore FastAPI) into every worker, script and
+   CLI. The trace parameter is now a `TraceLike` Protocol. The guard test greps
+   the module's own source and **caught this violation while it was being
+   written**.
+
+Near-miss worth remembering: the first move of the key list silently dropped
+`credential` and `session_key`. Hence the identity test plus a per-key redaction
+test.
+
+Environment note: `pip install fastapi` in this sandbox pruned `pytest`, `ruff`
+and `mypy` from site-packages. Install the full set in one command
+(`pytest pytest-asyncio ruff mypy fastapi pydantic psutil pyyaml cryptography httpx`)
+or the toolchain disappears mid-session.
+
+Status, honestly stated: the emitter exists, the ~21 `getLogger` call sites have
+not been converted. Phase 4's exit criterion is **not met**.

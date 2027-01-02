@@ -23,7 +23,7 @@ import logging
 import math
 import os
 import re
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Literal, Mapping, Optional
 
 # FastAPI's dependency injection recognizes starlette.requests.Request.
 # Importing it at module scope (not inside create_app) ensures every
@@ -285,6 +285,9 @@ class MissionWorkerWaveBody(BaseModel):
     idempotency_prefix: str = Field(..., min_length=8, max_length=120)
     correlation_id: str = Field(..., min_length=8, max_length=128)
     timeout_seconds: float = Field(default=120.0, gt=0, le=120)
+    # Per-mission, not a deployment flag: a compliance or cost-capped mission
+    # keeps deterministic allocation while an adaptive one may self-organize.
+    allocation_mode: Literal["planned", "stigmergic"] = "planned"
 
 
 class MissionColonyResolutionBody(BaseModel):
@@ -493,7 +496,7 @@ try:
     HAS_DIRECTOR_GOVERNANCE = True
 except ImportError:
     HAS_DIRECTOR_GOVERNANCE = False
-    logger.debug("Director governance not available — continuing without governance lenses")
+    log.debug("Director governance not available — continuing without governance lenses")
 
 try:
     from core.unified_bus import get_unified_bus
@@ -5051,7 +5054,8 @@ def create_app(director: Director, *, redis_client=None):
                 idempotency_prefix=body.idempotency_prefix, correlation_id=body.correlation_id,
                 timeout_seconds=body.timeout_seconds, director_id=_trusted_actor(request),
                 skill_service=skill_service if skill_wave_on else None,
-                task_payloads_by_agent=task_payloads_by_agent)
+                task_payloads_by_agent=task_payloads_by_agent,
+                allocation_mode=body.allocation_mode)
             if prompt_composition is not None:
                 result["prompt_composition"] = prompt_composition
             return {"accepted": result.get("status") != "skill_gap_hold", **result}
